@@ -1,10 +1,9 @@
-export default function HomePage() {
-  return (
-    <main className="mx-auto max-w-3xl px-6 py-16">
-      <h1 className="text-2xl font-semibold tracking-tight">ScriptForm</h1>
-      <p className="mt-2 text-sm text-[var(--fg-secondary)]">
-        Programmable form builder scaffold ready.
-      </p>
-    </main>
-  );
+import { listFormsWithCounts } from '@/db/queries';
+import { DashboardClient } from '@/components/dashboard/DashboardClient';
+
+export const dynamic = 'force-dynamic';
+
+export default function DashboardPage() {
+  const forms = listFormsWithCounts();
+  return <DashboardClient initialForms={forms} />;
 }
