@@ -1,0 +1,92 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import Database from 'better-sqlite3';
+import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import * as schema from './schema';
+import { seedShowcaseFormIfEmpty } from './seed';
+
+interface DbSingleton {
+  sqlite: Database.Database;
+  db: BetterSQLite3Database<typeof schema>;
+  seeded: boolean;
+}
+
+const globalForDb = globalThis as typeof globalThis & {
+  __scriptformDb?: DbSingleton;
+};
+
+function initSchema(sqlite: Database.Database): void {
+  sqlite.pragma('journal_mode = WAL');
+  sqlite.pragma('foreign_keys = ON');
+
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS forms (
+      id TEXT PRIMARY KEY NOT NULL,
+      slug TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      blocks_json TEXT NOT NULL,
+      client_script TEXT NOT NULL DEFAULT '',
+      server_script TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS submissions (
+      id TEXT PRIMARY KEY NOT NULL,
+      form_id TEXT NOT NULL,
+      values_json TEXT NOT NULL,
+      server_output_json TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (form_id) REFERENCES forms(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_submissions_form_id
+      ON submissions(form_id);
+  `);
+}
+
+function getDbPath(): string {
+  if (process.env.SCRIPTFORM_DB_PATH) {
+    return path.resolve(process.env.SCRIPTFORM_DB_PATH);
+  }
+  return path.resolve(process.cwd(), 'data', 'scriptform.db');
+}
+
+function getOrCreateSingleton(): DbSingleton {
+  if (globalForDb.__scriptformDb) {
+    return globalForDb.__scriptformDb;
+  }
+
+  const dbPath = getDbPath();
+  if (dbPath !== ':memory:') {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  }
+
+  const sqlite = new Database(dbPath);
+  initSchema(sqlite);
+  const db = drizzle(sqlite, { schema });
+
+  const singleton: DbSingleton = {
+    sqlite,
+    db,
+    seeded: false,
+  };
+
+  globalForDb.__scriptformDb = singleton;
+  return singleton;
+}
+
+const singleton = getOrCreateSingleton();
+
+export const sqlite: Database.Database = singleton.sqlite;
+export const db: BetterSQLite3Database<typeof schema> = singleton.db;
+
+export function ensureSeeded(): void {
+  const current = getOrCreateSingleton();
+  if (current.seeded) {
+    return;
+  }
+  seedShowcaseFormIfEmpty(current.db);
+  current.seeded = true;
+}
