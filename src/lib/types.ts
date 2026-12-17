@@ -4,14 +4,27 @@ export const BLOCK_TYPES = [
   'heading',
   'paragraph',
   'divider',
+  'page_break',
+  'section',
+  'callout',
+  'markdown',
+  'image',
+  'embed',
   'text',
   'textarea',
   'number',
   'email',
   'select',
+  'combobox',
+  'radio',
+  'multiselect',
   'checkbox',
   'date',
   'rating',
+  'scale',
+  'slider',
+  'file',
+  'signature',
   'repeater',
   'computed',
   'hidden',
@@ -68,11 +81,18 @@ export type AccentPreset = (typeof ACCENT_PRESETS)[number];
 export const DEFAULT_ACCENT_COLOR = '#191919';
 export const DEFAULT_SUBMIT_LABEL = 'Submit';
 
+export type FormLayout = 'doc' | 'split' | 'focused';
+export type FormFont = 'sans' | 'serif' | 'mono';
+export type FormColorMode = 'light' | 'dark';
+
 export interface FormTheme {
   cover?: string;
   icon?: string;
   accentColor?: string;
   submitLabel?: string;
+  layout?: FormLayout;
+  font?: FormFont;
+  colorMode?: FormColorMode;
 }
 
 const COVER_PRESET_MAP = new Map<string, CoverPreset>(
@@ -110,6 +130,8 @@ export function normalizeOptions(
   );
 }
 
+export type CalloutTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger';
+
 export interface Block {
   id: string;
   key: string;
@@ -122,6 +144,33 @@ export interface Block {
   visibleIf?: string;
   expression?: string;
   children?: Block[];
+  // Layout/row
+  rowId?: string;
+  // Adornments
+  prefix?: string;
+  suffix?: string;
+  // Choice/Scale/Slider
+  allowOther?: boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+  minLabel?: string;
+  maxLabel?: string;
+  // Combobox
+  actionName?: string;
+  debounceMs?: number;
+  // Callout
+  calloutTone?: CalloutTone;
+  calloutIcon?: string;
+  // Section
+  collapsible?: boolean;
+  defaultCollapsed?: boolean;
+  // File
+  accept?: string;
+  maxFileSizeMb?: number;
+  // Media (image/embed)
+  mediaUrl?: string;
+  embedHeight?: number;
 }
 
 export interface FieldUiOverride {
@@ -228,12 +277,63 @@ export interface ActionCallLog {
   outboundRequests?: OutboundRequestLog[];
 }
 
+export type ClientUiCommand =
+  | { type: 'focus' | 'scrollTo'; key: string }
+  | { type: 'goToPage'; page: number };
+
+export interface CallActionOptions {
+  debounceMs?: number;
+  cacheTtlMs?: number;
+}
+
+export interface WebhookDeliveryRecord {
+  id: string;
+  formId: string;
+  submissionId: string | null;
+  url: string;
+  payload: Record<string, unknown>;
+  signature: string;
+  statusCode: number | null;
+  ok: boolean;
+  attempts: number;
+  durationMs: number;
+  responsePreview: string | null;
+  error: string | null;
+  createdAt: string;
+}
+
+export interface KvChangeLog {
+  op: 'set' | 'incr' | 'delete';
+  key: string;
+  value?: unknown;
+}
+
+export interface KvEntry {
+  key: string;
+  value: unknown;
+  updatedAt: string;
+}
+
+export interface BeforeLoadResult {
+  ok: boolean;
+  initialValues?: Record<string, unknown>;
+  optionsOverrides?: Record<string, SelectOption[]>;
+  fieldOverrides?: Record<string, FieldUiOverride>;
+  meta?: Record<string, unknown>;
+  logs: ScriptLogEntry[];
+  outboundRequests: OutboundRequestLog[];
+  kvChanges?: KvChangeLog[];
+  durationMs: number;
+  error?: string;
+}
+
 export interface ClientHookResult {
   values: Record<string, unknown>;
   errors: Record<string, string | null>;
   optionsOverrides: Record<string, SelectOption[]>;
   fieldOverrides: Record<string, FieldUiOverride>;
   toasts: ScriptToast[];
+  uiCommands?: ClientUiCommand[];
   logs: ScriptLogEntry[];
   actionCalls?: ActionCallLog[];
   durationMs: number;
@@ -246,6 +346,8 @@ export interface ServerScriptResult {
   output: Record<string, unknown> | null;
   logs: ScriptLogEntry[];
   outboundRequests?: OutboundRequestLog[];
+  kvChanges?: KvChangeLog[];
+  webhookDeliveries?: WebhookDeliveryRecord[];
   durationMs: number;
   error?: string;
 }
@@ -256,6 +358,8 @@ export interface ServerActionResult {
   data: unknown;
   logs: ScriptLogEntry[];
   outboundRequests: OutboundRequestLog[];
+  kvChanges?: KvChangeLog[];
+  webhookDeliveries?: WebhookDeliveryRecord[];
   durationMs: number;
   error?: string;
 }
@@ -292,6 +396,9 @@ export const formThemeSchema: z.ZodType<FormTheme> = z.object({
   icon: z.string().max(32).optional(),
   accentColor: z.string().max(32).optional(),
   submitLabel: z.string().max(80).optional(),
+  layout: z.enum(['doc', 'split', 'focused']).optional(),
+  font: z.enum(['sans', 'serif', 'mono']).optional(),
+  colorMode: z.enum(['light', 'dark']).optional(),
 });
 
 export const blockSchema: z.ZodType<Block> = z.lazy(() =>
@@ -307,6 +414,25 @@ export const blockSchema: z.ZodType<Block> = z.lazy(() =>
     visibleIf: z.string().optional(),
     expression: z.string().optional(),
     children: z.array(blockSchema).optional(),
+    rowId: z.string().max(120).optional(),
+    prefix: z.string().max(32).optional(),
+    suffix: z.string().max(32).optional(),
+    allowOther: z.boolean().optional(),
+    min: z.number().optional(),
+    max: z.number().optional(),
+    step: z.number().positive().optional(),
+    minLabel: z.string().max(80).optional(),
+    maxLabel: z.string().max(80).optional(),
+    actionName: z.string().max(120).optional(),
+    debounceMs: z.number().min(0).max(10_000).optional(),
+    calloutTone: z.enum(['neutral', 'info', 'success', 'warning', 'danger']).optional(),
+    calloutIcon: z.string().max(32).optional(),
+    collapsible: z.boolean().optional(),
+    defaultCollapsed: z.boolean().optional(),
+    accept: z.string().max(255).optional(),
+    maxFileSizeMb: z.number().positive().max(100).optional(),
+    mediaUrl: z.string().max(200_000).optional(),
+    embedHeight: z.number().int().min(80).max(2000).optional(),
   })
 );
 

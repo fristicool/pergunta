@@ -1,8 +1,16 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getFormById } from '@/db/queries';
-import { runServerScriptAsync } from '@/lib/engine/server-runner';
-import type { ScriptConfig, ServerScriptResult } from '@/lib/types';
+import {
+  createKvAdapter,
+  runBeforeLoadAsync,
+  runServerScriptAsync,
+} from '@/lib/engine/server-runner';
+import type {
+  BeforeLoadResult,
+  ScriptConfig,
+  ServerScriptResult,
+} from '@/lib/types';
 import { parseJsonBody, validationErrorResponse } from '../../../_lib';
 
 export const dynamic = 'force-dynamic';
@@ -12,7 +20,11 @@ type RouteContext = {
 };
 
 const dryRunInputSchema = z.object({
-  values: z.record(z.string(), z.unknown()),
+  mode: z.enum(['onSubmit', 'onBeforeLoad']).optional().default('onSubmit'),
+  values: z.record(z.string(), z.unknown()).optional().default({}),
+  urlParams: z
+    .record(z.string(), z.union([z.string(), z.array(z.string())]))
+    .optional(),
   serverScript: z.string().optional(),
   scriptConfig: z
     .object({
@@ -67,18 +79,64 @@ export async function POST(request: Request, context: RouteContext) {
     },
   };
 
+  const formMeta = {
+    id: form.id,
+    slug: form.slug,
+    title: form.title,
+    description: form.description,
+  };
+
+  const dryRunKv = createKvAdapter(form.id, { dryRun: true });
+
+  if (validated.data.mode === 'onBeforeLoad') {
+    let beforeLoadResult: BeforeLoadResult;
+    try {
+      beforeLoadResult = await runBeforeLoadAsync(
+        serverScript,
+        {
+          formMeta,
+          urlParams: validated.data.urlParams ?? {},
+          scriptConfig: mergedConfig,
+        },
+        {
+          kvStore: dryRunKv,
+        }
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Unexpected onBeforeLoad error';
+      beforeLoadResult = {
+        ok: false,
+        logs: [
+          {
+            level: 'error',
+            args: [message],
+            timestamp: Date.now(),
+            hook: 'onBeforeLoad',
+          },
+        ],
+        outboundRequests: [],
+        durationMs: 0,
+        error: message,
+      };
+    }
+
+    return NextResponse.json({ beforeLoadResult }, { status: 200 });
+  }
+
   let serverResult: ServerScriptResult;
   try {
-    serverResult = await runServerScriptAsync(serverScript, {
-      values: validated.data.values,
-      formMeta: {
-        id: form.id,
-        slug: form.slug,
-        title: form.title,
-        description: form.description,
+    serverResult = await runServerScriptAsync(
+      serverScript,
+      {
+        values: validated.data.values,
+        formMeta,
+        scriptConfig: mergedConfig,
       },
-      scriptConfig: mergedConfig,
-    });
+      {
+        kvStore: dryRunKv,
+      }
+    );
   } catch (err) {
     const message =
       err instanceof Error ? err.message : 'Unexpected server script error';
@@ -94,6 +152,8 @@ export async function POST(request: Request, context: RouteContext) {
         },
       ],
       outboundRequests: [],
+      kvChanges: [],
+      webhookDeliveries: [],
       durationMs: 0,
       error: message,
     };

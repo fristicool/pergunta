@@ -1,6 +1,11 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { getPublicFormBySlug } from '@/db/queries';
+import { getFormBySlug, getPublicFormBySlug } from '@/db/queries';
+import {
+  createKvAdapter,
+  runBeforeLoadAsync,
+} from '@/lib/engine/server-runner';
+import type { FormRecord } from '@/lib/types';
 import { FormRunner } from '@/components/runner/FormRunner';
 
 export const dynamic = 'force-dynamic';
@@ -49,10 +54,34 @@ export default async function LiveFormPage({
   const { slug } = await params;
   const resolvedSearchParams = await searchParams;
 
-  const form = getPublicFormBySlug(slug);
+  const form = getFormBySlug(slug);
   if (!form) {
     notFound();
   }
+
+  // Execute server-side onBeforeLoad hook BEFORE rendering (with real KV & server secrets)
+  const beforeLoadResult = await runBeforeLoadAsync(
+    form.serverScript,
+    {
+      formMeta: {
+        id: form.id,
+        slug: form.slug,
+        title: form.title,
+        description: form.description,
+      },
+      urlParams: resolvedSearchParams,
+      scriptConfig: form.scriptConfig,
+    },
+    {
+      kvStore: createKvAdapter(form.id, { dryRun: false }),
+    }
+  );
+
+  // Strip server secrets & allowedDomains before serializing form props to client HTML
+  const publicForm: FormRecord = {
+    ...form,
+    scriptConfig: { allowedDomains: [], secrets: {} },
+  };
 
   const initialDebug =
     isTruthyFlag(getParamValue(resolvedSearchParams, 'debug')) ||
@@ -62,7 +91,8 @@ export default async function LiveFormPage({
 
   return (
     <FormRunner
-      form={form}
+      form={publicForm}
+      ssrBootstrap={beforeLoadResult}
       initialDebug={initialDebug}
       isEmbed={isEmbed}
       urlParams={resolvedSearchParams}

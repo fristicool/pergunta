@@ -29,12 +29,18 @@ import {
   type SubmissionRecord,
 } from '@/lib/types';
 import {
+  canShareRow,
+  collectFlatFormKeys,
   createNewBlock,
   duplicateBlock,
   filterBlockCatalog,
   generateBlockId,
 } from './block-catalog';
-import { BlockCard, type SelectionState } from './BlockCard';
+import {
+  BlockCard,
+  type DropPosition,
+  type SelectionState,
+} from './BlockCard';
 import { BlockInspector } from './BlockInspector';
 import {
   CoverBanner,
@@ -60,6 +66,79 @@ interface FormBuilderProps {
   initialTab?: BuilderTab;
 }
 
+interface VisualRowItem {
+  block: Block;
+  index: number;
+}
+
+interface VisualRow {
+  key: string;
+  rowId: string | null;
+  items: VisualRowItem[];
+}
+
+function stripRowId(block: Block): Block {
+  if (block.rowId === undefined) return block;
+  const { rowId: _removed, ...rest } = block;
+  return rest;
+}
+
+function groupBlocksIntoRows(blocks: Block[]): VisualRow[] {
+  const rows: VisualRow[] = [];
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i];
+    const rowId = block.rowId?.trim() || null;
+    const eligible = rowId !== null && canShareRow(block.type);
+    const prevRow = rows[rows.length - 1];
+
+    if (
+      eligible &&
+      prevRow &&
+      prevRow.rowId === rowId &&
+      prevRow.items.length < 3
+    ) {
+      prevRow.items.push({ block, index: i });
+    } else {
+      rows.push({
+        key: eligible ? `${rowId}:${block.id}` : block.id,
+        rowId: eligible ? rowId : null,
+        items: [{ block, index: i }],
+      });
+    }
+  }
+  return rows;
+}
+
+function cleanupSingletonRowIds(blocks: Block[]): Block[] {
+  const rows = groupBlocksIntoRows(blocks);
+  const keepRowId = new Set<number>();
+  for (const row of rows) {
+    if (row.rowId && row.items.length >= 2) {
+      for (const item of row.items) {
+        keepRowId.add(item.index);
+      }
+    }
+  }
+  return blocks.map((block, idx) =>
+    keepRowId.has(idx) ? block : stripRowId(block)
+  );
+}
+
+function getVisualRowSpan(
+  blocks: Block[],
+  index: number
+): { start: number; end: number; size: number } {
+  const rows = groupBlocksIntoRows(blocks);
+  for (const row of rows) {
+    if (row.items.some((item) => item.index === index)) {
+      const start = row.items[0].index;
+      const end = row.items[row.items.length - 1].index;
+      return { start, end, size: row.items.length };
+    }
+  }
+  return { start: index, end: index, size: 1 };
+}
+
 function normalizeTheme(theme?: FormTheme): FormTheme {
   if (!theme || typeof theme !== 'object') return {};
   const out: FormTheme = {};
@@ -67,6 +146,9 @@ function normalizeTheme(theme?: FormTheme): FormTheme {
   if (theme.icon) out.icon = theme.icon;
   if (theme.accentColor) out.accentColor = theme.accentColor;
   if (theme.submitLabel) out.submitLabel = theme.submitLabel;
+  if (theme.layout) out.layout = theme.layout;
+  if (theme.font) out.font = theme.font;
+  if (theme.colorMode) out.colorMode = theme.colorMode;
   return out;
 }
 
@@ -181,7 +263,7 @@ export function FormBuilder({
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropTarget, setDropTarget] = useState<{
     index: number;
-    position: 'before' | 'after';
+    position: DropPosition;
   } | null>(null);
 
   // Bottom Notion-style slash command line
@@ -394,24 +476,27 @@ export function FormBuilder({
     setSelection(next);
   }, []);
 
-  const handleToggleSettings = useCallback((target: SelectionState) => {
-    setIsScriptsOpen(false);
-    setSelection((prev) => {
-      const same =
-        prev?.blockId === target.blockId && prev?.childId === target.childId;
-      if (same && isInspectorOpen) {
-        setIsInspectorOpen(false);
-        return prev;
-      }
-      setIsInspectorOpen(true);
-      return target;
-    });
-  }, [isInspectorOpen]);
+  const handleToggleSettings = useCallback(
+    (target: SelectionState) => {
+      setIsScriptsOpen(false);
+      setSelection((prev) => {
+        const same =
+          prev?.blockId === target.blockId && prev?.childId === target.childId;
+        if (same && isInspectorOpen) {
+          setIsInspectorOpen(false);
+          return prev;
+        }
+        setIsInspectorOpen(true);
+        return target;
+      });
+    },
+    [isInspectorOpen]
+  );
 
   const handleOpenChildSettings = useCallback(
-    (repeaterId: string, childId: string) => {
+    (parentId: string, childId: string) => {
       setIsScriptsOpen(false);
-      setSelection({ blockId: repeaterId, childId });
+      setSelection({ blockId: parentId, childId });
       setIsInspectorOpen(true);
     },
     []
@@ -441,7 +526,34 @@ export function FormBuilder({
     (index: number, type: BlockType) => {
       const newBlock = createNewBlock(type, blocks);
       setBlocks((prev) => {
+        const span = getVisualRowSpan(prev, index);
         const next = [...prev];
+        next.splice(span.end + 1, 0, newBlock);
+        return next;
+      });
+      setSelection({ blockId: newBlock.id });
+    },
+    [blocks]
+  );
+
+  const handleAddBeside = useCallback(
+    (index: number) => {
+      const target = blocks[index];
+      if (!target || !canShareRow(target.type)) return;
+      const span = getVisualRowSpan(blocks, index);
+      if (span.size >= 3) return;
+
+      const sharedRowId = target.rowId?.trim() || generateBlockId('row');
+      const newBlock = createNewBlock('text', blocks);
+      newBlock.rowId = sharedRowId;
+
+      setBlocks((prev) => {
+        const currentTarget = prev[index];
+        if (!currentTarget || !canShareRow(currentTarget.type)) return prev;
+        const currentSpan = getVisualRowSpan(prev, index);
+        if (currentSpan.size >= 3) return prev;
+        const next = [...prev];
+        next[index] = { ...currentTarget, rowId: sharedRowId };
         next.splice(index + 1, 0, newBlock);
         return next;
       });
@@ -449,6 +561,13 @@ export function FormBuilder({
     },
     [blocks]
   );
+
+  const handleUnstackFromRow = useCallback((blockId: string) => {
+    setBlocks((prev) => {
+      const updated = prev.map((b) => (b.id === blockId ? stripRowId(b) : b));
+      return cleanupSingletonRowIds(updated);
+    });
+  }, []);
 
   const handleUpdateBlock = useCallback(
     (blockId: string, updater: (prev: Block) => Block) => {
@@ -461,10 +580,16 @@ export function FormBuilder({
 
   const handleConvertBlock = useCallback(
     (blockId: string, newType: BlockType) => {
+      const existing = blocks.find((b) => b.id === blockId);
       const others = blocks.filter((b) => b.id !== blockId);
       const replacement = createNewBlock(newType, others);
+      if (existing?.rowId && canShareRow(newType)) {
+        replacement.rowId = existing.rowId;
+      }
       setBlocks((prev) =>
-        prev.map((b) => (b.id === blockId ? replacement : b))
+        cleanupSingletonRowIds(
+          prev.map((b) => (b.id === blockId ? replacement : b))
+        )
       );
       setSelection({ blockId: replacement.id });
     },
@@ -478,7 +603,7 @@ export function FormBuilder({
       const next = [...prev];
       const [moved] = next.splice(index, 1);
       next.splice(targetIdx, 0, moved);
-      return next;
+      return cleanupSingletonRowIds(next);
     });
   }, []);
 
@@ -488,8 +613,9 @@ export function FormBuilder({
       if (!source) return;
       const copy = duplicateBlock(source, blocks);
       setBlocks((prev) => {
+        const span = getVisualRowSpan(prev, index);
         const next = [...prev];
-        next.splice(index + 1, 0, copy);
+        next.splice(span.end + 1, 0, copy);
         return next;
       });
       setSelection({ blockId: copy.id });
@@ -498,7 +624,9 @@ export function FormBuilder({
   );
 
   const handleDeleteBlock = useCallback((blockId: string) => {
-    setBlocks((prev) => prev.filter((b) => b.id !== blockId));
+    setBlocks((prev) =>
+      cleanupSingletonRowIds(prev.filter((b) => b.id !== blockId))
+    );
     setSelection((prev) => {
       if (prev?.blockId === blockId) {
         setIsInspectorOpen(false);
@@ -508,14 +636,14 @@ export function FormBuilder({
     });
   }, []);
 
-  // Drag-and-drop handlers
+  // Drag-and-drop handlers (vertical full-width + horizontal 2-3 col rows)
   const handleDragStart = useCallback((index: number) => {
     setDragIndex(index);
   }, []);
 
   const handleDragOver = useCallback(
-    (index: number, position: 'before' | 'after') => {
-      if (dragIndex === null) return;
+    (index: number, position: DropPosition) => {
+      if (dragIndex === null || dragIndex === index) return;
       if (
         dropTarget &&
         dropTarget.index === index &&
@@ -529,19 +657,64 @@ export function FormBuilder({
   );
 
   const handleDrop = useCallback(
-    (targetIndex: number, position: 'before' | 'after') => {
+    (targetIndex: number, position: DropPosition) => {
       if (dragIndex === null) return;
       setBlocks((prev) => {
-        if (dragIndex < 0 || dragIndex >= prev.length) return prev;
-        let insertAt = position === 'before' ? targetIndex : targetIndex + 1;
-        if (dragIndex < insertAt) {
+        if (
+          dragIndex < 0 ||
+          dragIndex >= prev.length ||
+          targetIndex < 0 ||
+          targetIndex >= prev.length ||
+          dragIndex === targetIndex
+        ) {
+          return prev;
+        }
+
+        const dragged = prev[dragIndex];
+        const target = prev[targetIndex];
+        const targetSpan = getVisualRowSpan(prev, targetIndex);
+
+        const canHorizontal =
+          (position === 'left' || position === 'right') &&
+          canShareRow(dragged.type) &&
+          canShareRow(target.type) &&
+          (targetSpan.size < 3 ||
+            (Boolean(target.rowId) && target.rowId === dragged.rowId));
+
+        if (canHorizontal) {
+          const sharedRowId = target.rowId?.trim() || generateBlockId('row');
+          const next = [...prev];
+          next[targetIndex] = { ...target, rowId: sharedRowId };
+          const updatedDragged: Block = { ...dragged, rowId: sharedRowId };
+
+          let insertAt = position === 'left' ? targetIndex : targetIndex + 1;
+          next.splice(dragIndex, 1);
+          if (dragIndex < insertAt) {
+            insertAt -= 1;
+          }
+          next.splice(insertAt, 0, updatedDragged);
+          return cleanupSingletonRowIds(next);
+        }
+
+        // Vertical drop: place on its own full-width line (clear rowId)
+        const verticalPos =
+          position === 'left'
+            ? 'before'
+            : position === 'right'
+              ? 'after'
+              : position;
+        const anchorIndex =
+          verticalPos === 'before' ? targetSpan.start : targetSpan.end + 1;
+
+        const next = [...prev];
+        const [removed] = next.splice(dragIndex, 1);
+        const updatedDragged = stripRowId(removed);
+        let insertAt = anchorIndex;
+        if (dragIndex < anchorIndex) {
           insertAt -= 1;
         }
-        if (insertAt === dragIndex) return prev;
-        const next = [...prev];
-        const [moved] = next.splice(dragIndex, 1);
-        next.splice(insertAt, 0, moved);
-        return next;
+        next.splice(insertAt, 0, updatedDragged);
+        return cleanupSingletonRowIds(next);
       });
       setDragIndex(null);
       setDropTarget(null);
@@ -554,37 +727,38 @@ export function FormBuilder({
     setDropTarget(null);
   }, []);
 
-  // Repeater child mutations
+  // Repeater & Section child mutations
   const handleAddRepeaterChild = useCallback(
-    (repeaterId: string, childType: BlockType) => {
-      const repeater = blocks.find((b) => b.id === repeaterId);
-      if (!repeater) return;
-      const existingChildren = repeater.children ?? [];
-      const newChild = createNewBlock(childType, existingChildren);
+    (parentId: string, childType: BlockType) => {
+      const parent = blocks.find((b) => b.id === parentId);
+      if (!parent) return;
+      const keyScope =
+        parent.type === 'section' ? blocks : (parent.children ?? []);
+      const newChild = createNewBlock(childType, keyScope);
       newChild.id = generateBlockId('child');
       setBlocks((prev) =>
         prev.map((block) => {
-          if (block.id !== repeaterId) return block;
+          if (block.id !== parentId) return block;
           return {
             ...block,
             children: [...(block.children ?? []), newChild],
           };
         })
       );
-      setSelection({ blockId: repeaterId, childId: newChild.id });
+      setSelection({ blockId: parentId, childId: newChild.id });
     },
     [blocks]
   );
 
   const handleUpdateRepeaterChild = useCallback(
     (
-      repeaterId: string,
+      parentId: string,
       childId: string,
       updater: (prev: Block) => Block
     ) => {
       setBlocks((prev) =>
         prev.map((block) => {
-          if (block.id !== repeaterId) return block;
+          if (block.id !== parentId) return block;
           return {
             ...block,
             children: (block.children ?? []).map((child) =>
@@ -598,10 +772,10 @@ export function FormBuilder({
   );
 
   const handleMoveRepeaterChild = useCallback(
-    (repeaterId: string, childIndex: number, direction: -1 | 1) => {
+    (parentId: string, childIndex: number, direction: -1 | 1) => {
       setBlocks((prev) =>
         prev.map((block) => {
-          if (block.id !== repeaterId) return block;
+          if (block.id !== parentId) return block;
           const children = [...(block.children ?? [])];
           const targetIdx = childIndex + direction;
           if (targetIdx < 0 || targetIdx >= children.length) return block;
@@ -615,10 +789,10 @@ export function FormBuilder({
   );
 
   const handleDeleteRepeaterChild = useCallback(
-    (repeaterId: string, childId: string) => {
+    (parentId: string, childId: string) => {
       setBlocks((prev) =>
         prev.map((block) => {
-          if (block.id !== repeaterId) return block;
+          if (block.id !== parentId) return block;
           return {
             ...block,
             children: (block.children ?? []).filter((c) => c.id !== childId),
@@ -626,8 +800,8 @@ export function FormBuilder({
         })
       );
       setSelection((prev) =>
-        prev?.blockId === repeaterId && prev.childId === childId
-          ? { blockId: repeaterId }
+        prev?.blockId === parentId && prev.childId === childId
+          ? { blockId: parentId }
           : prev
       );
     },
@@ -696,14 +870,14 @@ export function FormBuilder({
     setScriptConfig(normalizeScriptConfig(next.scriptConfig));
   }, []);
 
-  // Resolve active inspector target
+  // Resolve active inspector target (top-level, repeater child, OR section child)
   const inspectorTarget = useMemo(() => {
     if (!selection) {
-      return { block: null, parentRepeater: null, siblingKeys: [] as string[] };
+      return { block: null, parentBlock: null, siblingKeys: [] as string[] };
     }
     const parent = blocks.find((b) => b.id === selection.blockId) ?? null;
     if (!parent) {
-      return { block: null, parentRepeater: null, siblingKeys: [] as string[] };
+      return { block: null, parentBlock: null, siblingKeys: [] as string[] };
     }
     if (selection.childId) {
       const children = parent.children ?? [];
@@ -711,24 +885,25 @@ export function FormBuilder({
       if (!child) {
         return {
           block: parent,
-          parentRepeater: null,
-          siblingKeys: blocks
-            .filter((b) => b.id !== parent.id)
-            .map((b) => b.key),
+          parentBlock: null,
+          siblingKeys: Array.from(collectFlatFormKeys(blocks, parent.id)),
         };
       }
+      const siblingKeys =
+        parent.type === 'section'
+          ? Array.from(collectFlatFormKeys(blocks, child.id))
+          : children.filter((c) => c.id !== child.id).map((c) => c.key);
+
       return {
         block: child,
-        parentRepeater: parent,
-        siblingKeys: children
-          .filter((c) => c.id !== child.id)
-          .map((c) => c.key),
+        parentBlock: parent,
+        siblingKeys,
       };
     }
     return {
       block: parent,
-      parentRepeater: null,
-      siblingKeys: blocks.filter((b) => b.id !== parent.id).map((b) => b.key),
+      parentBlock: null,
+      siblingKeys: Array.from(collectFlatFormKeys(blocks, parent.id)),
     };
   }, [blocks, selection]);
 
@@ -822,8 +997,18 @@ export function FormBuilder({
     }, 0);
   };
 
+  const visualRows = useMemo(() => groupBlocksIntoRows(blocks), [blocks]);
+  const draggingBlock = dragIndex !== null ? blocks[dragIndex] ?? null : null;
+
   const accentColor = theme.accentColor || DEFAULT_ACCENT_COLOR;
   const submitLabel = theme.submitLabel?.trim() || DEFAULT_SUBMIT_LABEL;
+  const canvasFontClass =
+    theme.font === 'serif'
+      ? 'font-tally-serif'
+      : theme.font === 'mono'
+        ? 'font-tally-mono'
+        : 'font-tally-sans';
+  const isDarkCanvas = theme.colorMode === 'dark';
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-white">
@@ -994,12 +1179,14 @@ export function FormBuilder({
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {activeTab === 'build' && (
           <>
-            {/* Pure White Document Canvas */}
+            {/* Pure Borderless Document Canvas (reflects theme.font & theme.colorMode) */}
             <main
               onClick={() => {
                 if (headerPopover) setHeaderPopover(null);
               }}
-              className="min-w-0 flex-1 overflow-y-auto bg-white"
+              className={`min-w-0 flex-1 overflow-y-auto bg-[var(--surface-canvas)] text-[var(--text-primary)] transition-colors ${canvasFontClass} ${
+                isDarkCanvas ? 'tally-dark' : ''
+              }`}
             >
               {/* Full-width Cover Strip */}
               <CoverBanner
@@ -1035,7 +1222,7 @@ export function FormBuilder({
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                     placeholder="Form title"
-                    className="w-full bg-transparent text-[32px] font-bold leading-tight tracking-[-0.03em] text-[#37352F] placeholder:text-[#D3D1CB] focus:outline-none"
+                    className="w-full bg-transparent text-[32px] font-bold leading-tight tracking-[-0.03em] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/55 focus:outline-none"
                   />
                   <textarea
                     aria-label="Form description"
@@ -1046,47 +1233,132 @@ export function FormBuilder({
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                     placeholder="Add a description..."
-                    className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-[#787774] placeholder:text-[#C4C3BF] focus:outline-none"
+                    className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
                   />
                 </div>
 
-                {/* Borderless Document Block Flow */}
+                {/* Borderless Document Block Flow (supports 1, 2, or 3 column rows) */}
                 <div
                   onClick={(e) => e.stopPropagation()}
                   className="space-y-3"
                 >
-                  {blocks.map((block, idx) => (
-                    <BlockCard
-                      key={block.id}
-                      block={block}
-                      index={idx}
-                      totalBlocks={blocks.length}
-                      isInspectorOpen={isInspectorOpen}
-                      selection={selection}
-                      isDragging={dragIndex === idx}
-                      dropIndicator={
-                        dropTarget?.index === idx ? dropTarget.position : null
-                      }
-                      onSelectForFocus={handleSelectForFocus}
-                      onToggleSettings={handleToggleSettings}
-                      onOpenChildSettings={handleOpenChildSettings}
-                      onJumpToCode={handleJumpToCode}
-                      onUpdate={handleUpdateBlock}
-                      onUpdateRepeaterChild={handleUpdateRepeaterChild}
-                      onInsertBelow={handleInsertBelow}
-                      onConvertBlock={handleConvertBlock}
-                      onMove={handleMoveBlock}
-                      onDuplicate={handleDuplicateBlock}
-                      onDelete={handleDeleteBlock}
-                      onAddRepeaterChild={handleAddRepeaterChild}
-                      onMoveRepeaterChild={handleMoveRepeaterChild}
-                      onDeleteRepeaterChild={handleDeleteRepeaterChild}
-                      onDragStart={handleDragStart}
-                      onDragOver={handleDragOver}
-                      onDrop={handleDrop}
-                      onDragEnd={handleDragEnd}
-                    />
-                  ))}
+                  {visualRows.map((row) => {
+                    const rowGridClass =
+                      row.items.length === 2
+                        ? 'grid grid-cols-1 gap-x-4 gap-y-2 md:grid-cols-2'
+                        : row.items.length >= 3
+                          ? 'grid grid-cols-1 gap-x-4 gap-y-2 md:grid-cols-3'
+                          : '';
+
+                    if (row.items.length === 1) {
+                      const { block, index: idx } = row.items[0];
+                      const canAcceptHorizontalDrop = Boolean(
+                        draggingBlock &&
+                          dragIndex !== idx &&
+                          canShareRow(draggingBlock.type) &&
+                          canShareRow(block.type)
+                      );
+                      return (
+                        <BlockCard
+                          key={block.id}
+                          block={block}
+                          index={idx}
+                          totalBlocks={blocks.length}
+                          rowSize={1}
+                          rowColumnIndex={0}
+                          canAcceptHorizontalDrop={canAcceptHorizontalDrop}
+                          isInspectorOpen={isInspectorOpen}
+                          selection={selection}
+                          isDragging={dragIndex === idx}
+                          dropIndicator={
+                            dropTarget?.index === idx
+                              ? dropTarget.position
+                              : null
+                          }
+                          onSelectForFocus={handleSelectForFocus}
+                          onToggleSettings={handleToggleSettings}
+                          onOpenChildSettings={handleOpenChildSettings}
+                          onJumpToCode={handleJumpToCode}
+                          onUpdate={handleUpdateBlock}
+                          onUpdateRepeaterChild={handleUpdateRepeaterChild}
+                          onInsertBelow={handleInsertBelow}
+                          onAddBeside={handleAddBeside}
+                          onUnstackFromRow={handleUnstackFromRow}
+                          onConvertBlock={handleConvertBlock}
+                          onMove={handleMoveBlock}
+                          onDuplicate={handleDuplicateBlock}
+                          onDelete={handleDeleteBlock}
+                          onAddRepeaterChild={handleAddRepeaterChild}
+                          onMoveRepeaterChild={handleMoveRepeaterChild}
+                          onDeleteRepeaterChild={handleDeleteRepeaterChild}
+                          onDragStart={handleDragStart}
+                          onDragOver={handleDragOver}
+                          onDrop={handleDrop}
+                          onDragEnd={handleDragEnd}
+                        />
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={row.key}
+                        data-row-id={row.rowId ?? undefined}
+                        className={rowGridClass}
+                      >
+                        {row.items.map(({ block, index: idx }, colIdx) => {
+                          const canAcceptHorizontalDrop = Boolean(
+                            draggingBlock &&
+                              dragIndex !== idx &&
+                              canShareRow(draggingBlock.type) &&
+                              canShareRow(block.type) &&
+                              (row.items.length < 3 ||
+                                (Boolean(block.rowId) &&
+                                  block.rowId === draggingBlock.rowId))
+                          );
+
+                          return (
+                            <BlockCard
+                              key={block.id}
+                              block={block}
+                              index={idx}
+                              totalBlocks={blocks.length}
+                              rowSize={row.items.length}
+                              rowColumnIndex={colIdx}
+                              canAcceptHorizontalDrop={canAcceptHorizontalDrop}
+                              isInspectorOpen={isInspectorOpen}
+                              selection={selection}
+                              isDragging={dragIndex === idx}
+                              dropIndicator={
+                                dropTarget?.index === idx
+                                  ? dropTarget.position
+                                  : null
+                              }
+                              onSelectForFocus={handleSelectForFocus}
+                              onToggleSettings={handleToggleSettings}
+                              onOpenChildSettings={handleOpenChildSettings}
+                              onJumpToCode={handleJumpToCode}
+                              onUpdate={handleUpdateBlock}
+                              onUpdateRepeaterChild={handleUpdateRepeaterChild}
+                              onInsertBelow={handleInsertBelow}
+                              onAddBeside={handleAddBeside}
+                              onUnstackFromRow={handleUnstackFromRow}
+                              onConvertBlock={handleConvertBlock}
+                              onMove={handleMoveBlock}
+                              onDuplicate={handleDuplicateBlock}
+                              onDelete={handleDeleteBlock}
+                              onAddRepeaterChild={handleAddRepeaterChild}
+                              onMoveRepeaterChild={handleMoveRepeaterChild}
+                              onDeleteRepeaterChild={handleDeleteRepeaterChild}
+                              onDragStart={handleDragStart}
+                              onDragOver={handleDragOver}
+                              onDrop={handleDrop}
+                              onDragEnd={handleDragEnd}
+                            />
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
                 </div>
 
                 {/* Bottom Notion-Style Slash Command Line */}
@@ -1104,7 +1376,7 @@ export function FormBuilder({
                       onChange={(e) => handleBottomCmdChange(e.target.value)}
                       onKeyDown={handleBottomCmdKeyDown}
                       placeholder="Type '/' to insert a block..."
-                      className="w-full bg-transparent text-[15px] text-[#37352F] placeholder:text-[#C4C3BF] focus:outline-none"
+                      className="w-full bg-transparent text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
                     />
                   </div>
 
@@ -1131,7 +1403,7 @@ export function FormBuilder({
                     <button
                       type="button"
                       onClick={handleOpenAddBlockMenu}
-                      className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] text-[#9B9A97] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F]"
+                      className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       Add block
@@ -1182,15 +1454,16 @@ export function FormBuilder({
               <div className="fixed inset-y-0 right-0 top-12 z-30 flex w-[300px] border-l border-[#EBEBEA] bg-[#FBFBFB] shadow-lg md:static md:shrink-0 md:shadow-none">
                 <BlockInspector
                   block={inspectorTarget.block}
-                  parentRepeater={inspectorTarget.parentRepeater}
+                  parentBlock={inspectorTarget.parentBlock}
                   siblingKeys={inspectorTarget.siblingKeys}
+                  serverScript={serverScript}
                   onChange={handleInspectorChange}
                   onDelete={handleInspectorDelete}
                   onSelectParent={
-                    inspectorTarget.parentRepeater
+                    inspectorTarget.parentBlock
                       ? () =>
                           setSelection({
-                            blockId: inspectorTarget.parentRepeater!.id,
+                            blockId: inspectorTarget.parentBlock!.id,
                           })
                       : undefined
                   }

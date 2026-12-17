@@ -1,9 +1,11 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
+  AlertCircle,
   Check,
+  ChevronDown,
   ChevronRight,
   Copy,
   Download,
@@ -11,11 +13,18 @@ import {
   Inbox,
   Loader2,
   RefreshCw,
+  RotateCcw,
   Share2,
+  ShieldCheck,
   Trash2,
+  Webhook,
   X,
 } from 'lucide-react';
-import type { Block, SubmissionRecord } from '@/lib/types';
+import type {
+  Block,
+  SubmissionRecord,
+  WebhookDeliveryRecord,
+} from '@/lib/types';
 
 interface ResponsesTabProps {
   formId: string;
@@ -25,6 +34,8 @@ interface ResponsesTabProps {
   onSubmissionsChange: (next: SubmissionRecord[]) => void;
   onGoToShare: () => void;
 }
+
+type ResponsesSubTab = 'submissions' | 'deliveries';
 
 function escapeCsvCell(value: unknown): string {
   let str: string;
@@ -52,14 +63,54 @@ function formatShortDate(iso: string): string {
   }).format(date);
 }
 
+function formatRelativeTime(iso: string): string {
+  const date = new Date(iso);
+  const ts = date.getTime();
+  if (Number.isNaN(ts)) return iso;
+  const diffSec = Math.round((Date.now() - ts) / 1000);
+  if (diffSec < 10) return 'just now';
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d ago`;
+  return formatShortDate(iso);
+}
+
+function formatSignatureBadge(signature: string): string {
+  const trimmed = (signature || '').trim();
+  if (!trimmed) return 'unsigned';
+  const normalized = trimmed.startsWith('sha256=')
+    ? trimmed
+    : `sha256=${trimmed}`;
+  return normalized.length > 19
+    ? `${normalized.slice(0, 19)}…`
+    : normalized;
+}
+
+function formatFullSignature(signature: string): string {
+  const trimmed = (signature || '').trim();
+  if (!trimmed) return '(unsigned)';
+  return trimmed.startsWith('sha256=') ? trimmed : `sha256=${trimmed}`;
+}
+
 function formatCellValue(value: unknown): string {
   if (value === null || value === undefined || value === '') return '—';
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (Array.isArray(value)) {
     if (value.length === 0) return '—';
+    if (value.every((v) => typeof v === 'string' || typeof v === 'number')) {
+      return value.join(', ');
+    }
     return `${value.length} ${value.length === 1 ? 'item' : 'items'}`;
   }
   if (typeof value === 'object') {
+    const rec = value as Record<string, unknown>;
+    if (typeof rec.name === 'string' && typeof rec.dataUrl === 'string') {
+      return rec.name;
+    }
     return JSON.stringify(value);
   }
   return String(value);
@@ -83,13 +134,35 @@ const DATA_BLOCK_TYPES = new Set([
   'number',
   'email',
   'select',
+  'combobox',
+  'radio',
+  'multiselect',
   'checkbox',
   'date',
   'rating',
+  'scale',
+  'slider',
+  'file',
+  'signature',
   'repeater',
   'computed',
   'hidden',
 ]);
+
+function flattenDataBlocks(blocks: Block[]): Block[] {
+  const result: Block[] = [];
+  for (const block of blocks) {
+    if (!block) continue;
+    if (block.type === 'section' && Array.isArray(block.children)) {
+      result.push(...flattenDataBlocks(block.children));
+      continue;
+    }
+    if (block.key && DATA_BLOCK_TYPES.has(block.type)) {
+      result.push(block);
+    }
+  }
+  return result;
+}
 
 export function ResponsesTab({
   formId,
@@ -99,16 +172,110 @@ export function ResponsesTab({
   onSubmissionsChange,
   onGoToShare,
 }: ResponsesTabProps) {
+  const [subTab, setSubTab] = useState<ResponsesSubTab>('submissions');
+
+  // Submissions state
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const dataBlocks = useMemo(
-    () => blocks.filter((b) => b.key && DATA_BLOCK_TYPES.has(b.type)),
-    [blocks]
+  // Webhook deliveries state
+  const [deliveries, setDeliveries] = useState<WebhookDeliveryRecord[]>([]);
+  const [deliveriesLoaded, setDeliveriesLoaded] = useState(false);
+  const [isLoadingDeliveries, setIsLoadingDeliveries] = useState(false);
+  const [deliveryError, setDeliveryError] = useState<string | null>(null);
+  const [expandedDeliveryId, setExpandedDeliveryId] = useState<string | null>(
+    null
   );
+  const [replayingId, setReplayingId] = useState<string | null>(null);
+  const [copiedDeliveryField, setCopiedDeliveryField] = useState<string | null>(
+    null
+  );
+  const fetchedDeliveriesForFormRef = useRef<string | null>(null);
+
+  const fetchDeliveries = useCallback(async () => {
+    setIsLoadingDeliveries(true);
+    setDeliveryError(null);
+    try {
+      const res = await fetch(`/api/forms/${formId}/deliveries`, {
+        cache: 'no-store',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        deliveries?: WebhookDeliveryRecord[];
+        error?: string;
+      };
+      if (!res.ok || !Array.isArray(data.deliveries)) {
+        setDeliveryError(data.error || 'Failed to load webhook deliveries');
+        return;
+      }
+      setDeliveries(data.deliveries);
+      setDeliveriesLoaded(true);
+      fetchedDeliveriesForFormRef.current = formId;
+    } catch (err) {
+      setDeliveryError(
+        err instanceof Error
+          ? err.message
+          : 'Network error while loading deliveries'
+      );
+    } finally {
+      setIsLoadingDeliveries(false);
+    }
+  }, [formId]);
+
+  useEffect(() => {
+    if (subTab !== 'deliveries') return;
+    if (fetchedDeliveriesForFormRef.current === formId) return;
+    void fetchDeliveries();
+  }, [subTab, formId, fetchDeliveries]);
+
+  const handleReplayDelivery = async (delivery: WebhookDeliveryRecord) => {
+    setReplayingId(delivery.id);
+    setDeliveryError(null);
+    try {
+      const res = await fetch(
+        `/api/forms/${formId}/deliveries/${delivery.id}/replay`,
+        { method: 'POST' }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        delivery?: WebhookDeliveryRecord;
+        error?: string;
+      };
+      if (!res.ok || !data.delivery) {
+        setDeliveryError(
+          data.error || `Replay failed (HTTP ${res.status})`
+        );
+        return;
+      }
+      const replayed = data.delivery;
+      setDeliveries((prev) => [replayed, ...prev]);
+      setExpandedDeliveryId(replayed.id);
+      if (!replayed.ok && replayed.error) {
+        setDeliveryError(`Replayed delivery failed: ${replayed.error}`);
+      }
+    } catch (err) {
+      setDeliveryError(
+        err instanceof Error
+          ? err.message
+          : 'Network error while replaying webhook'
+      );
+    } finally {
+      setReplayingId(null);
+    }
+  };
+
+  const handleCopyDeliveryText = async (token: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedDeliveryField(token);
+      setTimeout(() => setCopiedDeliveryField(null), 1600);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  const dataBlocks = useMemo(() => flattenDataBlocks(blocks), [blocks]);
 
   // Pick top 5 keys for table columns
   const tableColumns = useMemo(() => {
@@ -158,6 +325,7 @@ export function ResponsesTab({
   );
 
   const latestTimestamp = submissions[0]?.createdAt ?? null;
+  const latestDeliveryTimestamp = deliveries[0]?.createdAt ?? null;
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
@@ -247,7 +415,11 @@ export function ResponsesTab({
       ...rows.map((r) => r.join(',')),
     ].join('\r\n');
 
-    triggerDownload(`${slug || 'form'}-responses.csv`, csv, 'text/csv;charset=utf-8;');
+    triggerDownload(
+      `${slug || 'form'}-responses.csv`,
+      csv,
+      'text/csv;charset=utf-8;'
+    );
   };
 
   const handleExportJson = () => {
@@ -281,211 +453,623 @@ export function ResponsesTab({
   return (
     <div className="relative h-full overflow-y-auto bg-white">
       <div className="mx-auto max-w-[960px] px-6 py-8 sm:px-8">
-        {/* Top Summary Strip */}
+        {/* Top Summary Strip + Segmented Sub-Tab Switcher */}
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#EBEBEA] pb-5">
           <div>
-            <h1 className="text-[22px] font-bold tracking-[-0.02em] text-[#37352F]">
-              Responses
-            </h1>
-            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[#787774]">
-              <span className="tabular-nums">
-                <strong className="font-semibold text-[#37352F]">
-                  {submissions.length}
-                </strong>{' '}
-                {submissions.length === 1 ? 'response' : 'responses'}
-              </span>
-              {latestTimestamp && (
-                <>
-                  <span className="text-[#DFDFDE]">·</span>
-                  <span suppressHydrationWarning>
-                    Latest {formatShortDate(latestTimestamp)}
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="text-[22px] font-bold tracking-[-0.02em] text-[#37352F]">
+                Responses
+              </h1>
+
+              {/* Tally-style Segmented Sub-Tab Bar */}
+              <div
+                role="tablist"
+                aria-label="Responses views"
+                className="inline-flex rounded-md border border-[#DFDFDE] bg-[#FBFBFB] p-0.5 text-[12px]"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={subTab === 'submissions'}
+                  onClick={() => setSubTab('submissions')}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition-colors ${
+                    subTab === 'submissions'
+                      ? 'bg-[#191919] text-white'
+                      : 'text-[#787774] hover:text-[#37352F]'
+                  }`}
+                >
+                  <span>Submissions</span>
+                  <span
+                    className={`font-mono text-[10.5px] tabular-nums ${
+                      subTab === 'submissions'
+                        ? 'text-white/75'
+                        : 'text-[#9B9A97]'
+                    }`}
+                  >
+                    {submissions.length}
                   </span>
-                </>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleRefresh()}
-              disabled={isRefreshing}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#EBEBEA] bg-white px-2.5 text-[12.5px] font-medium text-[#787774] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F] disabled:opacity-50"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
-              />
-              Refresh
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              disabled={submissions.length === 0}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#EBEBEA] bg-white px-2.5 text-[12.5px] font-medium text-[#37352F] transition-colors hover:bg-[#F5F5F4] disabled:opacity-40"
-            >
-              <Download className="h-3.5 w-3.5 text-[#787774]" />
-              Export CSV
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportJson}
-              disabled={submissions.length === 0}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#EBEBEA] bg-white px-2.5 text-[12.5px] font-medium text-[#37352F] transition-colors hover:bg-[#F5F5F4] disabled:opacity-40"
-            >
-              <Download className="h-3.5 w-3.5 text-[#787774]" />
-              Export JSON
-            </button>
-          </div>
-        </div>
-
-        {errorMsg && (
-          <div
-            role="alert"
-            className="mt-4 rounded-md border border-[#F5C2C2] bg-[#FDF2F2] px-3 py-2 text-[12.5px] text-[#D44C47]"
-          >
-            {errorMsg}
-          </div>
-        )}
-
-        {/* Empty State */}
-        {submissions.length === 0 ? (
-          <div className="py-20 text-center">
-            <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-[#EBEBEA] bg-[#FBFBFB] text-[#9B9A97]">
-              <Inbox className="h-4 w-4" />
-            </div>
-            <h2 className="mt-3 text-[15px] font-medium text-[#37352F]">
-              No responses yet
-            </h2>
-            <p className="mt-1 text-[13px] text-[#787774]">
-              Share your form or submit a test entry to see responses appear
-              here.
-            </p>
-            <div className="mt-5 flex items-center justify-center gap-2.5">
-              <Link
-                href={`/f/${encodeURIComponent(slug)}`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[#191919] px-3 text-[13px] font-medium text-white transition-colors hover:bg-[#2F2F2E]"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                Open live form
-              </Link>
-              <button
-                type="button"
-                onClick={onGoToShare}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#EBEBEA] bg-white px-3 text-[13px] font-medium text-[#37352F] transition-colors hover:bg-[#F5F5F4]"
-              >
-                <Share2 className="h-3.5 w-3.5 text-[#787774]" />
-                Share link
-              </button>
-            </div>
-          </div>
-        ) : (
-          /* Hairline Spreadsheet Table */
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full border-collapse text-left text-[13px]">
-              <thead>
-                <tr className="border-b border-[#EBEBEA] text-[11.5px] font-medium text-[#9B9A97]">
-                  <th className="whitespace-nowrap py-2.5 pr-4 font-medium">
-                    Submitted at
-                  </th>
-                  {tableColumns.map((col) => (
-                    <th
-                      key={col.key}
-                      className="max-w-[180px] truncate py-2.5 pr-4 font-medium"
-                      title={`${col.label} (${col.key})`}
-                    >
-                      {col.label}
-                    </th>
-                  ))}
-                  {hasReferenceCode && (
-                    <th className="whitespace-nowrap py-2.5 pr-4 font-medium">
-                      Reference
-                    </th>
-                  )}
-                  <th className="w-16 py-2.5 text-right font-medium">
-                    <span className="sr-only">Actions</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EBEBEA]">
-                {submissions.map((sub) => {
-                  const isSelected = sub.id === selectedId;
-                  const refCode =
-                    sub.serverOutput &&
-                    typeof sub.serverOutput.referenceCode === 'string'
-                      ? sub.serverOutput.referenceCode
-                      : null;
-
-                  return (
-                    <tr
-                      key={sub.id}
-                      onClick={() => setSelectedId(sub.id)}
-                      className={`group cursor-pointer transition-colors ${
-                        isSelected ? 'bg-[#F5F5F4]' : 'hover:bg-[#FBFBFB]'
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={subTab === 'deliveries'}
+                  onClick={() => setSubTab('deliveries')}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition-colors ${
+                    subTab === 'deliveries'
+                      ? 'bg-[#191919] text-white'
+                      : 'text-[#787774] hover:text-[#37352F]'
+                  }`}
+                >
+                  <Webhook className="h-3 w-3" />
+                  <span>Deliveries</span>
+                  {deliveriesLoaded && (
+                    <span
+                      className={`font-mono text-[10.5px] tabular-nums ${
+                        subTab === 'deliveries'
+                          ? 'text-white/75'
+                          : 'text-[#9B9A97]'
                       }`}
                     >
-                      <td
-                        suppressHydrationWarning
-                        className="whitespace-nowrap py-3 pr-4 tabular-nums text-[#787774]"
-                      >
-                        {formatShortDate(sub.createdAt)}
-                      </td>
+                      {deliveries.length}
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {subTab === 'submissions' ? (
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[#787774]">
+                <span className="tabular-nums">
+                  <strong className="font-semibold text-[#37352F]">
+                    {submissions.length}
+                  </strong>{' '}
+                  {submissions.length === 1 ? 'response' : 'responses'}
+                </span>
+                {latestTimestamp && (
+                  <>
+                    <span className="text-[#DFDFDE]">·</span>
+                    <span suppressHydrationWarning>
+                      Latest {formatShortDate(latestTimestamp)}
+                    </span>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[#787774]">
+                <span className="tabular-nums">
+                  <strong className="font-semibold text-[#37352F]">
+                    {deliveries.length}
+                  </strong>{' '}
+                  {deliveries.length === 1
+                    ? 'webhook delivery'
+                    : 'webhook deliveries'}
+                </span>
+                {latestDeliveryTimestamp && (
+                  <>
+                    <span className="text-[#DFDFDE]">·</span>
+                    <span suppressHydrationWarning>
+                      Latest {formatRelativeTime(latestDeliveryTimestamp)}
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {subTab === 'submissions' ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleRefresh()}
+                disabled={isRefreshing}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#EBEBEA] bg-white px-2.5 text-[12.5px] font-medium text-[#787774] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`}
+                />
+                Refresh
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                disabled={submissions.length === 0}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#EBEBEA] bg-white px-2.5 text-[12.5px] font-medium text-[#37352F] transition-colors hover:bg-[#F5F5F4] disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5 text-[#787774]" />
+                Export CSV
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportJson}
+                disabled={submissions.length === 0}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#EBEBEA] bg-white px-2.5 text-[12.5px] font-medium text-[#37352F] transition-colors hover:bg-[#F5F5F4] disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5 text-[#787774]" />
+                Export JSON
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void fetchDeliveries()}
+                disabled={isLoadingDeliveries}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#EBEBEA] bg-white px-2.5 text-[12.5px] font-medium text-[#787774] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${
+                    isLoadingDeliveries ? 'animate-spin' : ''
+                  }`}
+                />
+                Refresh
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* SUB-TAB 1: SUBMISSIONS */}
+        {subTab === 'submissions' && (
+          <>
+            {errorMsg && (
+              <div
+                role="alert"
+                className="mt-4 rounded-md border border-[#F5C2C2] bg-[#FDF2F2] px-3 py-2 text-[12.5px] text-[#D44C47]"
+              >
+                {errorMsg}
+              </div>
+            )}
+
+            {/* Empty State */}
+            {submissions.length === 0 ? (
+              <div className="py-20 text-center">
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-[#EBEBEA] bg-[#FBFBFB] text-[#9B9A97]">
+                  <Inbox className="h-4 w-4" />
+                </div>
+                <h2 className="mt-3 text-[15px] font-medium text-[#37352F]">
+                  No responses yet
+                </h2>
+                <p className="mt-1 text-[13px] text-[#787774]">
+                  Share your form or submit a test entry to see responses appear
+                  here.
+                </p>
+                <div className="mt-5 flex items-center justify-center gap-2.5">
+                  <Link
+                    href={`/f/${encodeURIComponent(slug)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[#191919] px-3 text-[13px] font-medium text-white transition-colors hover:bg-[#2F2F2E]"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Open live form
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={onGoToShare}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#EBEBEA] bg-white px-3 text-[13px] font-medium text-[#37352F] transition-colors hover:bg-[#F5F5F4]"
+                  >
+                    <Share2 className="h-3.5 w-3.5 text-[#787774]" />
+                    Share link
+                  </button>
+                </div>
+              </div>
+            ) : (
+              /* Hairline Spreadsheet Table */
+              <div className="mt-4 overflow-x-auto">
+                <table className="w-full border-collapse text-left text-[13px]">
+                  <thead>
+                    <tr className="border-b border-[#EBEBEA] text-[11.5px] font-medium text-[#9B9A97]">
+                      <th className="whitespace-nowrap py-2.5 pr-4 font-medium">
+                        Submitted at
+                      </th>
                       {tableColumns.map((col) => (
-                        <td
+                        <th
                           key={col.key}
-                          className="max-w-[180px] truncate py-3 pr-4 text-[#37352F]"
+                          className="max-w-[180px] truncate py-2.5 pr-4 font-medium"
+                          title={`${col.label} (${col.key})`}
                         >
-                          {formatCellValue(sub.values?.[col.key])}
-                        </td>
+                          {col.label}
+                        </th>
                       ))}
                       {hasReferenceCode && (
-                        <td className="whitespace-nowrap py-3 pr-4 font-mono text-[12px] text-[#37352F]">
-                          {refCode ?? '—'}
-                        </td>
+                        <th className="whitespace-nowrap py-2.5 pr-4 font-medium">
+                          Reference
+                        </th>
                       )}
-                      <td
-                        onClick={(e) => e.stopPropagation()}
-                        className="whitespace-nowrap py-3 text-right"
-                      >
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(sub.id)}
-                            disabled={deletingId === sub.id}
-                            title="Delete response"
-                            aria-label="Delete response"
-                            className="rounded p-1 text-[#9B9A97] opacity-0 transition-opacity hover:bg-[#FDF2F2] hover:text-[#D44C47] group-hover:opacity-100 focus:opacity-100 disabled:opacity-50"
+                      <th className="w-16 py-2.5 text-right font-medium">
+                        <span className="sr-only">Actions</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EBEBEA]">
+                    {submissions.map((sub) => {
+                      const isSelected = sub.id === selectedId;
+                      const refCode =
+                        sub.serverOutput &&
+                        typeof sub.serverOutput.referenceCode === 'string'
+                          ? sub.serverOutput.referenceCode
+                          : null;
+
+                      return (
+                        <tr
+                          key={sub.id}
+                          onClick={() => setSelectedId(sub.id)}
+                          className={`group cursor-pointer transition-colors ${
+                            isSelected ? 'bg-[#F5F5F4]' : 'hover:bg-[#FBFBFB]'
+                          }`}
+                        >
+                          <td
+                            suppressHydrationWarning
+                            className="whitespace-nowrap py-3 pr-4 tabular-nums text-[#787774]"
                           >
-                            {deletingId === sub.id ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            {formatShortDate(sub.createdAt)}
+                          </td>
+                          {tableColumns.map((col) => (
+                            <td
+                              key={col.key}
+                              className="max-w-[180px] truncate py-3 pr-4 text-[#37352F]"
+                            >
+                              {formatCellValue(sub.values?.[col.key])}
+                            </td>
+                          ))}
+                          {hasReferenceCode && (
+                            <td className="whitespace-nowrap py-3 pr-4 font-mono text-[12px] text-[#37352F]">
+                              {refCode ?? '—'}
+                            </td>
+                          )}
+                          <td
+                            onClick={(e) => e.stopPropagation()}
+                            className="whitespace-nowrap py-3 text-right"
+                          >
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(sub.id)}
+                                disabled={deletingId === sub.id}
+                                title="Delete response"
+                                aria-label="Delete response"
+                                className="rounded p-1 text-[#9B9A97] opacity-0 transition-opacity hover:bg-[#FDF2F2] hover:text-[#D44C47] group-hover:opacity-100 focus:opacity-100 disabled:opacity-50"
+                              >
+                                {deletingId === sub.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedId(sub.id)}
+                                aria-label="Inspect response"
+                                className="rounded p-1 text-[#9B9A97] hover:text-[#37352F]"
+                              >
+                                <ChevronRight className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+
+        {/* SUB-TAB 2: WEBHOOK DELIVERIES */}
+        {subTab === 'deliveries' && (
+          <>
+            {deliveryError && (
+              <div
+                role="alert"
+                className="mt-4 flex items-start justify-between gap-2 rounded-md border border-[#F5C2C2] bg-[#FDF2F2] px-3 py-2 text-[12.5px] text-[#D44C47]"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span className="whitespace-pre-wrap break-words">
+                    {deliveryError}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDeliveryError(null)}
+                  aria-label="Dismiss error"
+                  className="shrink-0 rounded p-0.5 text-[#D44C47]/70 hover:text-[#D44C47]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {isLoadingDeliveries && !deliveriesLoaded ? (
+              <div className="flex items-center justify-center gap-2 py-20 text-[13px] text-[#787774]">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Loading webhook deliveries...
+              </div>
+            ) : deliveries.length === 0 ? (
+              <div className="py-20 text-center">
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-[#EBEBEA] bg-[#FBFBFB] text-[#9B9A97]">
+                  <Webhook className="h-4 w-4" />
+                </div>
+                <h2 className="mt-3 text-[15px] font-medium text-[#37352F]">
+                  No webhook deliveries yet
+                </h2>
+                <p className="mx-auto mt-1 max-w-md text-[13px] text-[#787774]">
+                  Send HMAC-SHA256 signed webhooks with automatic retries from{' '}
+                  <code className="rounded bg-[#F5F5F4] px-1 py-0.5 font-mono text-[12px] text-[#37352F]">
+                    onSubmit.js
+                  </code>{' '}
+                  using{' '}
+                  <code className="rounded bg-[#F5F5F4] px-1 py-0.5 font-mono text-[12px] text-[#37352F]">
+                    await ctx.webhook(url, payload)
+                  </code>
+                  .
+                </p>
+                <pre className="mx-auto mt-5 max-w-md overflow-x-auto rounded-md border border-[#EBEBEA] bg-[#FBFBFB] p-3 text-left font-mono text-[11.5px] leading-relaxed text-[#37352F]">
+{`await ctx.webhook('https://hooks.example.com/events', {
+  event: 'form.submitted',
+  values,
+}, { secret: ctx.secrets.WEBHOOK_SECRET });`}
+                </pre>
+              </div>
+            ) : (
+              <div className="mt-4 overflow-x-auto">
+                <div className="divide-y divide-[#EBEBEA] border-y border-[#EBEBEA]">
+                  {deliveries.map((delivery) => {
+                    const isExpanded = expandedDeliveryId === delivery.id;
+                    const isReplaying = replayingId === delivery.id;
+                    const statusLabel = delivery.ok
+                      ? `${delivery.statusCode ?? 200} OK`
+                      : delivery.statusCode
+                        ? String(delivery.statusCode)
+                        : 'ERR';
+                    const fullSignature = formatFullSignature(
+                      delivery.signature
+                    );
+
+                    return (
+                      <div key={delivery.id} className="bg-white">
+                        {/* Delivery Row */}
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          aria-expanded={isExpanded}
+                          onClick={() =>
+                            setExpandedDeliveryId((prev) =>
+                              prev === delivery.id ? null : delivery.id
+                            )
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setExpandedDeliveryId((prev) =>
+                                prev === delivery.id ? null : delivery.id
+                              );
+                            }
+                          }}
+                          className={`group flex cursor-pointer flex-wrap items-center gap-x-3 gap-y-2 px-2 py-3 text-[12.5px] transition-colors ${
+                            isExpanded ? 'bg-[#F5F5F4]/80' : 'hover:bg-[#FBFBFB]'
+                          }`}
+                        >
+                          {/* Expand Chevron */}
+                          <span className="shrink-0 text-[#9B9A97]">
+                            {isExpanded ? (
+                              <ChevronDown className="h-3.5 w-3.5" />
                             ) : (
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <ChevronRight className="h-3.5 w-3.5" />
                             )}
-                          </button>
+                          </span>
+
+                          {/* Status Pill */}
+                          <span
+                            className={`inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-mono text-[11px] font-medium ${
+                              delivery.ok
+                                ? 'bg-[#ECFDF5] text-[#0F766E]'
+                                : 'bg-[#FDF2F2] text-[#D44C47]'
+                            }`}
+                          >
+                            {statusLabel}
+                          </span>
+
+                          {/* Target URL */}
+                          <span
+                            className="min-w-[160px] flex-1 truncate font-mono text-[12px] text-[#37352F]"
+                            title={delivery.url}
+                          >
+                            {delivery.url}
+                          </span>
+
+                          {/* Attempts Badge */}
+                          <span className="shrink-0 rounded border border-[#EBEBEA] bg-[#FBFBFB] px-1.5 py-0.5 font-mono text-[11px] text-[#787774]">
+                            {delivery.attempts}{' '}
+                            {delivery.attempts === 1 ? 'attempt' : 'attempts'}
+                          </span>
+
+                          {/* Duration */}
+                          <span className="shrink-0 font-mono text-[11.5px] tabular-nums text-[#787774]">
+                            {delivery.durationMs}ms
+                          </span>
+
+                          {/* Truncated HMAC-SHA256 Signature Badge */}
+                          <span
+                            title={fullSignature}
+                            className="hidden shrink-0 items-center gap-1 rounded border border-[#EBEBEA] bg-white px-1.5 py-0.5 font-mono text-[10.5px] text-[#787774] sm:inline-flex"
+                          >
+                            <ShieldCheck className="h-3 w-3 text-[#9B9A97]" />
+                            {formatSignatureBadge(delivery.signature)}
+                          </span>
+
+                          {/* Relative Timestamp */}
+                          <span
+                            suppressHydrationWarning
+                            title={formatShortDate(delivery.createdAt)}
+                            className="shrink-0 text-[12px] tabular-nums text-[#9B9A97]"
+                          >
+                            {formatRelativeTime(delivery.createdAt)}
+                          </span>
+
+                          {/* 1-Click Replay Button */}
                           <button
                             type="button"
-                            onClick={() => setSelectedId(sub.id)}
-                            aria-label="Inspect response"
-                            className="rounded p-1 text-[#9B9A97] hover:text-[#37352F]"
+                            disabled={isReplaying}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleReplayDelivery(delivery);
+                            }}
+                            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-[#DFDFDE] bg-white px-2 text-[11.5px] font-medium text-[#37352F] transition-colors hover:bg-[#F5F5F4] disabled:opacity-50"
                           >
-                            <ChevronRight className="h-3.5 w-3.5" />
+                            {isReplaying ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <RotateCcw className="h-3 w-3 text-[#787774]" />
+                            )}
+                            Replay
                           </button>
                         </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+
+                        {/* Expanded Inspector */}
+                        {isExpanded && (
+                          <div className="space-y-4 border-t border-[#EBEBEA] bg-[#FBFBFB] px-4 py-4 text-[12px]">
+                            {/* Metadata Strip */}
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-[#787774]">
+                              <span>
+                                ID:{' '}
+                                <code className="font-mono text-[#37352F]">
+                                  {delivery.id}
+                                </code>
+                              </span>
+                              {delivery.submissionId && (
+                                <span>
+                                  Submission:{' '}
+                                  <code className="font-mono text-[#37352F]">
+                                    {delivery.submissionId}
+                                  </code>
+                                </span>
+                              )}
+                              <span suppressHydrationWarning>
+                                Sent {formatShortDate(delivery.createdAt)}
+                              </span>
+                            </div>
+
+                            {/* Target URL */}
+                            <div>
+                              <div className="text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#9B9A97]">
+                                Target URL
+                              </div>
+                              <div className="mt-1 whitespace-pre-wrap break-words rounded border border-[#EBEBEA] bg-white px-2.5 py-1.5 font-mono text-[11.5px] text-[#37352F]">
+                                {delivery.url}
+                              </div>
+                            </div>
+
+                            {/* Full X-ScriptForm-Signature */}
+                            <div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#9B9A97]">
+                                  X-ScriptForm-Signature
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopyDeliveryText(
+                                      `sig:${delivery.id}`,
+                                      fullSignature
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#787774] hover:bg-white hover:text-[#37352F]"
+                                >
+                                  {copiedDeliveryField ===
+                                  `sig:${delivery.id}` ? (
+                                    <>
+                                      <Check className="h-3 w-3 text-[#0F766E]" />
+                                      Copied
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="h-3 w-3" />
+                                      Copy
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                              <div className="mt-1 whitespace-pre-wrap break-words rounded border border-[#EBEBEA] bg-white px-2.5 py-1.5 font-mono text-[11.5px] text-[#37352F]">
+                                {fullSignature}
+                              </div>
+                            </div>
+
+                            {/* Error (if any) */}
+                            {delivery.error && (
+                              <div>
+                                <div className="text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#D44C47]">
+                                  Error
+                                </div>
+                                <pre className="mt-1 whitespace-pre-wrap break-words rounded border border-[#F5C2C2] bg-[#FDF2F2] p-2.5 font-mono text-[11.5px] text-[#D44C47]">
+                                  {delivery.error}
+                                </pre>
+                              </div>
+                            )}
+
+                            {/* Response Preview */}
+                            {delivery.responsePreview !== null &&
+                              delivery.responsePreview !== '' && (
+                                <div>
+                                  <div className="text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#9B9A97]">
+                                    Response Preview
+                                  </div>
+                                  <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border border-[#EBEBEA] bg-white p-2.5 font-mono text-[11.5px] leading-relaxed text-[#37352F]">
+                                    {delivery.responsePreview}
+                                  </pre>
+                                </div>
+                              )}
+
+                            {/* Full JSON Payload */}
+                            <div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#9B9A97]">
+                                  JSON Payload
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopyDeliveryText(
+                                      `payload:${delivery.id}`,
+                                      JSON.stringify(delivery.payload, null, 2)
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#787774] hover:bg-white hover:text-[#37352F]"
+                                >
+                                  {copiedDeliveryField ===
+                                  `payload:${delivery.id}` ? (
+                                    <>
+                                      <Check className="h-3 w-3 text-[#0F766E]" />
+                                      Copied
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="h-3 w-3" />
+                                      Copy JSON
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                              <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded border border-[#EBEBEA] bg-white p-2.5 font-mono text-[11.5px] leading-relaxed text-[#37352F]">
+                                {JSON.stringify(delivery.payload, null, 2)}
+                              </pre>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
 
       {/* Slide-Over Response Inspector */}
-      {selectedSubmission && (
+      {subTab === 'submissions' && selectedSubmission && (
         <div
           className="fixed inset-0 top-12 z-40 flex justify-end bg-black/15"
           onClick={() => setSelectedId(null)}

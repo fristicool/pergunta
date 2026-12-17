@@ -12,10 +12,12 @@ export {
 export {
   runClientHook,
   runClientHookAsync,
+  runReplExpressionAsync,
   type ClientHookName,
   type ClientHookContext,
   type ClientHookOptions,
   type ClientFormApi,
   type ClientCallActionResponse,
   type ClientProgressState,
+  type ReplExecutionResult,
 } from './client-runner';

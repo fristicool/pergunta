@@ -149,7 +149,48 @@ describe('schema-driven script intellisense, linter, codegen, and recipes', () =
         prefix: '',
         beforeCursor: 'await ctx.',
       });
-      expect(ctx?.items.map((i) => i.label)).toEqual(['secrets', 'fetch']);
+      expect(ctx?.items.map((i) => i.label)).toEqual([
+        'secrets',
+        'fetch',
+        'kv',
+        'webhook',
+      ]);
+
+      const ctxKv = getSchemaCompletions(SHOWCASE_BLOCKS, 'server', {
+        prefix: '',
+        beforeCursor: 'ctx.kv.',
+      });
+      expect(ctxKv?.items.map((i) => i.label)).toEqual([
+        'get',
+        'set',
+        'incr',
+        'delete',
+        'list',
+      ]);
+
+      const clientHooks = getSchemaCompletions(SHOWCASE_BLOCKS, 'client', {
+        prefix: 'on',
+        beforeCursor: 'function on',
+      });
+      expect(clientHooks?.items.map((i) => i.label)).toEqual(
+        expect.arrayContaining([
+          'onLoad',
+          'onChange',
+          'onDebouncedChange',
+          'onBlur',
+          'onStepChange',
+          'onBeforeSubmit',
+        ])
+      );
+
+      const serverHooks = getSchemaCompletions(SHOWCASE_BLOCKS, 'server', {
+        prefix: 'on',
+        beforeCursor: 'function on',
+      });
+      expect(serverHooks?.items.map((i) => i.label)).toEqual([
+        'onSubmit',
+        'onBeforeLoad',
+      ]);
 
       const none = getSchemaCompletions(SHOWCASE_BLOCKS, 'client', {
         prefix: 'const',
@@ -400,22 +441,106 @@ describe('schema-driven script intellisense, linter, codegen, and recipes', () =
       expect(stub).toContain("if (fieldKey === 'vatNumber')");
     });
 
-    it('provides 11 valid script recipes (6 client, 5 server) with zero syntax errors', () => {
-      expect(SCRIPT_RECIPES).toHaveLength(11);
-      expect(SCRIPT_RECIPES.filter((r) => r.mode === 'client')).toHaveLength(6);
-      expect(SCRIPT_RECIPES.filter((r) => r.mode === 'server')).toHaveLength(5);
+    it('provides 15 valid script recipes (7 client, 8 server) with zero syntax errors', () => {
+      expect(SCRIPT_RECIPES).toHaveLength(15);
+      expect(SCRIPT_RECIPES.filter((r) => r.mode === 'client')).toHaveLength(7);
+      expect(SCRIPT_RECIPES.filter((r) => r.mode === 'server')).toHaveLength(8);
       expect(SCRIPT_RECIPES.some((r) => r.id === 'address-lookup-action')).toBe(
         true
       );
       expect(SCRIPT_RECIPES.some((r) => r.id === 'server-actions-fetch')).toBe(
         true
       );
+      expect(SCRIPT_RECIPES.some((r) => r.id === 'server-kv-seat-inventory')).toBe(
+        true
+      );
+      expect(SCRIPT_RECIPES.some((r) => r.id === 'server-before-load-stock')).toBe(
+        true
+      );
+      expect(SCRIPT_RECIPES.some((r) => r.id === 'server-signed-webhook')).toBe(
+        true
+      );
+      expect(
+        SCRIPT_RECIPES.some((r) => r.id === 'client-blur-debounced-validation')
+      ).toBe(true);
 
       for (const recipe of SCRIPT_RECIPES) {
         const diags = lintFormScript(recipe.code, [], recipe.mode);
         const errors = diags.filter((d) => d.severity === 'error');
         expect(errors, `recipe ${recipe.id} should have no syntax/sandbox errors`).toEqual([]);
       }
+    });
+
+    it('extracts section children and generates TS & Zod types for all Pro block types', () => {
+      const proBlocks = [
+        { id: 'b-pb', key: 'page2', type: 'page_break' as const, label: 'Step 2' },
+        { id: 'b-co', key: 'note', type: 'callout' as const, label: 'Heads up', calloutTone: 'info' as const },
+        { id: 'b-md', key: 'summary', type: 'markdown' as const, label: '### Summary' },
+        { id: 'b-img', key: 'hero', type: 'image' as const, label: 'Hero', mediaUrl: 'https://example.com/a.png' },
+        { id: 'b-emb', key: 'vid', type: 'embed' as const, label: 'Embed', mediaUrl: 'https://example.com/e' },
+        { id: 'b-rad', key: 'tier', type: 'radio' as const, label: 'Tier', options: ['standard', 'vip'], required: true },
+        { id: 'b-cmb', key: 'city', type: 'combobox' as const, label: 'City', options: ['Brussels'] },
+        { id: 'b-mul', key: 'tags', type: 'multiselect' as const, label: 'Tags', options: ['a', 'b'] },
+        { id: 'b-scl', key: 'nps', type: 'scale' as const, label: 'NPS', min: 0, max: 10 },
+        { id: 'b-sld', key: 'seats', type: 'slider' as const, label: 'Seats', min: 1, max: 5 },
+        { id: 'b-fil', key: 'resume', type: 'file' as const, label: 'Resume', accept: '.pdf' },
+        { id: 'b-sig', key: 'waiver', type: 'signature' as const, label: 'Waiver', required: true },
+        {
+          id: 'b-sec',
+          key: 'billingSec',
+          type: 'section' as const,
+          label: 'Billing',
+          collapsible: true,
+          children: [
+            { id: 'b-co-name', key: 'companyName', type: 'text' as const, label: 'Company', required: true },
+          ],
+        },
+      ];
+
+      const schemas = extractFieldSchemas(proBlocks);
+      expect(schemas.map((s) => s.key)).toEqual([
+        'tier',
+        'city',
+        'tags',
+        'nps',
+        'seats',
+        'resume',
+        'waiver',
+        'companyName',
+      ]);
+
+      const exported = generateTypedExport({
+        id: 'pro-1',
+        slug: 'pro-test',
+        title: 'Pro Test',
+        blocks: proBlocks,
+      });
+      expect(exported.typescript).toContain("tier: 'standard' | 'vip';");
+      expect(exported.typescript).toContain('companyName: string;');
+      expect(exported.typescript).toContain('waiver: string;');
+      expect(exported.zod).toContain("tier: z.enum(['standard', 'vip']),");
+      expect(exported.zod).toContain("tags: z.array(z.enum(['a', 'b'])).optional(),");
+      expect(exported.zod).toContain('nps: z.number().min(0).max(10).optional(),');
+
+      // Lint allows section container key in setHidden/scrollTo and section child key in focus/values
+      const clientCode = `
+        function onBlur(fieldKey, value, form) {
+          form.setHidden('billingSec', false);
+          form.scrollTo('billingSec');
+          form.focus('companyName');
+          form.goToPage(1);
+          return form.values.companyName;
+        }
+      `;
+      expect(lintFormScript(clientCode, proBlocks, 'client')).toEqual([]);
+
+      const formApi = getSchemaCompletions(proBlocks, 'client', {
+        prefix: '',
+        beforeCursor: 'form.',
+      });
+      expect(formApi?.items.map((i) => i.label)).toEqual(
+        expect.arrayContaining(['focus', 'scrollTo', 'goToPage', 'callAction'])
+      );
     });
   });
 });

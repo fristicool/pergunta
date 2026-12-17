@@ -1,11 +1,21 @@
-import type { ActionCallLog, ScriptLogEntry } from '@/lib/types';
+import type {
+  ActionCallLog,
+  KvChangeLog,
+  OutboundRequestLog,
+  ScriptLogEntry,
+} from '@/lib/types';
 
 export type HookExecutionName =
+  | 'onBeforeLoad'
   | 'prefill'
   | 'onLoad'
   | 'onChange'
+  | 'onDebouncedChange'
+  | 'onBlur'
+  | 'onStepChange'
   | 'onBeforeSubmit'
-  | 'onSubmit';
+  | 'onSubmit'
+  | 'repl';
 
 export interface ComputedChangeEntry {
   key: string;
@@ -20,6 +30,8 @@ export interface ScriptRunRecord {
   fieldKey?: string;
   logs: ScriptLogEntry[];
   actionCalls?: ActionCallLog[];
+  outboundRequests?: OutboundRequestLog[];
+  kvChanges?: KvChangeLog[];
   error?: string;
   blocked?: boolean;
   trigger?: string;
@@ -28,6 +40,8 @@ export interface ScriptRunRecord {
   computedChanges?: ComputedChangeEntry[];
   overrideChanges?: string[];
   valuesSnapshot?: Record<string, unknown>;
+  replExpression?: string;
+  replResult?: unknown;
 }
 
 export type ScriptLogRun = ScriptRunRecord;

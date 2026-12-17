@@ -6,21 +6,25 @@ import {
   runClientHookAsync,
 } from '@/lib/engine';
 import {
+  createInMemoryKvAdapter,
+  runBeforeLoadAsync,
   runServerActionAsync,
   runServerScript,
+  runServerScriptAsync,
 } from '@/lib/engine/server-runner';
 import { lintFormScript } from '@/lib/script-intellisense';
 import { FORM_TEMPLATES, getTemplateById } from '@/lib/templates';
 import { formInputSchema } from '@/lib/types';
 
 describe('FORM_TEMPLATES', () => {
-  it('provides all 5 curated templates and validates every template with formInputSchema', () => {
+  it('provides all 6 curated templates and validates every template with formInputSchema', () => {
     expect(FORM_TEMPLATES.map((t) => t.id)).toEqual([
       'blank',
       'event-ticket-vat',
       'saas-quote',
       'bug-triage',
       'address-lookup',
+      'pro-workshop-checkout',
     ]);
 
     for (const template of FORM_TEMPLATES) {
@@ -275,5 +279,135 @@ describe('FORM_TEMPLATES', () => {
     });
     expect(first.output?.confirmationCode).toMatch(/^ADDR-[0-9A-F]{8}$/);
     expect(first.output?.confirmationCode).toBe(second.output?.confirmationCode);
+  });
+
+  it('executes pro-workshop-checkout template: SSR onBeforeLoad, KV inventory & sequential invoices, multi-step hooks, and zero lint diagnostics', async () => {
+    const pro = getTemplateById('pro-workshop-checkout')!;
+    expect(pro.icon).toBe('⚡');
+    expect(pro.form.theme).toMatchObject({
+      layout: 'doc',
+      font: 'sans',
+      accentColor: '#191919',
+      submitLabel: 'Reserve seats',
+    });
+
+    // Zero lint diagnostics on both scripts
+    expect(
+      lintFormScript(
+        pro.form.clientScript,
+        pro.form.blocks,
+        'client',
+        pro.form.serverScript
+      )
+    ).toEqual([]);
+    expect(
+      lintFormScript(pro.form.serverScript, pro.form.blocks, 'server')
+    ).toEqual([]);
+
+    // Verify 2-column rowId, page_break, section, radio, slider, scale, signature, markdown, callout
+    const rowNameBlocks = pro.form.blocks.filter((b) => b.rowId === 'row-name');
+    expect(rowNameBlocks.map((b) => b.key)).toEqual(['firstName', 'lastName']);
+    expect(pro.form.blocks.some((b) => b.type === 'callout')).toBe(true);
+    expect(pro.form.blocks.some((b) => b.type === 'page_break')).toBe(true);
+    expect(pro.form.blocks.some((b) => b.type === 'section' && b.collapsible)).toBe(true);
+    expect(pro.form.blocks.some((b) => b.type === 'slider')).toBe(true);
+    expect(pro.form.blocks.some((b) => b.type === 'scale')).toBe(true);
+    expect(pro.form.blocks.some((b) => b.type === 'signature')).toBe(true);
+    expect(pro.form.blocks.some((b) => b.type === 'markdown')).toBe(true);
+
+    // Computed total updates cleanly
+    const derived = computeDerivedValues(pro.form.blocks, {
+      ticketTier: 'vip',
+      seats: 3,
+    });
+    expect(derived.errors).toEqual({});
+    expect(derived.values.orderTotal).toBe('1047.00');
+
+    // onStepChange blocks missing fields and focuses firstName
+    const blockedStep = runClientHook(pro.form.clientScript, 'onStepChange', {
+      values: { firstName: '', lastName: '', email: '' },
+      fromStep: 0,
+      toStep: 1,
+    });
+    expect(blockedStep.blocked).toBe(true);
+    expect(blockedStep.errors.firstName).toBeTruthy();
+    expect(blockedStep.uiCommands).toContainEqual({
+      type: 'focus',
+      key: 'firstName',
+    });
+
+    // onBeforeLoad hydrates default 12 seats from KV, then onSubmit decrements & issues INV-2026-0001
+    const kv = createInMemoryKvAdapter();
+    const formMeta = {
+      id: 'f-pro',
+      slug: 'pro-workshop-wizard',
+      title: pro.form.title,
+      description: pro.form.description,
+    };
+
+    const load1 = await runBeforeLoadAsync(
+      pro.form.serverScript,
+      { formMeta },
+      { kvStore: kv }
+    );
+    expect(load1.ok).toBe(true);
+    expect(load1.initialValues?.seatsLeft).toBe(12);
+
+    const sub1 = await runServerScriptAsync(
+      pro.form.serverScript,
+      {
+        values: {
+          firstName: 'Ada',
+          lastName: 'Lovelace',
+          email: 'ada@example.com',
+          ticketTier: 'vip',
+          seats: 2,
+          needCompanyBilling: true,
+          companyName: 'Analytical Engines',
+          vatNumber: 'be0123456789',
+          experienceScore: 9,
+          waiverSignature: 'data:image/png;base64,abc',
+        },
+        formMeta,
+      },
+      { kvStore: kv }
+    );
+    expect(sub1.ok).toBe(true);
+    expect(sub1.output).toMatchObject({
+      invoiceNumber: 'INV-2026-0001',
+      seatsReserved: 2,
+      seatsRemaining: 10,
+      total: 698,
+    });
+
+    const load2 = await runBeforeLoadAsync(
+      pro.form.serverScript,
+      { formMeta },
+      { kvStore: kv }
+    );
+    expect(load2.ok).toBe(true);
+    expect(load2.initialValues?.seatsLeft).toBe(10);
+
+    const sub2 = await runServerScriptAsync(
+      pro.form.serverScript,
+      {
+        values: {
+          firstName: 'Grace',
+          lastName: 'Hopper',
+          email: 'grace@example.com',
+          ticketTier: 'standard',
+          seats: 3,
+        },
+        formMeta,
+      },
+      { kvStore: kv }
+    );
+    expect(sub2.ok).toBe(true);
+    expect(sub2.output).toMatchObject({
+      invoiceNumber: 'INV-2026-0002',
+      seatsReserved: 3,
+      seatsRemaining: 7,
+      total: 597,
+    });
   });
 });

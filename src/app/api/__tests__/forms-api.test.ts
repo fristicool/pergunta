@@ -7,8 +7,15 @@ import {
   PUT as putFormRoute,
 } from '@/app/api/forms/[id]/route';
 import { POST as actionRoute } from '@/app/api/forms/[id]/action/route';
+import { GET as listDeliveriesRoute } from '@/app/api/forms/[id]/deliveries/route';
+import { POST as replayDeliveryRoute } from '@/app/api/forms/[id]/deliveries/[deliveryId]/replay/route';
 import { POST as duplicateFormRoute } from '@/app/api/forms/[id]/duplicate/route';
 import { POST as dryRunRoute } from '@/app/api/forms/[id]/dry-run/route';
+import {
+  DELETE as deleteKvRoute,
+  GET as getKvRoute,
+  PUT as putKvRoute,
+} from '@/app/api/forms/[id]/kv/route';
 import { GET as listRevisionsRoute } from '@/app/api/forms/[id]/revisions/route';
 import { DELETE as deleteSubmissionRoute } from '@/app/api/forms/[id]/submissions/[submissionId]/route';
 import { GET as getBySlugRoute } from '@/app/api/forms/by-slug/[slug]/route';
@@ -606,6 +613,227 @@ describe('REST API routes (/api/forms/**)', () => {
       const getAfterData = await getAfterActions.json();
       expect(getAfterData.submissions).toHaveLength(0);
     } finally {
+      for (const id of createdIds) {
+        await deleteFormRoute(
+          new Request(`http://localhost/api/forms/${id}`, { method: 'DELETE' }),
+          { params: Promise.resolve({ id }) }
+        );
+      }
+    }
+  });
+
+  it('supports KV CRUD API, dry-run onBeforeLoad & KV isolation, live webhook delivery logging, and replay endpoint', async () => {
+    const createdIds: string[] = [];
+    const originalFetch = globalThis.fetch;
+
+    try {
+      const createRes = await createFormRoute(
+        makeJsonRequest('http://localhost/api/forms', 'POST', {
+          title: 'Pro KV & Webhook API Form',
+          scriptConfig: {
+            allowedDomains: ['hooks.api-test.example'],
+            secrets: { WEBHOOK_SECRET: 'api-test-secret' },
+          },
+          serverScript: `
+            function onBeforeLoad({ urlParams, ctx }) {
+              const seats = ctx.kv.get('seats_left');
+              return {
+                initialValues: {
+                  seatsLeft: typeof seats === 'number' ? seats : 12,
+                  ref: urlParams.ref || 'none',
+                },
+                meta: { loaded: true },
+              };
+            }
+
+            const actions = {
+              bump(_p, ctx) {
+                return { counter: ctx.kv.incr('action_hits', 1) };
+              },
+            };
+
+            async function onSubmit({ values, ctx }) {
+              const left = ctx.kv.incr('seats_left', -(Number(values.seats || 1)));
+              const wh = await ctx.webhook(
+                'https://hooks.api-test.example/webhook',
+                { buyer: values.name, seatsLeft: left },
+                { secret: ctx.secrets.WEBHOOK_SECRET, maxRetries: 1 }
+              );
+              return { seatsLeft: left, webhookOk: wh.ok, status: wh.status };
+            }
+          `,
+        })
+      );
+      expect(createRes.status).toBe(201);
+      const form = (await createRes.json()).form;
+      createdIds.push(form.id);
+
+      // 1. KV PUT / GET / DELETE
+      const putRes = await putKvRoute(
+        makeJsonRequest(`http://localhost/api/forms/${form.id}/kv`, 'PUT', {
+          key: 'seats_left',
+          value: 10,
+        }),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(putRes.status).toBe(200);
+      expect((await putRes.json()).entry).toMatchObject({
+        key: 'seats_left',
+        value: 10,
+      });
+
+      await putKvRoute(
+        makeJsonRequest(`http://localhost/api/forms/${form.id}/kv`, 'PUT', {
+          key: 'temp_key',
+          value: 'remove-me',
+        }),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+
+      const getKvRes = await getKvRoute(
+        new Request(`http://localhost/api/forms/${form.id}/kv`),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(getKvRes.status).toBe(200);
+      const kvListData = await getKvRes.json();
+      expect(kvListData.entries).toHaveLength(2);
+
+      const delKvRes = await deleteKvRoute(
+        new Request(`http://localhost/api/forms/${form.id}/kv?key=temp_key`, {
+          method: 'DELETE',
+        }),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(delKvRes.status).toBe(200);
+      expect(await delKvRes.json()).toEqual({ deleted: true });
+
+      // 2. Dry-run mode: 'onBeforeLoad'
+      const beforeDryRes = await dryRunRoute(
+        makeJsonRequest(`http://localhost/api/forms/${form.id}/dry-run`, 'POST', {
+          mode: 'onBeforeLoad',
+          urlParams: { ref: 'newsletter' },
+        }),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(beforeDryRes.status).toBe(200);
+      const beforeDryData = await beforeDryRes.json();
+      expect(beforeDryData.beforeLoadResult.ok).toBe(true);
+      expect(beforeDryData.beforeLoadResult.initialValues).toEqual({
+        seatsLeft: 10,
+        ref: 'newsletter',
+      });
+
+      // Mock globalThis.fetch for webhook calls
+      let fetchCalls = 0;
+      globalThis.fetch = (async () => {
+        fetchCalls += 1;
+        return new Response(JSON.stringify({ received: fetchCalls }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      // 3. Dry-run onSubmit does NOT mutate KV or persist webhook deliveries
+      const drySubmitRes = await dryRunRoute(
+        makeJsonRequest(`http://localhost/api/forms/${form.id}/dry-run`, 'POST', {
+          values: { name: 'Dry Ada', seats: 4 },
+        }),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(drySubmitRes.status).toBe(200);
+      const drySubmitData = await drySubmitRes.json();
+      expect(drySubmitData.serverResult.ok).toBe(true);
+      expect(drySubmitData.serverResult.output).toMatchObject({
+        seatsLeft: 6,
+        webhookOk: true,
+      });
+      expect(drySubmitData.serverResult.kvChanges).toHaveLength(1);
+      expect(drySubmitData.serverResult.webhookDeliveries).toHaveLength(1);
+
+      // Confirm KV is STILL 10 and DB has 0 deliveries
+      const kvAfterDry = await (
+        await getKvRoute(
+          new Request(`http://localhost/api/forms/${form.id}/kv`),
+          { params: Promise.resolve({ id: form.id }) }
+        )
+      ).json();
+      expect(kvAfterDry.entries).toEqual([
+        expect.objectContaining({ key: 'seats_left', value: 10 }),
+      ]);
+      const delivAfterDry = await (
+        await listDeliveriesRoute(
+          new Request(`http://localhost/api/forms/${form.id}/deliveries`),
+          { params: Promise.resolve({ id: form.id }) }
+        )
+      ).json();
+      expect(delivAfterDry.deliveries).toHaveLength(0);
+
+      // 4. Dry-run action does NOT mutate KV, while live action DOES
+      const dryAction = await actionRoute(
+        makeJsonRequest(`http://localhost/api/forms/${form.id}/action`, 'POST', {
+          action: 'bump',
+          dryRun: true,
+        }),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect((await dryAction.json()).actionResult.data).toEqual({ counter: 1 });
+      const liveAction = await actionRoute(
+        makeJsonRequest(`http://localhost/api/forms/${form.id}/action`, 'POST', {
+          action: 'bump',
+        }),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect((await liveAction.json()).actionResult.data).toEqual({ counter: 1 });
+
+      // 5. Real submit mutates KV (10 -> 7) and persists webhook delivery linked to submission.id
+      const liveSubmitRes = await submitFormRoute(
+        makeJsonRequest(`http://localhost/api/forms/${form.id}/submit`, 'POST', {
+          values: { name: 'Real Ada', seats: 3 },
+        }),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(liveSubmitRes.status).toBe(201);
+      const liveSubmitData = await liveSubmitRes.json();
+      expect(liveSubmitData.serverResult.output).toMatchObject({
+        seatsLeft: 7,
+        webhookOk: true,
+      });
+
+      const deliveriesRes = await listDeliveriesRoute(
+        new Request(`http://localhost/api/forms/${form.id}/deliveries`),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(deliveriesRes.status).toBe(200);
+      const deliveriesData = await deliveriesRes.json();
+      expect(deliveriesData.deliveries).toHaveLength(1);
+      const originalDelivery = deliveriesData.deliveries[0];
+      expect(originalDelivery.submissionId).toBe(liveSubmitData.submission.id);
+      expect(originalDelivery.ok).toBe(true);
+      expect(originalDelivery.signature).toMatch(/^sha256=[0-9a-f]{64}$/);
+
+      // 6. Replay stored delivery creates a new delivery row
+      const replayRes = await replayDeliveryRoute(
+        new Request(
+          `http://localhost/api/forms/${form.id}/deliveries/${originalDelivery.id}/replay`,
+          { method: 'POST' }
+        ),
+        { params: Promise.resolve({ id: form.id, deliveryId: originalDelivery.id }) }
+      );
+      expect(replayRes.status).toBe(200);
+      const replayData = await replayRes.json();
+      expect(replayData.delivery.id).not.toBe(originalDelivery.id);
+      expect(replayData.delivery.ok).toBe(true);
+      expect(replayData.delivery.signature).toBe(originalDelivery.signature);
+
+      const deliveriesAfterReplay = await (
+        await listDeliveriesRoute(
+          new Request(`http://localhost/api/forms/${form.id}/deliveries`),
+          { params: Promise.resolve({ id: form.id }) }
+        )
+      ).json();
+      expect(deliveriesAfterReplay.deliveries).toHaveLength(2);
+    } finally {
+      globalThis.fetch = originalFetch;
       for (const id of createdIds) {
         await deleteFormRoute(
           new Request(`http://localhost/api/forms/${id}`, { method: 'DELETE' }),

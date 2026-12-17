@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   slugify,
   type Block,
@@ -8,19 +8,24 @@ import {
   type FormTheme,
   type FormUpdateInput,
   type FormWithCount,
+  type KvEntry,
   type ScriptConfig,
   type ScriptFixture,
   type ScriptRevision,
   type SubmissionRecord,
+  type WebhookDeliveryRecord,
 } from '@/lib/types';
-import { db, ensureSeeded } from './index';
+import { db, ensureSeeded, sqlite } from './index';
 import {
+  formKv,
   forms,
   scriptRevisions,
   submissions,
+  webhookDeliveries,
   type FormRow,
   type ScriptRevisionRow,
   type SubmissionRow,
+  type WebhookDeliveryRow,
 } from './schema';
 
 const MAX_REVISIONS_PER_FORM = 30;
@@ -451,4 +456,206 @@ export function createSubmission(input: {
 
   db.insert(submissions).values(row).run();
   return toSubmissionRecord(row);
+}
+
+// ---------------------------------------------------------------------------
+// Per-form KV Store (form_kv)
+// ---------------------------------------------------------------------------
+
+function serializeKvValue(value: unknown): string {
+  const json = JSON.stringify(value === undefined ? null : value);
+  return json === undefined ? 'null' : json;
+}
+
+export function kvGet(formId: string, key: string): unknown {
+  ensureSeeded();
+  const row = db
+    .select()
+    .from(formKv)
+    .where(and(eq(formKv.formId, formId), eq(formKv.key, key)))
+    .get();
+  if (!row) return undefined;
+  return safeJsonParse<unknown>(row.valueJson, null);
+}
+
+export function kvSet(formId: string, key: string, value: unknown): KvEntry {
+  ensureSeeded();
+  const now = new Date().toISOString();
+  const valueJson = serializeKvValue(value);
+
+  db.insert(formKv)
+    .values({
+      formId,
+      key,
+      valueJson,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: [formKv.formId, formKv.key],
+      set: {
+        valueJson,
+        updatedAt: now,
+      },
+    })
+    .run();
+
+  return {
+    key,
+    value: safeJsonParse<unknown>(valueJson, null),
+    updatedAt: now,
+  };
+}
+
+const atomicIncrTx = sqlite.transaction(
+  (formId: string, key: string, delta: number): number => {
+    const existing = sqlite
+      .prepare('SELECT value_json FROM form_kv WHERE form_id = ? AND key = ?')
+      .get(formId, key) as { value_json: string } | undefined;
+
+    let current = 0;
+    if (existing) {
+      const parsed = safeJsonParse<unknown>(existing.value_json, 0);
+      const numeric = typeof parsed === 'number' ? parsed : Number(parsed);
+      current = Number.isFinite(numeric) ? numeric : 0;
+    }
+
+    const next = current + delta;
+    const now = new Date().toISOString();
+    sqlite
+      .prepare(
+        `INSERT INTO form_kv (form_id, key, value_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(form_id, key) DO UPDATE SET
+           value_json = excluded.value_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(formId, key, JSON.stringify(next), now);
+
+    return next;
+  }
+);
+
+export function kvIncr(formId: string, key: string, delta = 1): number {
+  ensureSeeded();
+  const safeDelta = Number.isFinite(delta) ? delta : 1;
+  return atomicIncrTx(formId, key, safeDelta);
+}
+
+export function kvDelete(formId: string, key: string): boolean {
+  ensureSeeded();
+  const res = db
+    .delete(formKv)
+    .where(and(eq(formKv.formId, formId), eq(formKv.key, key)))
+    .run();
+  return res.changes > 0;
+}
+
+export function kvList(formId: string, prefix?: string): KvEntry[] {
+  ensureSeeded();
+  const rows = db
+    .select()
+    .from(formKv)
+    .where(eq(formKv.formId, formId))
+    .orderBy(asc(formKv.key))
+    .all();
+
+  const entries = rows.map((row) => ({
+    key: row.key,
+    value: safeJsonParse<unknown>(row.valueJson, null),
+    updatedAt: row.updatedAt,
+  }));
+
+  if (typeof prefix === 'string' && prefix.length > 0) {
+    return entries.filter((entry) => entry.key.startsWith(prefix));
+  }
+  return entries;
+}
+
+// ---------------------------------------------------------------------------
+// Webhook Deliveries (webhook_deliveries)
+// ---------------------------------------------------------------------------
+
+function toWebhookDeliveryRecord(row: WebhookDeliveryRow): WebhookDeliveryRecord {
+  const parsedPayload = safeJsonParse<unknown>(row.payloadJson, {});
+  const payload =
+    parsedPayload &&
+    typeof parsedPayload === 'object' &&
+    !Array.isArray(parsedPayload)
+      ? (parsedPayload as Record<string, unknown>)
+      : { value: parsedPayload };
+
+  return {
+    id: row.id,
+    formId: row.formId,
+    submissionId: row.submissionId ?? null,
+    url: row.url,
+    payload,
+    signature: row.signature,
+    statusCode: row.statusCode ?? null,
+    ok: Boolean(row.ok),
+    attempts: Number(row.attempts ?? 1),
+    durationMs: Number(row.durationMs ?? 0),
+    responsePreview: row.responsePreview ?? null,
+    error: row.error ?? null,
+    createdAt: row.createdAt,
+  };
+}
+
+export function createWebhookDelivery(
+  record: Omit<WebhookDeliveryRecord, 'id' | 'createdAt'> & {
+    id?: string;
+    createdAt?: string;
+  }
+): WebhookDeliveryRecord {
+  ensureSeeded();
+  const now = record.createdAt ?? new Date().toISOString();
+  const row: WebhookDeliveryRow = {
+    id: record.id ?? crypto.randomUUID(),
+    formId: record.formId,
+    submissionId: record.submissionId ?? null,
+    url: record.url,
+    payloadJson: JSON.stringify(record.payload ?? {}),
+    signature: record.signature,
+    statusCode: record.statusCode ?? null,
+    ok: record.ok ? 1 : 0,
+    attempts: Math.max(1, Math.floor(record.attempts ?? 1)),
+    durationMs: Number.isFinite(record.durationMs) ? record.durationMs : 0,
+    responsePreview: record.responsePreview ?? null,
+    error: record.error ?? null,
+    createdAt: now,
+  };
+
+  db.insert(webhookDeliveries).values(row).run();
+  return toWebhookDeliveryRecord(row);
+}
+
+export function listWebhookDeliveries(formId: string): WebhookDeliveryRecord[] {
+  ensureSeeded();
+  const rows = db
+    .select()
+    .from(webhookDeliveries)
+    .where(eq(webhookDeliveries.formId, formId))
+    .orderBy(desc(webhookDeliveries.createdAt), desc(sql`rowid`))
+    .all();
+
+  return rows.map(toWebhookDeliveryRecord);
+}
+
+export function getWebhookDeliveryById(
+  formId: string,
+  deliveryId: string
+): WebhookDeliveryRecord | null {
+  ensureSeeded();
+  const row = db
+    .select()
+    .from(webhookDeliveries)
+    .where(
+      and(
+        eq(webhookDeliveries.id, deliveryId),
+        eq(webhookDeliveries.formId, formId)
+      )
+    )
+    .get();
+
+  return row ? toWebhookDeliveryRecord(row) : null;
 }

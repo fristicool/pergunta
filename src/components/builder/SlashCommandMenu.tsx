@@ -8,12 +8,25 @@ import {
   Calendar,
   CheckSquare,
   ChevronDownCircle,
+  CircleDot,
   EyeOff,
+  FileText,
+  Gauge,
+  Globe,
   Hash,
   Heading,
+  Image as ImageIcon,
+  Layers,
+  Lightbulb,
+  ListChecks,
   Mail,
   Minus,
+  Paperclip,
+  PenTool,
   Repeat,
+  Scissors,
+  Search,
+  SlidersHorizontal,
   Star,
   Type,
 } from 'lucide-react';
@@ -33,12 +46,6 @@ export function BlockTypeIcon({
   className?: string;
 }) {
   switch (type) {
-    case 'heading':
-      return <Heading className={className} />;
-    case 'paragraph':
-      return <AlignLeft className={className} />;
-    case 'divider':
-      return <Minus className={className} />;
     case 'text':
       return <Type className={className} />;
     case 'textarea':
@@ -47,14 +54,46 @@ export function BlockTypeIcon({
       return <Hash className={className} />;
     case 'email':
       return <Mail className={className} />;
-    case 'select':
-      return <ChevronDownCircle className={className} />;
-    case 'checkbox':
-      return <CheckSquare className={className} />;
     case 'date':
       return <Calendar className={className} />;
+    case 'file':
+      return <Paperclip className={className} />;
+    case 'signature':
+      return <PenTool className={className} />;
+    case 'radio':
+      return <CircleDot className={className} />;
+    case 'multiselect':
+      return <ListChecks className={className} />;
+    case 'select':
+      return <ChevronDownCircle className={className} />;
+    case 'combobox':
+      return <Search className={className} />;
+    case 'checkbox':
+      return <CheckSquare className={className} />;
     case 'rating':
       return <Star className={className} />;
+    case 'scale':
+      return <Gauge className={className} />;
+    case 'slider':
+      return <SlidersHorizontal className={className} />;
+    case 'heading':
+      return <Heading className={className} />;
+    case 'paragraph':
+      return <AlignLeft className={className} />;
+    case 'callout':
+      return <Lightbulb className={className} />;
+    case 'divider':
+      return <Minus className={className} />;
+    case 'page_break':
+      return <Scissors className={className} />;
+    case 'section':
+      return <Layers className={className} />;
+    case 'markdown':
+      return <FileText className={className} />;
+    case 'image':
+      return <ImageIcon className={className} />;
+    case 'embed':
+      return <Globe className={className} />;
     case 'repeater':
       return <Repeat className={className} />;
     case 'computed':
@@ -149,10 +188,10 @@ export function SlashCommandMenu({
       ref={menuRef}
       role="listbox"
       aria-label="Slash command block menu"
-      className="z-40 mt-1.5 w-[310px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg border border-[#DFDFDE] bg-white shadow-[0_8px_24px_rgba(15,15,15,0.08),0_1px_3px_rgba(15,15,15,0.04)]"
+      className="z-40 mt-1.5 w-[320px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg border border-[var(--border-input)] bg-[var(--surface-canvas)] shadow-[0_8px_24px_rgba(15,15,15,0.12),0_1px_3px_rgba(15,15,15,0.06)]"
     >
       {showSearchInput && onQueryChange ? (
-        <div className="border-b border-[#EBEBEA] px-2.5 py-2">
+        <div className="border-b border-[var(--border-hairline)] px-2.5 py-2">
           <input
             ref={searchRef}
             type="text"
@@ -164,33 +203,33 @@ export function SlashCommandMenu({
             onKeyDown={handleSearchKeyDown}
             placeholder="Filter blocks..."
             aria-label="Filter blocks"
-            className="w-full bg-transparent text-[13px] text-[#37352F] placeholder:text-[#9B9A97] focus:outline-none"
+            className="w-full bg-transparent text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
           />
         </div>
       ) : (
-        <div className="flex items-center justify-between border-b border-[#EBEBEA] px-3 py-1.5">
-          <span className="text-[11px] font-medium text-[#9B9A97]">
+        <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3 py-1.5">
+          <span className="text-[11px] font-medium text-[var(--text-tertiary)]">
             {headerLabel}
           </span>
           {query ? (
-            <span className="font-mono text-[11px] text-[#787774]">
+            <span className="font-mono text-[11px] text-[var(--text-secondary)]">
               /{query}
             </span>
           ) : (
-            <span className="text-[11px] text-[#9B9A97]">↑↓ · ↵</span>
+            <span className="text-[11px] text-[var(--text-tertiary)]">↑↓ · ↵</span>
           )}
         </div>
       )}
 
-      <div ref={listRef} className="max-h-72 overflow-y-auto p-1">
+      <div ref={listRef} className="max-h-80 overflow-y-auto p-1">
         {items.length === 0 ? (
-          <div className="px-3 py-5 text-center text-[12px] text-[#9B9A97]">
+          <div className="px-3 py-5 text-center text-[12px] text-[var(--text-tertiary)]">
             No block matches <span className="font-mono">/{query}</span>
           </div>
         ) : (
           grouped.map(([category, groupItems]) => (
             <div key={category} className="mb-1.5 last:mb-0">
-              <div className="px-2 pb-1 pt-1.5 text-[10px] font-medium uppercase tracking-[0.06em] text-[#9B9A97]">
+              <div className="px-2 pb-1 pt-1.5 text-[10px] font-medium uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
                 {category}
               </div>
               {groupItems.map((item) => {
@@ -213,23 +252,23 @@ export function SlashCommandMenu({
                     }}
                     className={`flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors ${
                       isActive
-                        ? 'bg-[#F5F5F4] text-[#37352F]'
-                        : 'text-[#37352F] hover:bg-[#F5F5F4]'
+                        ? 'bg-[var(--surface-hover)] text-[var(--text-primary)]'
+                        : 'text-[var(--text-primary)] hover:bg-[var(--surface-hover)]'
                     }`}
                   >
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-[#EBEBEA] bg-white text-[#787774]">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-[var(--border-hairline)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]">
                       <BlockTypeIcon type={item.type} className="h-3.5 w-3.5" />
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center justify-between gap-2">
-                        <span className="text-[13px] font-medium leading-tight text-[#37352F]">
+                        <span className="text-[13px] font-medium leading-tight text-[var(--text-primary)]">
                           {item.label}
                         </span>
-                        <span className="font-mono text-[10px] text-[#9B9A97]">
+                        <span className="font-mono text-[10px] text-[var(--text-tertiary)]">
                           /{item.type}
                         </span>
                       </span>
-                      <span className="block truncate text-[11px] text-[#9B9A97]">
+                      <span className="block truncate text-[11px] text-[var(--text-tertiary)]">
                         {item.description}
                       </span>
                     </span>

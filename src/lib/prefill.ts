@@ -8,11 +8,55 @@ const PREFILLABLE_TYPES = new Set<BlockType>([
   'email',
   'date',
   'select',
+  'combobox',
+  'radio',
+  'multiselect',
   'number',
   'rating',
+  'scale',
+  'slider',
   'checkbox',
   'hidden',
 ]);
+
+function matchOptionValue(
+  block: Block,
+  trimmed: string,
+  allowArbitrary: boolean
+): { ok: true; value: string } | { ok: false } {
+  const options = normalizeOptions(block.options);
+  if (options.length === 0) {
+    return { ok: true, value: trimmed };
+  }
+  const exact = options.find((opt) => opt.value === trimmed);
+  if (exact) {
+    return { ok: true, value: exact.value };
+  }
+  const lower = trimmed.toLowerCase();
+  const matched = options.find(
+    (opt) =>
+      opt.value.toLowerCase() === lower || opt.label.toLowerCase() === lower
+  );
+  if (matched) {
+    return { ok: true, value: matched.value };
+  }
+  if (allowArbitrary) {
+    return { ok: true, value: trimmed };
+  }
+  return { ok: false };
+}
+
+function flattenPrefillableBlocks(blocks: Block[]): Block[] {
+  const result: Block[] = [];
+  for (const block of blocks) {
+    if (block.type === 'section' && Array.isArray(block.children)) {
+      result.push(...flattenPrefillableBlocks(block.children));
+      continue;
+    }
+    result.push(block);
+  }
+  return result;
+}
 
 function coerceBlockValue(
   block: Block,
@@ -34,23 +78,37 @@ function coerceBlockValue(
     case 'select': {
       const trimmed = raw.trim();
       if (!trimmed) return { ok: false };
-      const options = normalizeOptions(block.options);
-      if (options.length === 0) {
-        return { ok: true, value: trimmed };
+      return matchOptionValue(block, trimmed, Boolean(block.allowOther));
+    }
+    case 'radio': {
+      const trimmed = raw.trim();
+      if (!trimmed) return { ok: false };
+      return matchOptionValue(block, trimmed, Boolean(block.allowOther));
+    }
+    case 'combobox': {
+      const trimmed = raw.trim();
+      if (!trimmed) return { ok: false };
+      return matchOptionValue(block, trimmed, true);
+    }
+    case 'multiselect': {
+      const parts = raw
+        .split(',')
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0);
+      if (parts.length === 0) return { ok: false };
+      const allowArbitrary =
+        Boolean(block.allowOther) || normalizeOptions(block.options).length === 0;
+      const out: string[] = [];
+      const seen = new Set<string>();
+      for (const part of parts) {
+        const matched = matchOptionValue(block, part, allowArbitrary);
+        if (matched.ok && !seen.has(matched.value)) {
+          seen.add(matched.value);
+          out.push(matched.value);
+        }
       }
-      const exact = options.find((opt) => opt.value === trimmed);
-      if (exact) {
-        return { ok: true, value: exact.value };
-      }
-      const lower = trimmed.toLowerCase();
-      const matched = options.find(
-        (opt) =>
-          opt.value.toLowerCase() === lower || opt.label.toLowerCase() === lower
-      );
-      if (matched) {
-        return { ok: true, value: matched.value };
-      }
-      return { ok: false };
+      if (out.length === 0) return { ok: false };
+      return { ok: true, value: out };
     }
     case 'number': {
       const trimmed = raw.trim();
@@ -58,6 +116,26 @@ function coerceBlockValue(
       const num = Number(trimmed);
       if (!Number.isFinite(num)) return { ok: false };
       return { ok: true, value: num };
+    }
+    case 'slider': {
+      const trimmed = raw.trim();
+      if (!trimmed) return { ok: false };
+      const num = Number(trimmed);
+      if (!Number.isFinite(num)) return { ok: false };
+      if (typeof block.min === 'number' && num < block.min) return { ok: false };
+      if (typeof block.max === 'number' && num > block.max) return { ok: false };
+      return { ok: true, value: num };
+    }
+    case 'scale': {
+      const trimmed = raw.trim();
+      if (!trimmed) return { ok: false };
+      const num = Number(trimmed);
+      if (!Number.isFinite(num)) return { ok: false };
+      const min = typeof block.min === 'number' ? block.min : 0;
+      const max = typeof block.max === 'number' ? block.max : 10;
+      const rounded = Math.round(num);
+      if (rounded < min || rounded > max) return { ok: false };
+      return { ok: true, value: rounded };
     }
     case 'rating': {
       const trimmed = raw.trim();
@@ -84,16 +162,24 @@ function coerceBlockValue(
 }
 
 function isUnsetValue(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    return value.length === 0;
+  }
   return value === undefined || value === null || value === '';
 }
 
-function extractFirstParam(
+function extractParamForBlock(
+  block: Block,
   entry: string | string[] | undefined
 ): string | undefined {
   if (typeof entry === 'string') {
     return entry;
   }
   if (Array.isArray(entry)) {
+    if (block.type === 'multiselect') {
+      const strings = entry.filter((item): item is string => typeof item === 'string');
+      return strings.length > 0 ? strings.join(',') : undefined;
+    }
     return entry.find((item): item is string => typeof item === 'string');
   }
   return undefined;
@@ -107,9 +193,10 @@ export function applyUrlPrefill(
   const values: Record<string, unknown> = { ...baseValues };
   const prefilledKeys: string[] = [];
   const seenPrefilled = new Set<string>();
+  const flatBlocks = flattenPrefillableBlocks(blocks);
 
   // 1. Seed defaultValue on hidden & input blocks when not already set
-  for (const block of blocks) {
+  for (const block of flatBlocks) {
     if (!block.key || !PREFILLABLE_TYPES.has(block.type)) {
       continue;
     }
@@ -126,7 +213,7 @@ export function applyUrlPrefill(
   }
 
   // 2. Apply matching URL query parameters
-  for (const block of blocks) {
+  for (const block of flatBlocks) {
     if (!block.key || !PREFILLABLE_TYPES.has(block.type)) {
       continue;
     }
@@ -137,7 +224,7 @@ export function applyUrlPrefill(
       continue;
     }
 
-    const raw = extractFirstParam(params[block.key]);
+    const raw = extractParamForBlock(block, params[block.key]);
     if (raw === undefined) {
       continue;
     }

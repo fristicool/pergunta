@@ -189,6 +189,60 @@ function onChange(fieldKey, value, form) {
 }`,
   },
   {
+    id: 'client-blur-debounced-validation',
+    mode: 'client',
+    title: 'Blur Validation + onDebouncedChange',
+    description:
+      'Validate email format on blur, debounce live server lookups with onDebouncedChange, and guide focus on errors.',
+    code: `const EMAIL_REGEX = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
+
+function onBlur(fieldKey, value, form) {
+  if (fieldKey === 'email') {
+    const trimmed = String(value || '').trim();
+    if (trimmed && !EMAIL_REGEX.test(trimmed)) {
+      form.setError('email', 'Please enter a valid work email address.');
+    } else {
+      form.setError('email', null);
+    }
+  }
+}
+
+async function onDebouncedChange(fieldKey, value, form) {
+  if (fieldKey !== 'companyDomain') return;
+  const domain = String(value || '').trim().toLowerCase();
+  if (domain.length < 3) {
+    form.setHint('companyDomain', null);
+    return;
+  }
+  form.setLoading('companyDomain', true);
+  try {
+    const info = await form.callAction(
+      'lookupDomain',
+      { domain },
+      { debounceMs: 300, cacheTtlMs: 30000 }
+    );
+    if (info && info.companyName) {
+      form.setValue('companyName', info.companyName);
+      form.setHint('companyDomain', 'Matched ' + info.companyName);
+    }
+  } catch (err) {
+    form.setHint('companyDomain', null);
+    console.warn('[onDebouncedChange]', err && err.message ? err.message : err);
+  } finally {
+    form.setLoading('companyDomain', false);
+  }
+}
+
+function onStepChange(fromStep, toStep, form) {
+  if (toStep > fromStep && !String(form.values.email || '').trim()) {
+    form.setError('email', 'Email is required before continuing.');
+    form.focus('email');
+    return false;
+  }
+  return true;
+}`,
+  },
+  {
     id: 'server-deterministic-reference',
     mode: 'server',
     title: 'Deterministic reference code',
@@ -358,5 +412,88 @@ const actions = {
     }
   },
 };`,
+  },
+  {
+    id: 'server-kv-seat-inventory',
+    mode: 'server',
+    title: 'KV Seat Inventory & Sequential Invoice (ctx.kv)',
+    description:
+      'Track live seat inventory and generate atomic sequential invoice numbers (INV-2026-00XX) using per-form SQLite KV.',
+    code: `function onSubmit({ values, ctx }) {
+  const requested = Math.max(1, Number(values.seats || 1));
+  const rawLeft = ctx.kv.get('seats_left');
+  const currentLeft = typeof rawLeft === 'number' ? rawLeft : 12;
+
+  if (requested > currentLeft) {
+    throw new Error('Only ' + currentLeft + ' seat(s) remaining.');
+  }
+
+  const remaining = currentLeft - requested;
+  ctx.kv.set('seats_left', remaining);
+  const seq = ctx.kv.incr('invoice_seq', 1);
+  const invoiceNumber = 'INV-2026-' + String(seq).padStart(4, '0');
+
+  console.log('[onSubmit] Issued', invoiceNumber, 'seatsRemaining=', remaining);
+  return {
+    message: 'Seats reserved!',
+    invoiceNumber,
+    seatsReserved: requested,
+    seatsRemaining: remaining,
+  };
+}`,
+  },
+  {
+    id: 'server-before-load-stock',
+    mode: 'server',
+    title: 'SSR onBeforeLoad Live Stock',
+    description:
+      'Hydrate live KV inventory and disable submission when sold out before the page even hits the browser.',
+    code: `function onBeforeLoad({ formMeta, urlParams, ctx }) {
+  const rawLeft = ctx.kv.get('seats_left');
+  const seatsLeft = typeof rawLeft === 'number' ? rawLeft : 12;
+  console.log('[onBeforeLoad]', formMeta.slug, 'seatsLeft=', seatsLeft);
+
+  return {
+    initialValues: {
+      seatsLeft,
+      ...(urlParams.tier ? { ticketTier: String(urlParams.tier) } : {}),
+    },
+    fieldOverrides:
+      seatsLeft <= 0
+        ? { seats: { disabled: true, hint: 'This cohort is currently sold out.' } }
+        : {},
+    meta: { seatsLeft },
+  };
+}`,
+  },
+  {
+    id: 'server-signed-webhook',
+    mode: 'server',
+    title: 'Signed Webhook (ctx.webhook)',
+    description:
+      'Dispatch an HMAC-SHA256 signed webhook with automatic retries and persistent delivery logs.',
+    code: `async function onSubmit({ values, formMeta, ctx }) {
+  const delivery = await ctx.webhook(
+    'https://hooks.example.com/scriptform',
+    {
+      event: 'form.submitted',
+      formSlug: formMeta.slug,
+      submittedAt: new Date().toISOString(),
+      values,
+    },
+    {
+      secret: ctx.secrets.WEBHOOK_SECRET,
+      maxRetries: 2,
+    }
+  );
+
+  console.log('[onSubmit] Webhook delivery', delivery.status, 'attempts=', delivery.attempts);
+  return {
+    message: 'Submission processed and webhook dispatched.',
+    webhookOk: delivery.ok,
+    webhookStatus: delivery.status,
+    attempts: delivery.attempts,
+  };
+}`,
   },
 ];

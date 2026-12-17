@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -8,19 +8,25 @@ import {
   Check,
   ChevronRight,
   Copy,
+  CornerDownLeft,
+  Database,
   Globe,
+  Loader2,
   RotateCcw,
   Server,
   Terminal,
   Trash2,
+  Webhook,
   X,
 } from 'lucide-react';
 import type {
   FieldUiOverride,
+  KvChangeLog,
   OutboundRequestLog,
   ScriptLogEntry,
   SelectOption,
   ServerScriptResult,
+  WebhookDeliveryRecord,
 } from '@/lib/types';
 import type { ScriptRunRecord } from './types';
 
@@ -38,6 +44,7 @@ interface DevToolsDrawerProps {
   serverResult: ServerScriptResult | null;
   onClearLogs: () => void;
   onRewind?: (snapshot: Record<string, unknown>) => void;
+  onRunRepl?: (expression: string) => Promise<void> | void;
   activeTab?: DevToolsTab;
   onTabChange?: (tab: DevToolsTab) => void;
 }
@@ -180,17 +187,86 @@ function getCompactOutboundStatus(req: OutboundRequestLog): {
 
 function hookBadgeStyle(hook: ScriptRunRecord['hook']): string {
   switch (hook) {
+    case 'onBeforeLoad':
+      return 'bg-teal-500/15 text-teal-300 border-teal-500/30';
     case 'prefill':
       return 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30';
     case 'onLoad':
       return 'bg-sky-500/15 text-sky-300 border-sky-500/30';
     case 'onChange':
       return 'bg-violet-500/15 text-violet-300 border-violet-500/30';
+    case 'onDebouncedChange':
+      return 'bg-purple-500/15 text-purple-300 border-purple-500/30';
+    case 'onBlur':
+      return 'bg-blue-500/15 text-blue-300 border-blue-500/30';
+    case 'onStepChange':
+      return 'bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/30';
     case 'onBeforeSubmit':
       return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
     case 'onSubmit':
       return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+    case 'repl':
+      return 'bg-lime-500/15 text-lime-300 border-lime-500/30';
   }
+}
+
+function kvOpBadge(op: KvChangeLog['op']): { label: string; className: string } {
+  switch (op) {
+    case 'set':
+      return {
+        label: 'SET',
+        className: 'border-sky-500/30 bg-sky-500/15 text-sky-300',
+      };
+    case 'incr':
+      return {
+        label: 'INCR',
+        className: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
+      };
+    case 'delete':
+      return {
+        label: 'DEL',
+        className: 'border-red-500/30 bg-red-500/15 text-red-300',
+      };
+  }
+}
+
+function formatHmacPreview(sig: string): string {
+  if (!sig) return '—';
+  if (sig.length <= 22) return sig;
+  return `${sig.slice(0, 18)}…${sig.slice(-4)}`;
+}
+
+function webhookStatusBadge(delivery: WebhookDeliveryRecord): {
+  label: string;
+  className: string;
+} {
+  if (delivery.ok && typeof delivery.statusCode === 'number') {
+    return {
+      label: `${delivery.statusCode} OK`,
+      className: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
+    };
+  }
+  if (
+    delivery.error &&
+    /(block|allow|domain|ssrf|private|forbidden|disallowed|not allowed)/i.test(
+      delivery.error
+    )
+  ) {
+    return {
+      label: 'BLOCKED',
+      className: 'border-amber-500/30 bg-amber-500/15 text-amber-300',
+    };
+  }
+  if (typeof delivery.statusCode === 'number') {
+    return {
+      label: `${delivery.statusCode} ERR`,
+      className: 'border-red-500/30 bg-red-500/15 text-red-300',
+    };
+  }
+  return {
+    label: 'FAILED',
+    className: 'border-red-500/30 bg-red-500/15 text-red-300',
+  };
 }
 
 function LogLine({ entry }: { entry: ScriptLogEntry }) {
@@ -236,12 +312,19 @@ export function DevToolsDrawer({
   serverResult,
   onClearLogs,
   onRewind,
+  onRunRepl,
   activeTab: controlledTab,
   onTabChange,
 }: DevToolsDrawerProps) {
   const [internalTab, setInternalTab] = useState<DevToolsTab>('state');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [rewoundRunId, setRewoundRunId] = useState<string | null>(null);
+  const [replInput, setReplInput] = useState<string>('');
+  const [replHistory, setReplHistory] = useState<string[]>([]);
+  const [historyIndex, setHistoryIndex] = useState<number>(-1);
+  const [replDraft, setReplDraft] = useState<string>('');
+  const [isRunningRepl, setIsRunningRepl] = useState<boolean>(false);
+  const bodyScrollRef = useRef<HTMLDivElement | null>(null);
 
   const tab = controlledTab ?? internalTab;
   const setTab = (next: DevToolsTab) => {
@@ -267,6 +350,67 @@ export function DevToolsDrawer({
   const fieldOverrideCount = Object.keys(activeFieldOverrides).length;
   const computedErrorCount = Object.keys(computedErrors).length;
   const outboundRequests = serverResult?.outboundRequests ?? [];
+  const kvChanges = serverResult?.kvChanges ?? [];
+  const webhookDeliveries = serverResult?.webhookDeliveries ?? [];
+
+  const handleSubmitRepl = async () => {
+    const trimmed = replInput.trim();
+    if (!trimmed || !onRunRepl || isRunningRepl) return;
+
+    setReplHistory((prev) =>
+      prev[prev.length - 1] === trimmed ? prev : [...prev.slice(-49), trimmed]
+    );
+    setHistoryIndex(-1);
+    setReplDraft('');
+    setReplInput('');
+    setTab('logs');
+    setIsRunningRepl(true);
+    try {
+      await onRunRepl(trimmed);
+    } finally {
+      setIsRunningRepl(false);
+      window.setTimeout(() => {
+        if (bodyScrollRef.current) {
+          bodyScrollRef.current.scrollTop = bodyScrollRef.current.scrollHeight;
+        }
+      }, 20);
+    }
+  };
+
+  const handleReplKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void handleSubmitRepl();
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      if (replHistory.length === 0) return;
+      e.preventDefault();
+      if (historyIndex === -1) {
+        setReplDraft(replInput);
+        const nextIdx = replHistory.length - 1;
+        setHistoryIndex(nextIdx);
+        setReplInput(replHistory[nextIdx]);
+      } else if (historyIndex > 0) {
+        const nextIdx = historyIndex - 1;
+        setHistoryIndex(nextIdx);
+        setReplInput(replHistory[nextIdx]);
+      }
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      if (historyIndex === -1) return;
+      e.preventDefault();
+      if (historyIndex < replHistory.length - 1) {
+        const nextIdx = historyIndex + 1;
+        setHistoryIndex(nextIdx);
+        setReplInput(replHistory[nextIdx]);
+      } else {
+        setHistoryIndex(-1);
+        setReplInput(replDraft);
+      }
+    }
+  };
 
   const totalLogCount = scriptRuns.reduce(
     (acc, run) => acc + run.logs.length + (run.error ? 1 : 0),
@@ -398,7 +542,10 @@ export function DevToolsDrawer({
       </div>
 
       {/* Tab Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-3.5">
+      <div
+        ref={bodyScrollRef}
+        className="min-h-0 flex-1 overflow-y-auto p-3.5"
+      >
         {tab === 'state' && (
           <div className="space-y-4">
             {/* Active Validation Errors */}
@@ -682,6 +829,31 @@ export function DevToolsDrawer({
                         </div>
                       </div>
 
+                      {run.replExpression && (
+                        <div className="mt-2 space-y-1 rounded border border-zinc-800/90 bg-[#141413] px-2.5 py-1.5 font-mono text-[11.5px]">
+                          <div className="flex items-start gap-1.5 text-zinc-200">
+                            <span className="shrink-0 text-lime-400 select-none">
+                              &gt;
+                            </span>
+                            <span className="min-w-0 break-words whitespace-pre-wrap">
+                              {run.replExpression}
+                            </span>
+                          </div>
+                          {!run.error && (
+                            <div className="flex items-start gap-1.5 border-t border-zinc-800/70 pt-1 text-emerald-300/90">
+                              <span className="shrink-0 text-zinc-500 select-none">
+                                ←
+                              </span>
+                              <span className="min-w-0 break-words whitespace-pre-wrap">
+                                {run.replResult === undefined
+                                  ? 'undefined'
+                                  : formatJson(run.replResult)}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                       {hasTraceChips && (
                         <div className="mt-2 flex flex-wrap items-center gap-1 font-mono text-[10.5px]">
                           {traceItems.map((chip, chipIdx) => (
@@ -814,6 +986,62 @@ export function DevToolsDrawer({
                         </div>
                       )}
 
+                      {run.outboundRequests && run.outboundRequests.length > 0 && (
+                        <div className="mt-2 space-y-1 border-t border-zinc-800/80 pt-2 font-mono text-[10.5px]">
+                          {run.outboundRequests.map((req, reqIdx) => {
+                            const status = getCompactOutboundStatus(req);
+                            return (
+                              <div
+                                key={`${run.id}-req-${reqIdx}`}
+                                className="flex flex-wrap items-center gap-x-1.5 gap-y-1 rounded border border-zinc-800/80 bg-[#141413] px-2 py-1"
+                              >
+                                <Globe className="h-3 w-3 shrink-0 text-teal-400" />
+                                <span className="font-semibold uppercase text-zinc-200">
+                                  {req.method}
+                                </span>
+                                <span className="min-w-0 truncate text-zinc-300">
+                                  {req.url}
+                                </span>
+                                <span
+                                  className={`inline-flex items-center rounded border px-1 py-0.5 text-[9.5px] font-semibold leading-none ${status.className}`}
+                                >
+                                  {status.label}
+                                </span>
+                                <span className="text-zinc-400 tabular-nums">
+                                  {formatCompactDuration(req.durationMs)}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {run.kvChanges && run.kvChanges.length > 0 && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-zinc-800/80 pt-2 font-mono text-[10.5px]">
+                          {run.kvChanges.map((kv, kvIdx) => {
+                            const badge = kvOpBadge(kv.op);
+                            return (
+                              <span
+                                key={`${run.id}-kv-${kvIdx}`}
+                                className="inline-flex items-center gap-1 rounded border border-zinc-800 bg-[#141413] px-1.5 py-0.5 text-zinc-300"
+                              >
+                                <span
+                                  className={`rounded border px-1 py-0.25 text-[9.5px] font-semibold ${badge.className}`}
+                                >
+                                  {badge.label}
+                                </span>
+                                <span>{kv.key}</span>
+                                {kv.value !== undefined && (
+                                  <span className="text-zinc-500">
+                                    ={formatCompactValue(kv.value)}
+                                  </span>
+                                )}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+
                       {run.error && (
                         <div className="mt-2 flex items-start gap-2 rounded border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 font-mono text-[11.5px] text-red-300">
                           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
@@ -848,7 +1076,7 @@ export function DevToolsDrawer({
                           );
                         }
 
-                        if (!run.error && !hasTraceChips) {
+                        if (!run.error && !hasTraceChips && !run.replExpression) {
                           return (
                             <div className="mt-1.5 font-mono text-[11px] text-zinc-500">
                               No console output
@@ -939,6 +1167,104 @@ export function DevToolsDrawer({
                   </pre>
                 </section>
 
+                {kvChanges.length > 0 && (
+                  <section className="space-y-2">
+                    <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                      <Database className="h-3.5 w-3.5 text-zinc-400" />
+                      KV Store Changes ({kvChanges.length})
+                    </h3>
+                    <div className="space-y-1.5">
+                      {kvChanges.map((change, idx) => {
+                        const badge = kvOpBadge(change.op);
+                        return (
+                          <div
+                            key={`kv-change-${idx}-${change.key}`}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800 bg-[#1a1a18] px-2.5 py-2 font-mono text-[11.5px]"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span
+                                className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badge.className}`}
+                              >
+                                {badge.label}
+                              </span>
+                              <span className="truncate font-medium text-zinc-200">
+                                {change.key}
+                              </span>
+                            </div>
+                            {change.value !== undefined && (
+                              <span className="max-w-full truncate text-[11px] text-zinc-400">
+                                {formatCompactValue(change.value)}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
+                {webhookDeliveries.length > 0 && (
+                  <section className="space-y-2">
+                    <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                      <Webhook className="h-3.5 w-3.5 text-zinc-400" />
+                      Webhook Deliveries ({webhookDeliveries.length})
+                    </h3>
+                    <div className="space-y-2">
+                      {webhookDeliveries.map((delivery, idx) => {
+                        const badge = webhookStatusBadge(delivery);
+                        return (
+                          <div
+                            key={`webhook-${delivery.id || idx}`}
+                            className="space-y-1.5 rounded-md border border-zinc-800 bg-[#1a1a18] p-2.5 font-mono text-[11.5px]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badge.className}`}
+                                >
+                                  {badge.label}
+                                </span>
+                                <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-300 tabular-nums">
+                                  {delivery.attempts}{' '}
+                                  {delivery.attempts === 1
+                                    ? 'attempt'
+                                    : 'attempts'}
+                                </span>
+                              </div>
+                              <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 text-[10.5px] text-zinc-300 tabular-nums">
+                                {formatDuration(delivery.durationMs)}
+                              </span>
+                            </div>
+                            <div className="break-all text-[11px] text-zinc-300">
+                              {delivery.url}
+                            </div>
+                            {delivery.signature && (
+                              <div className="flex items-center gap-1.5 text-[10.5px] text-zinc-400">
+                                <span className="text-zinc-500">HMAC:</span>
+                                <span
+                                  className="truncate text-zinc-300"
+                                  title={delivery.signature}
+                                >
+                                  {formatHmacPreview(delivery.signature)}
+                                </span>
+                              </div>
+                            )}
+                            {delivery.error ? (
+                              <div className="rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-[11px] text-red-300 whitespace-pre-wrap break-words">
+                                {delivery.error}
+                              </div>
+                            ) : delivery.responsePreview ? (
+                              <pre className="max-h-24 overflow-y-auto rounded border border-zinc-800/90 bg-[#141413] px-2 py-1.5 text-[11px] leading-relaxed text-zinc-400 whitespace-pre-wrap break-words">
+                                {delivery.responsePreview}
+                              </pre>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
                 {outboundRequests.length > 0 && (
                   <section className="space-y-2">
                     <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
@@ -1008,6 +1334,48 @@ export function DevToolsDrawer({
           </div>
         )}
       </div>
+      {/* Pinned Interactive Console REPL Bar */}
+      {onRunRepl && (
+        <div className="shrink-0 border-t border-zinc-800 bg-[#191918] px-3 py-2">
+          <div className="flex items-center gap-2 rounded-md border border-zinc-700/80 bg-[#121211] px-2.5 py-1.5 focus-within:border-zinc-500">
+            <span
+              className="shrink-0 font-mono text-xs font-bold text-lime-400 select-none"
+              aria-hidden="true"
+            >
+              &gt;_
+            </span>
+            <input
+              type="text"
+              value={replInput}
+              disabled={isRunningRepl}
+              onChange={(e) => {
+                setReplInput(e.target.value);
+                setHistoryIndex(-1);
+              }}
+              onKeyDown={handleReplKeyDown}
+              placeholder="Run JS... e.g. form.setValue('needInvoice', true)"
+              aria-label="DevTools JavaScript Console REPL"
+              spellCheck={false}
+              autoComplete="off"
+              className="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none disabled:opacity-60"
+            />
+            <button
+              type="button"
+              disabled={isRunningRepl || replInput.trim().length === 0}
+              onClick={() => void handleSubmitRepl()}
+              title="Run expression (Enter)"
+              aria-label="Run expression"
+              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100 disabled:opacity-35"
+            >
+              {isRunningRepl ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CornerDownLeft className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+        </div>
+      )}
     </aside>
   );
 }

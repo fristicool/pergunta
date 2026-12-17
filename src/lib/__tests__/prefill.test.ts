@@ -169,4 +169,114 @@ describe('applyUrlPrefill', () => {
     expect(values.seats).toBe(8);
     expect(prefilledKeys).toEqual(['seats', 'utm_source']);
   });
+
+  it('traverses section children and coerces combobox, radio, multiselect, slider, and scale blocks', () => {
+    const proBlocks: Block[] = [
+      {
+        id: 'b-radio',
+        key: 'tier',
+        type: 'radio',
+        label: 'Tier',
+        options: [
+          { label: 'Standard Pass', value: 'standard' },
+          { label: 'VIP Pass', value: 'vip' },
+        ],
+        defaultValue: 'standard',
+      },
+      {
+        id: 'b-combo',
+        key: 'city',
+        type: 'combobox',
+        label: 'City',
+        options: ['Brussels', 'Amsterdam'],
+      },
+      {
+        id: 'b-multi',
+        key: 'topics',
+        type: 'multiselect',
+        label: 'Topics',
+        options: ['Engine', 'UI', 'SQLite'],
+      },
+      {
+        id: 'b-slider',
+        key: 'budget',
+        type: 'slider',
+        label: 'Budget',
+        min: 10,
+        max: 100,
+        defaultValue: '25',
+      },
+      {
+        id: 'b-scale',
+        key: 'nps',
+        type: 'scale',
+        label: 'NPS',
+        min: 0,
+        max: 10,
+      },
+      {
+        id: 'b-section',
+        key: 'billingSection',
+        type: 'section',
+        label: 'Billing',
+        collapsible: true,
+        children: [
+          {
+            id: 'b-company',
+            key: 'companyName',
+            type: 'text',
+            label: 'Company',
+            defaultValue: 'DefaultCo',
+          },
+          {
+            id: 'b-vat',
+            key: 'vatNumber',
+            type: 'text',
+            label: 'VAT',
+          },
+        ],
+      },
+    ];
+
+    const { values, prefilledKeys } = applyUrlPrefill(
+      proBlocks,
+      {},
+      {
+        tier: 'vip pass',
+        city: 'Antwerp', // combobox allows arbitrary trimmed strings
+        topics: 'engine, SQLite, unknownTopic',
+        budget: '75',
+        nps: '9',
+        vatNumber: 'BE0123456789',
+      }
+    );
+
+    expect(values).toMatchObject({
+      tier: 'vip',
+      city: 'Antwerp',
+      topics: ['Engine', 'SQLite'],
+      budget: 75,
+      nps: 9,
+      companyName: 'DefaultCo',
+      vatNumber: 'BE0123456789',
+    });
+    expect(prefilledKeys).toEqual([
+      'tier',
+      'city',
+      'topics',
+      'budget',
+      'nps',
+      'vatNumber',
+    ]);
+
+    // Out-of-bounds slider and scale values are rejected cleanly
+    const outOfRange = applyUrlPrefill(
+      proBlocks,
+      {},
+      { budget: '500', nps: '15' }
+    );
+    expect(outOfRange.values.budget).toBe(25); // kept defaultValue
+    expect(outOfRange.values.nps).toBeUndefined();
+    expect(outOfRange.prefilledKeys).toEqual([]);
+  });
 });

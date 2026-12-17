@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -8,9 +8,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { extractServerActionNames } from '@/lib/script-intellisense';
 import {
   normalizeOptions,
   type Block,
+  type BlockType,
+  type CalloutTone,
   type SelectOption,
 } from '@/lib/types';
 import { getCatalogItem } from './block-catalog';
@@ -18,18 +21,89 @@ import { BlockTypeIcon } from './SlashCommandMenu';
 
 interface BlockInspectorProps {
   block: Block;
-  parentRepeater: Block | null;
+  parentBlock: Block | null;
   siblingKeys: string[];
+  serverScript?: string;
   onChange: (updater: (prev: Block) => Block) => void;
   onDelete: () => void;
   onSelectParent?: () => void;
   onClose: () => void;
 }
 
+const ADORNMENT_TYPES = new Set<BlockType>([
+  'text',
+  'number',
+  'email',
+  'slider',
+  'computed',
+]);
+
+const OPTIONS_TYPES = new Set<BlockType>([
+  'select',
+  'radio',
+  'multiselect',
+  'combobox',
+]);
+
+const ALLOW_OTHER_TYPES = new Set<BlockType>(['radio', 'multiselect']);
+
+const RANGE_TYPES = new Set<BlockType>(['slider', 'scale', 'number']);
+
+const CALLOUT_TONES: Array<{ value: CalloutTone; label: string; dot: string }> =
+  [
+    { value: 'neutral', label: 'Neutral', dot: 'bg-[#9B9A97]' },
+    { value: 'info', label: 'Info', dot: 'bg-[#0070D7]' },
+    { value: 'success', label: 'Success', dot: 'bg-[#0F766E]' },
+    { value: 'warning', label: 'Warning', dot: 'bg-[#D97706]' },
+    { value: 'danger', label: 'Danger', dot: 'bg-[#D44C47]' },
+  ];
+
+const CALLOUT_ICONS = ['💡', 'ℹ️', '✅', '⚠️', '🚨', '📌'];
+
+function ToggleRow({
+  label,
+  description,
+  checked,
+  ariaLabel,
+  onToggle,
+}: {
+  label: string;
+  description: string;
+  checked: boolean;
+  ariaLabel: string;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2 py-1">
+      <div className="min-w-0">
+        <div className="text-[12.5px] font-medium text-[#37352F]">{label}</div>
+        <div className="text-[11px] text-[#9B9A97]">{description}</div>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={ariaLabel}
+        onClick={onToggle}
+        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+          checked ? 'bg-[#191919]' : 'bg-[#DFDFDE]'
+        }`}
+      >
+        <span
+          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+            checked ? 'translate-x-4.5' : 'translate-x-1'
+          }`}
+        />
+      </button>
+    </div>
+  );
+}
+
 export function BlockInspector({
   block,
-  parentRepeater,
+  parentBlock,
   siblingKeys,
+  serverScript = '',
   onChange,
   onDelete,
   onSelectParent,
@@ -39,6 +113,14 @@ export function BlockInspector({
   const isDuplicateKey =
     block.key.trim().length > 0 && siblingKeys.includes(block.key.trim());
   const normalizedOpts = normalizeOptions(block.options);
+  const isRepeaterChild = parentBlock?.type === 'repeater';
+  const isSectionChild = parentBlock?.type === 'section';
+
+  const detectedActions = useMemo(
+    () =>
+      block.type === 'combobox' ? extractServerActionNames(serverScript) : [],
+    [block.type, serverScript]
+  );
 
   const handleUpdateOption = (idx: number, nextText: string) => {
     onChange((prev) => {
@@ -69,6 +151,23 @@ export function BlockInspector({
     });
   };
 
+  const parseOptionalNumber = (raw: string): number | undefined => {
+    if (raw.trim() === '') return undefined;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  };
+
+  const labelFieldTitle =
+    block.type === 'page_break'
+      ? 'Step label'
+      : block.type === 'image'
+        ? 'Caption / alt text'
+        : block.type === 'markdown'
+          ? 'Markdown content'
+          : block.type === 'callout'
+            ? 'Callout text'
+            : 'Label';
+
   return (
     <aside
       aria-label="Block settings"
@@ -85,7 +184,11 @@ export function BlockInspector({
               {meta.label}
             </div>
             <div className="font-mono text-[10px] text-[#9B9A97]">
-              {parentRepeater ? 'repeater child' : block.type}
+              {isRepeaterChild
+                ? 'repeater child'
+                : isSectionChild
+                  ? 'section child'
+                  : block.type}
             </div>
           </div>
         </div>
@@ -100,8 +203,8 @@ export function BlockInspector({
         </button>
       </div>
 
-      {/* Parent breadcrumb if editing repeater child */}
-      {parentRepeater && onSelectParent && (
+      {/* Parent breadcrumb if editing repeater or section child */}
+      {parentBlock && onSelectParent && (
         <div className="border-b border-[#EBEBEA] px-4 py-2">
           <button
             type="button"
@@ -110,8 +213,8 @@ export function BlockInspector({
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             Back to{' '}
-            <span className="font-mono text-[11px] text-[#37352F]">
-              {parentRepeater.key}
+            <span className="max-w-[160px] truncate font-mono text-[11px] text-[#37352F]">
+              {parentBlock.label || parentBlock.key}
             </span>
           </button>
         </div>
@@ -148,32 +251,42 @@ export function BlockInspector({
             </p>
           ) : (
             <p className="mt-1 text-[11px] text-[#9B9A97]">
-              {parentRepeater
-                ? `values.${parentRepeater.key}[i].${block.key || 'key'}`
+              {isRepeaterChild && parentBlock
+                ? `values.${parentBlock.key}[i].${block.key || 'key'}`
                 : `values.${block.key || 'key'}`}
             </p>
           )}
         </div>
 
-        {/* Label */}
+        {/* Label / Text Content */}
         {block.type !== 'divider' && (
           <div>
             <label
               htmlFor="inspector-label"
               className="block text-[12px] font-medium text-[#37352F]"
             >
-              Label
+              {labelFieldTitle}
             </label>
-            {block.type === 'paragraph' ? (
+            {block.type === 'paragraph' ||
+            block.type === 'callout' ||
+            block.type === 'markdown' ? (
               <textarea
                 id="inspector-label"
-                rows={3}
+                rows={block.type === 'markdown' ? 5 : 3}
                 value={block.label}
                 onChange={(e) =>
                   onChange((prev) => ({ ...prev, label: e.target.value }))
                 }
-                placeholder="Paragraph text..."
-                className="mt-1 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 py-1.5 text-[12.5px] leading-relaxed text-[#37352F] focus:border-[#37352F] focus:outline-none"
+                placeholder={
+                  block.type === 'markdown'
+                    ? '### Heading\n\nWrite Markdown...'
+                    : block.type === 'callout'
+                      ? 'Callout message or {{ values.key }}...'
+                      : 'Paragraph text...'
+                }
+                className={`mt-1 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 py-1.5 text-[12.5px] leading-relaxed text-[#37352F] focus:border-[#37352F] focus:outline-none ${
+                  block.type === 'markdown' ? 'font-mono text-[11.5px]' : ''
+                }`}
               />
             ) : (
               <input
@@ -221,6 +334,504 @@ export function BlockInspector({
           </div>
         )}
 
+        {/* Prefix & Suffix Adornments */}
+        {ADORNMENT_TYPES.has(block.type) && (
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label
+                htmlFor="inspector-prefix"
+                className="block text-[12px] font-medium text-[#37352F]"
+              >
+                Prefix
+              </label>
+              <input
+                id="inspector-prefix"
+                type="text"
+                maxLength={32}
+                value={block.prefix ?? ''}
+                onChange={(e) =>
+                  onChange((prev) => ({
+                    ...prev,
+                    prefix: e.target.value || undefined,
+                  }))
+                }
+                placeholder="e.g. $"
+                className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 text-[12.5px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="inspector-suffix"
+                className="block text-[12px] font-medium text-[#37352F]"
+              >
+                Suffix
+              </label>
+              <input
+                id="inspector-suffix"
+                type="text"
+                maxLength={32}
+                value={block.suffix ?? ''}
+                onChange={(e) =>
+                  onChange((prev) => ({
+                    ...prev,
+                    suffix: e.target.value || undefined,
+                  }))
+                }
+                placeholder="e.g. USD"
+                className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 text-[12.5px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Combobox: Server Action & Debounce */}
+        {block.type === 'combobox' && (
+          <div className="space-y-3 rounded-md border border-[#EBEBEA] bg-white p-2.5">
+            <div>
+              <label
+                htmlFor="inspector-action-name"
+                className="block text-[12px] font-medium text-[#37352F]"
+              >
+                Server action
+              </label>
+              {detectedActions.length > 0 && (
+                <select
+                  aria-label="Select detected server action"
+                  value={
+                    detectedActions.includes(block.actionName ?? '')
+                      ? block.actionName ?? ''
+                      : ''
+                  }
+                  onChange={(e) => {
+                    const chosen = e.target.value;
+                    if (chosen) {
+                      onChange((prev) => ({ ...prev, actionName: chosen }));
+                    }
+                  }}
+                  className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2 font-mono text-[12px] text-[#37352F] focus:border-[#37352F] focus:outline-none"
+                >
+                  <option value="">Pick from onSubmit.js actions...</option>
+                  {detectedActions.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <input
+                id="inspector-action-name"
+                type="text"
+                maxLength={120}
+                value={block.actionName ?? ''}
+                onChange={(e) =>
+                  onChange((prev) => ({
+                    ...prev,
+                    actionName: e.target.value || undefined,
+                  }))
+                }
+                placeholder="e.g. searchCompanies"
+                className="mt-1.5 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 font-mono text-[12px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+              />
+              <p className="mt-1 text-[11px] text-[#9B9A97]">
+                {detectedActions.length > 0
+                  ? `${detectedActions.length} action${detectedActions.length === 1 ? '' : 's'} detected in onSubmit.js`
+                  : 'Define const actions = { name(params) {} } in onSubmit.js'}
+              </p>
+            </div>
+
+            <div>
+              <label
+                htmlFor="inspector-debounce-ms"
+                className="block text-[12px] font-medium text-[#37352F]"
+              >
+                Debounce (ms)
+              </label>
+              <input
+                id="inspector-debounce-ms"
+                type="number"
+                min={0}
+                max={10000}
+                step={50}
+                value={block.debounceMs ?? ''}
+                onChange={(e) => {
+                  const val = parseOptionalNumber(e.target.value);
+                  onChange((prev) => ({
+                    ...prev,
+                    debounceMs:
+                      val !== undefined
+                        ? Math.max(0, Math.min(10000, Math.round(val)))
+                        : undefined,
+                  }));
+                }}
+                placeholder="300"
+                className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 font-mono text-[12px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Callout Tone & Icon */}
+        {block.type === 'callout' && (
+          <div className="space-y-3">
+            <div>
+              <label className="block text-[12px] font-medium text-[#37352F]">
+                Tone
+              </label>
+              <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                {CALLOUT_TONES.map((tone) => {
+                  const isActive = (block.calloutTone ?? 'info') === tone.value;
+                  return (
+                    <button
+                      key={tone.value}
+                      type="button"
+                      onClick={() =>
+                        onChange((prev) => ({
+                          ...prev,
+                          calloutTone: tone.value,
+                        }))
+                      }
+                      className={`flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-[12px] transition-colors ${
+                        isActive
+                          ? 'border-[#191919] bg-white font-medium text-[#37352F]'
+                          : 'border-[#EBEBEA] bg-white text-[#787774] hover:border-[#DFDFDE] hover:text-[#37352F]'
+                      }`}
+                    >
+                      <span className={`h-2 w-2 rounded-full ${tone.dot}`} />
+                      <span>{tone.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="inspector-callout-icon"
+                className="block text-[12px] font-medium text-[#37352F]"
+              >
+                Icon
+              </label>
+              <div className="mt-1 flex items-center gap-1.5">
+                <input
+                  id="inspector-callout-icon"
+                  type="text"
+                  maxLength={32}
+                  value={block.calloutIcon ?? ''}
+                  onChange={(e) =>
+                    onChange((prev) => ({
+                      ...prev,
+                      calloutIcon: e.target.value || undefined,
+                    }))
+                  }
+                  placeholder="💡"
+                  className="h-8 w-16 rounded-md border border-[#DFDFDE] bg-white px-2 text-center text-[14px] text-[#37352F] focus:border-[#37352F] focus:outline-none"
+                />
+                <div className="flex flex-1 items-center gap-0.5">
+                  {CALLOUT_ICONS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() =>
+                        onChange((prev) => ({ ...prev, calloutIcon: emoji }))
+                      }
+                      className="flex h-7 w-7 items-center justify-center rounded hover:bg-[#EBEBEA]/60"
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Min / Max / Step (slider, scale, number) */}
+        {RANGE_TYPES.has(block.type) && (
+          <div className="space-y-3">
+            <div
+              className={`grid gap-2 ${
+                block.type === 'scale' ? 'grid-cols-2' : 'grid-cols-3'
+              }`}
+            >
+              <div>
+                <label
+                  htmlFor="inspector-min"
+                  className="block text-[12px] font-medium text-[#37352F]"
+                >
+                  Min
+                </label>
+                <input
+                  id="inspector-min"
+                  type="number"
+                  value={block.min ?? ''}
+                  onChange={(e) =>
+                    onChange((prev) => ({
+                      ...prev,
+                      min: parseOptionalNumber(e.target.value),
+                    }))
+                  }
+                  placeholder={block.type === 'number' ? '—' : '0'}
+                  className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2 font-mono text-[12px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="inspector-max"
+                  className="block text-[12px] font-medium text-[#37352F]"
+                >
+                  Max
+                </label>
+                <input
+                  id="inspector-max"
+                  type="number"
+                  value={block.max ?? ''}
+                  onChange={(e) =>
+                    onChange((prev) => ({
+                      ...prev,
+                      max: parseOptionalNumber(e.target.value),
+                    }))
+                  }
+                  placeholder={
+                    block.type === 'scale'
+                      ? '10'
+                      : block.type === 'slider'
+                        ? '100'
+                        : '—'
+                  }
+                  className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2 font-mono text-[12px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+                />
+              </div>
+              {block.type !== 'scale' && (
+                <div>
+                  <label
+                    htmlFor="inspector-step"
+                    className="block text-[12px] font-medium text-[#37352F]"
+                  >
+                    Step
+                  </label>
+                  <input
+                    id="inspector-step"
+                    type="number"
+                    min="any"
+                    value={block.step ?? ''}
+                    onChange={(e) => {
+                      const val = parseOptionalNumber(e.target.value);
+                      onChange((prev) => ({
+                        ...prev,
+                        step: val !== undefined && val > 0 ? val : undefined,
+                      }));
+                    }}
+                    placeholder={block.type === 'slider' ? '5' : '1'}
+                    className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2 font-mono text-[12px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+                  />
+                </div>
+              )}
+            </div>
+
+            {block.type === 'scale' && (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label
+                    htmlFor="inspector-min-label"
+                    className="block text-[12px] font-medium text-[#37352F]"
+                  >
+                    Min label
+                  </label>
+                  <input
+                    id="inspector-min-label"
+                    type="text"
+                    maxLength={80}
+                    value={block.minLabel ?? ''}
+                    onChange={(e) =>
+                      onChange((prev) => ({
+                        ...prev,
+                        minLabel: e.target.value || undefined,
+                      }))
+                    }
+                    placeholder="Not likely"
+                    className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2 text-[12px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="inspector-max-label"
+                    className="block text-[12px] font-medium text-[#37352F]"
+                  >
+                    Max label
+                  </label>
+                  <input
+                    id="inspector-max-label"
+                    type="text"
+                    maxLength={80}
+                    value={block.maxLabel ?? ''}
+                    onChange={(e) =>
+                      onChange((prev) => ({
+                        ...prev,
+                        maxLabel: e.target.value || undefined,
+                      }))
+                    }
+                    placeholder="Very likely"
+                    className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2 text-[12px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* File Upload constraints */}
+        {block.type === 'file' && (
+          <div className="space-y-3">
+            <div>
+              <label
+                htmlFor="inspector-accept"
+                className="block text-[12px] font-medium text-[#37352F]"
+              >
+                Accepted file types
+              </label>
+              <input
+                id="inspector-accept"
+                type="text"
+                maxLength={255}
+                value={block.accept ?? ''}
+                onChange={(e) =>
+                  onChange((prev) => ({
+                    ...prev,
+                    accept: e.target.value || undefined,
+                  }))
+                }
+                placeholder=".pdf,image/*,.docx"
+                className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 font-mono text-[12px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="inspector-max-size"
+                className="block text-[12px] font-medium text-[#37352F]"
+              >
+                Max file size (MB)
+              </label>
+              <input
+                id="inspector-max-size"
+                type="number"
+                min={0.1}
+                max={100}
+                step={0.5}
+                value={block.maxFileSizeMb ?? ''}
+                onChange={(e) => {
+                  const val = parseOptionalNumber(e.target.value);
+                  onChange((prev) => ({
+                    ...prev,
+                    maxFileSizeMb:
+                      val !== undefined && val > 0
+                        ? Math.min(100, val)
+                        : undefined,
+                  }));
+                }}
+                placeholder="5"
+                className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 font-mono text-[12px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Image / Embed Media URL & Height */}
+        {(block.type === 'image' || block.type === 'embed') && (
+          <div className="space-y-3">
+            <div>
+              <label
+                htmlFor="inspector-media-url"
+                className="block text-[12px] font-medium text-[#37352F]"
+              >
+                {block.type === 'image' ? 'Image URL' : 'Embed URL'}
+              </label>
+              <input
+                id="inspector-media-url"
+                type="url"
+                value={block.mediaUrl ?? ''}
+                onChange={(e) =>
+                  onChange((prev) => ({
+                    ...prev,
+                    mediaUrl: e.target.value || undefined,
+                  }))
+                }
+                placeholder={
+                  block.type === 'image'
+                    ? 'https://images.unsplash.com/...'
+                    : 'https://www.youtube.com/embed/...'
+                }
+                className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 font-mono text-[12px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+              />
+            </div>
+
+            {block.type === 'embed' && (
+              <div>
+                <label
+                  htmlFor="inspector-embed-height"
+                  className="block text-[12px] font-medium text-[#37352F]"
+                >
+                  Embed height (px)
+                </label>
+                <input
+                  id="inspector-embed-height"
+                  type="number"
+                  min={80}
+                  max={2000}
+                  step={20}
+                  value={block.embedHeight ?? ''}
+                  onChange={(e) => {
+                    const val = parseOptionalNumber(e.target.value);
+                    onChange((prev) => ({
+                      ...prev,
+                      embedHeight:
+                        val !== undefined
+                          ? Math.max(80, Math.min(2000, Math.round(val)))
+                          : undefined,
+                    }));
+                  }}
+                  placeholder="360"
+                  className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 font-mono text-[12px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Section Collapsible settings */}
+        {block.type === 'section' && (
+          <div className="space-y-1">
+            <ToggleRow
+              label="Collapsible"
+              description="Allow respondents to toggle this section"
+              checked={Boolean(block.collapsible)}
+              ariaLabel="Collapsible section"
+              onToggle={() =>
+                onChange((prev) => ({
+                  ...prev,
+                  collapsible: !prev.collapsible,
+                  defaultCollapsed: !prev.collapsible
+                    ? prev.defaultCollapsed
+                    : false,
+                }))
+              }
+            />
+            {block.collapsible && (
+              <ToggleRow
+                label="Collapsed by default"
+                description="Start closed until opened"
+                checked={Boolean(block.defaultCollapsed)}
+                ariaLabel="Section collapsed by default"
+                onToggle={() =>
+                  onChange((prev) => ({
+                    ...prev,
+                    defaultCollapsed: !prev.defaultCollapsed,
+                  }))
+                }
+              />
+            )}
+          </div>
+        )}
+
         {/* Default Value (hidden & inputs) */}
         {meta.supportsDefaultValue && (
           <div>
@@ -251,9 +862,12 @@ export function BlockInspector({
               }
               className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 text-[12.5px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
             />
-            {!parentRepeater && (
+            {!isRepeaterChild && (
               <p className="mt-1 text-[11px] text-[#9B9A97]">
-                URL param <code className="text-[#787774]">?{block.key || 'key'}=...</code>{' '}
+                URL param{' '}
+                <code className="text-[#787774]">
+                  ?{block.key || 'key'}=...
+                </code>{' '}
                 overrides this automatically.
               </p>
             )}
@@ -262,45 +876,42 @@ export function BlockInspector({
 
         {/* Required toggle */}
         {meta.supportsRequired && (
-          <div className="flex items-center justify-between py-1">
-            <div>
-              <div className="text-[12.5px] font-medium text-[#37352F]">
-                Required
-              </div>
-              <div className="text-[11px] text-[#9B9A97]">
-                Respondent must answer
-              </div>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={Boolean(block.required)}
-              aria-label="Required field"
-              onClick={() =>
-                onChange((prev) => ({
-                  ...prev,
-                  required: !prev.required,
-                }))
-              }
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                block.required ? 'bg-[#191919]' : 'bg-[#DFDFDE]'
-              }`}
-            >
-              <span
-                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
-                  block.required ? 'translate-x-4.5' : 'translate-x-1'
-                }`}
-              />
-            </button>
-          </div>
+          <ToggleRow
+            label="Required"
+            description="Respondent must answer"
+            checked={Boolean(block.required)}
+            ariaLabel="Required field"
+            onToggle={() =>
+              onChange((prev) => ({
+                ...prev,
+                required: !prev.required,
+              }))
+            }
+          />
         )}
 
-        {/* Options list (for select) */}
-        {block.type === 'select' && (
+        {/* Allow "Other" toggle (radio, multiselect) */}
+        {ALLOW_OTHER_TYPES.has(block.type) && (
+          <ToggleRow
+            label='Allow "Other" option'
+            description="Let respondent enter a custom value"
+            checked={Boolean(block.allowOther)}
+            ariaLabel="Allow Other option"
+            onToggle={() =>
+              onChange((prev) => ({
+                ...prev,
+                allowOther: !prev.allowOther,
+              }))
+            }
+          />
+        )}
+
+        {/* Options list (select, radio, multiselect, combobox) */}
+        {OPTIONS_TYPES.has(block.type) && (
           <div>
             <div className="flex items-center justify-between">
               <label className="text-[12px] font-medium text-[#37352F]">
-                Options
+                {block.type === 'combobox' ? 'Static options' : 'Options'}
               </label>
               <button
                 type="button"
@@ -315,7 +926,9 @@ export function BlockInspector({
             <div className="mt-1.5 space-y-1.5">
               {normalizedOpts.length === 0 ? (
                 <div className="rounded-md border border-dashed border-[#DFDFDE] px-3 py-2.5 text-center text-[11px] text-[#9B9A97]">
-                  No options yet
+                  {block.type === 'combobox'
+                    ? 'Populated dynamically by server action'
+                    : 'No options yet'}
                 </div>
               ) : (
                 normalizedOpts.map((opt, idx) => (
@@ -407,7 +1020,7 @@ export function BlockInspector({
           className="flex w-full items-center justify-center gap-1.5 rounded-md border border-[#EBEBEA] bg-white px-3 py-1.5 text-[12px] font-medium text-[#D44C47] transition-colors hover:border-[#F5C2C2] hover:bg-[#FDF2F2]"
         >
           <Trash2 className="h-3.5 w-3.5" />
-          {parentRepeater ? 'Remove child field' : 'Delete block'}
+          {parentBlock ? 'Remove child field' : 'Delete block'}
         </button>
       </div>
     </aside>

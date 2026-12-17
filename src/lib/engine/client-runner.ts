@@ -1,6 +1,8 @@
 import type {
   ActionCallLog,
+  CallActionOptions,
   ClientHookResult,
+  ClientUiCommand,
   FieldUiOverride,
   OutboundRequestLog,
   ScriptLogEntry,
@@ -19,7 +21,13 @@ import {
   serializeLogArg,
 } from './sandbox';
 
-export type ClientHookName = 'onLoad' | 'onChange' | 'onBeforeSubmit';
+export type ClientHookName =
+  | 'onLoad'
+  | 'onChange'
+  | 'onDebouncedChange'
+  | 'onBlur'
+  | 'onStepChange'
+  | 'onBeforeSubmit';
 
 export interface ClientCallActionResponse {
   ok: boolean;
@@ -35,6 +43,7 @@ export interface ClientProgressState {
   optionsOverrides: Record<string, SelectOption[]>;
   fieldOverrides: Record<string, FieldUiOverride>;
   toasts: ScriptToast[];
+  uiCommands?: ClientUiCommand[];
 }
 
 export interface ClientHookContext {
@@ -44,9 +53,12 @@ export interface ClientHookContext {
   fieldOverrides?: Record<string, FieldUiOverride>;
   fieldKey?: string;
   fieldValue?: unknown;
+  fromStep?: number;
+  toStep?: number;
   callAction?: (
     actionName: string,
-    params?: Record<string, unknown>
+    params?: Record<string, unknown>,
+    options?: CallActionOptions
   ) => Promise<ClientCallActionResponse>;
   onProgress?: (partial: ClientProgressState) => void;
 }
@@ -67,10 +79,28 @@ export interface ClientFormApi {
   setHint: (key: string, hint: string | null) => void;
   setLoading: (key: string, loading: boolean) => void;
   toast: (message: string, tone?: ScriptToastTone) => void;
+  focus: (key: string) => void;
+  scrollTo: (key: string) => void;
+  goToPage: (page: number) => void;
   callAction: (
     actionName: string,
-    params?: Record<string, unknown>
+    params?: Record<string, unknown>,
+    options?: CallActionOptions
   ) => Promise<unknown>;
+}
+
+export interface ReplExecutionResult {
+  result: unknown;
+  values: Record<string, unknown>;
+  errors: Record<string, string | null>;
+  optionsOverrides: Record<string, SelectOption[]>;
+  fieldOverrides: Record<string, FieldUiOverride>;
+  toasts: ScriptToast[];
+  uiCommands: ClientUiCommand[];
+  actionCalls: ActionCallLog[];
+  logs: ScriptLogEntry[];
+  durationMs: number;
+  error?: string;
 }
 
 interface ExtractedHooks {
@@ -78,6 +108,21 @@ interface ExtractedHooks {
   onChange?: (
     fieldKey: string | undefined,
     value: unknown,
+    form: ClientFormApi
+  ) => unknown;
+  onDebouncedChange?: (
+    fieldKey: string | undefined,
+    value: unknown,
+    form: ClientFormApi
+  ) => unknown;
+  onBlur?: (
+    fieldKey: string | undefined,
+    value: unknown,
+    form: ClientFormApi
+  ) => unknown;
+  onStepChange?: (
+    fromStep: number,
+    toStep: number,
     form: ClientFormApi
   ) => unknown;
   onBeforeSubmit?: (form: ClientFormApi) => unknown;
@@ -102,8 +147,32 @@ function normalizeToastTone(tone: unknown): ScriptToastTone {
   return 'info';
 }
 
+function sanitizeCallActionOptions(
+  raw?: CallActionOptions
+): CallActionOptions | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const clean: CallActionOptions = {};
+  if (
+    typeof raw.debounceMs === 'number' &&
+    Number.isFinite(raw.debounceMs) &&
+    raw.debounceMs >= 0
+  ) {
+    clean.debounceMs = Math.min(10_000, Math.floor(raw.debounceMs));
+  }
+  if (
+    typeof raw.cacheTtlMs === 'number' &&
+    Number.isFinite(raw.cacheTtlMs) &&
+    raw.cacheTtlMs >= 0
+  ) {
+    clean.cacheTtlMs = Math.min(300_000, Math.floor(raw.cacheTtlMs));
+  }
+  return Object.keys(clean).length > 0 ? clean : undefined;
+}
+
 function createClientRuntimeState(
-  hookName: ClientHookName,
+  hookLabel: string,
   ctx: ClientHookContext,
   options?: { asyncMode?: boolean }
 ) {
@@ -119,6 +188,7 @@ function createClientRuntimeState(
     ctx.fieldOverrides ?? {}
   );
   const toasts: ScriptToast[] = [];
+  const uiCommands: ClientUiCommand[] = [];
   const logs: ScriptLogEntry[] = [];
   const actionCalls: ActionCallLog[] = [];
   let settled = false;
@@ -137,6 +207,7 @@ function createClientRuntimeState(
         optionsOverrides: safeClone(currentOptionsOverrides),
         fieldOverrides: safeClone(currentFieldOverrides),
         toasts: safeClone(toasts),
+        uiCommands: safeClone(uiCommands),
       });
     } catch {
       // Never let a UI progress callback interrupt hook execution
@@ -149,7 +220,7 @@ function createClientRuntimeState(
       level,
       args: args.map((arg) => serializeLogArg(arg)),
       timestamp: Date.now(),
-      hook: hookName,
+      hook: hookLabel,
     });
   };
 
@@ -160,7 +231,12 @@ function createClientRuntimeState(
   });
 
   const patchOverride = (key: string, patch: Partial<FieldUiOverride>) => {
-    if (settled || typeof key !== 'string' || key.length === 0 || isDangerousKey(key)) {
+    if (
+      settled ||
+      typeof key !== 'string' ||
+      key.length === 0 ||
+      isDangerousKey(key)
+    ) {
       return;
     }
     const prev = currentFieldOverrides[key] ?? {};
@@ -172,13 +248,23 @@ function createClientRuntimeState(
       return currentValues;
     },
     setValue(key: string, val: unknown) {
-      if (settled || typeof key !== 'string' || key.length === 0 || isDangerousKey(key)) {
+      if (
+        settled ||
+        typeof key !== 'string' ||
+        key.length === 0 ||
+        isDangerousKey(key)
+      ) {
         return;
       }
       currentValues[key] = safeClone(val);
     },
     setOptions(key: string, optionsArray: SelectOption[]) {
-      if (settled || typeof key !== 'string' || key.length === 0 || isDangerousKey(key)) {
+      if (
+        settled ||
+        typeof key !== 'string' ||
+        key.length === 0 ||
+        isDangerousKey(key)
+      ) {
         return;
       }
       if (Array.isArray(optionsArray)) {
@@ -186,7 +272,12 @@ function createClientRuntimeState(
       }
     },
     setError(key: string, message: string | null) {
-      if (settled || typeof key !== 'string' || key.length === 0 || isDangerousKey(key)) {
+      if (
+        settled ||
+        typeof key !== 'string' ||
+        key.length === 0 ||
+        isDangerousKey(key)
+      ) {
         return;
       }
       if (message === null || message === undefined || message === '') {
@@ -229,10 +320,42 @@ function createClientRuntimeState(
         tone: normalizeToastTone(tone),
       });
     },
-    callAction(actionName: string, params?: Record<string, unknown>) {
+    focus(key: string) {
+      if (
+        settled ||
+        typeof key !== 'string' ||
+        key.trim().length === 0 ||
+        isDangerousKey(key)
+      ) {
+        return;
+      }
+      uiCommands.push({ type: 'focus', key: key.trim() });
+    },
+    scrollTo(key: string) {
+      if (
+        settled ||
+        typeof key !== 'string' ||
+        key.trim().length === 0 ||
+        isDangerousKey(key)
+      ) {
+        return;
+      }
+      uiCommands.push({ type: 'scrollTo', key: key.trim() });
+    },
+    goToPage(page: number) {
+      if (settled) return;
+      const num = Number(page);
+      if (!Number.isFinite(num)) return;
+      uiCommands.push({ type: 'goToPage', page: Math.max(0, Math.floor(num)) });
+    },
+    callAction(
+      actionName: string,
+      params?: Record<string, unknown>,
+      callOptions?: CallActionOptions
+    ) {
       if (!asyncMode) {
         throw new Error(
-          'form.callAction() requires an async hook (declare async function onLoad / onChange / onBeforeSubmit)'
+          'form.callAction() requires an async hook (declare async function onLoad / onChange / onDebouncedChange / onBlur / onStepChange / onBeforeSubmit)'
         );
       }
 
@@ -258,6 +381,8 @@ function createClientRuntimeState(
           ? safeClone(params)
           : {};
 
+      const cleanOptions = sanitizeCallActionOptions(callOptions);
+
       flushProgress();
 
       const callStart = nowMs();
@@ -266,7 +391,9 @@ function createClientRuntimeState(
       return (async () => {
         let res: ClientCallActionResponse;
         try {
-          res = await invokeCallAction(normalizedAction, clonedParams);
+          res = cleanOptions
+            ? await invokeCallAction(normalizedAction, clonedParams, cleanOptions)
+            : await invokeCallAction(normalizedAction, clonedParams);
         } catch (err) {
           const errMsg = formatError(err);
           if (!settled) {
@@ -312,6 +439,7 @@ function createClientRuntimeState(
     currentOptionsOverrides,
     currentFieldOverrides,
     toasts,
+    uiCommands,
     logs,
     actionCalls,
     recordLog,
@@ -333,6 +461,9 @@ function buildHookBody(script: string): string {
     '  return {',
     '    onLoad: typeof onLoad === "function" ? onLoad : undefined,',
     '    onChange: typeof onChange === "function" ? onChange : undefined,',
+    '    onDebouncedChange: typeof onDebouncedChange === "function" ? onDebouncedChange : undefined,',
+    '    onBlur: typeof onBlur === "function" ? onBlur : undefined,',
+    '    onStepChange: typeof onStepChange === "function" ? onStepChange : undefined,',
     '    onBeforeSubmit: typeof onBeforeSubmit === "function" ? onBeforeSubmit : undefined,',
     '  };',
     '})();',
@@ -352,6 +483,27 @@ function invokeExtractedHook(
     }
     return undefined;
   }
+  if (hookName === 'onDebouncedChange') {
+    const fn = hooks?.onDebouncedChange;
+    if (typeof fn === 'function') {
+      return fn(ctx.fieldKey, safeClone(ctx.fieldValue), formApi);
+    }
+    return undefined;
+  }
+  if (hookName === 'onBlur') {
+    const fn = hooks?.onBlur;
+    if (typeof fn === 'function') {
+      return fn(ctx.fieldKey, safeClone(ctx.fieldValue), formApi);
+    }
+    return undefined;
+  }
+  if (hookName === 'onStepChange') {
+    const fn = hooks?.onStepChange;
+    if (typeof fn === 'function') {
+      return fn(ctx.fromStep ?? 0, ctx.toStep ?? 0, formApi);
+    }
+    return undefined;
+  }
   if (hookName === 'onLoad') {
     const fn = hooks?.onLoad;
     if (typeof fn === 'function') {
@@ -364,6 +516,24 @@ function invokeExtractedHook(
     return fn(formApi);
   }
   return undefined;
+}
+
+function isBlockingHook(hookName: ClientHookName): boolean {
+  return hookName === 'onBeforeSubmit' || hookName === 'onStepChange';
+}
+
+function computeBlocked(
+  hookName: ClientHookName,
+  hookReturnValue: unknown,
+  errors: Record<string, string | null>
+): boolean {
+  if (hookName === 'onBeforeSubmit') {
+    return hookReturnValue === false || hasActiveErrors(errors);
+  }
+  if (hookName === 'onStepChange') {
+    return hookReturnValue === false;
+  }
+  return false;
 }
 
 export function runClientHook(
@@ -398,9 +568,10 @@ export function runClientHook(
       optionsOverrides: state.currentOptionsOverrides,
       fieldOverrides: state.currentFieldOverrides,
       toasts: state.toasts,
+      uiCommands: state.uiCommands,
       logs: state.logs,
       durationMs,
-      blocked: hookName === 'onBeforeSubmit',
+      blocked: isBlockingHook(hookName),
       error: unsafeReason,
     };
   }
@@ -422,10 +593,11 @@ export function runClientHook(
     );
 
     const durationMs = roundMs(nowMs() - start);
-    const blocked =
-      hookName === 'onBeforeSubmit'
-        ? hookReturnValue === false || hasActiveErrors(state.currentErrors)
-        : false;
+    const blocked = computeBlocked(
+      hookName,
+      hookReturnValue,
+      state.currentErrors
+    );
 
     state.markSettled();
 
@@ -435,6 +607,7 @@ export function runClientHook(
       optionsOverrides: state.currentOptionsOverrides,
       fieldOverrides: state.currentFieldOverrides,
       toasts: state.toasts,
+      uiCommands: state.uiCommands,
       logs: state.logs,
       actionCalls: state.actionCalls,
       durationMs,
@@ -452,10 +625,11 @@ export function runClientHook(
       optionsOverrides: state.currentOptionsOverrides,
       fieldOverrides: state.currentFieldOverrides,
       toasts: state.toasts,
+      uiCommands: state.uiCommands,
       logs: state.logs,
       actionCalls: state.actionCalls,
       durationMs,
-      blocked: hookName === 'onBeforeSubmit',
+      blocked: isBlockingHook(hookName),
       error: errorMessage,
     };
   }
@@ -476,6 +650,7 @@ export async function runClientHookAsync(
       optionsOverrides: state.currentOptionsOverrides,
       fieldOverrides: state.currentFieldOverrides,
       toasts: state.toasts,
+      uiCommands: state.uiCommands,
       logs: [],
       actionCalls: state.actionCalls,
       durationMs: 0,
@@ -500,10 +675,11 @@ export async function runClientHookAsync(
       optionsOverrides: state.currentOptionsOverrides,
       fieldOverrides: state.currentFieldOverrides,
       toasts: state.toasts,
+      uiCommands: state.uiCommands,
       logs: state.logs,
       actionCalls: state.actionCalls,
       durationMs,
-      blocked: hookName === 'onBeforeSubmit',
+      blocked: isBlockingHook(hookName),
       error: unsafeReason,
     };
   }
@@ -567,10 +743,11 @@ export async function runClientHookAsync(
     ]);
 
     const durationMs = roundMs(nowMs() - start);
-    const blocked =
-      hookName === 'onBeforeSubmit'
-        ? hookReturnValue === false || hasActiveErrors(state.currentErrors)
-        : false;
+    const blocked = computeBlocked(
+      hookName,
+      hookReturnValue,
+      state.currentErrors
+    );
 
     state.markSettled();
 
@@ -580,6 +757,7 @@ export async function runClientHookAsync(
       optionsOverrides: state.currentOptionsOverrides,
       fieldOverrides: state.currentFieldOverrides,
       toasts: state.toasts,
+      uiCommands: state.uiCommands,
       logs: state.logs,
       actionCalls: state.actionCalls,
       durationMs,
@@ -597,10 +775,186 @@ export async function runClientHookAsync(
       optionsOverrides: state.currentOptionsOverrides,
       fieldOverrides: state.currentFieldOverrides,
       toasts: state.toasts,
+      uiCommands: state.uiCommands,
       logs: state.logs,
       actionCalls: state.actionCalls,
       durationMs,
-      blocked: hookName === 'onBeforeSubmit',
+      blocked: isBlockingHook(hookName),
+      error: errorMessage,
+    };
+  } finally {
+    if (timeoutHandle !== undefined) {
+      clearTimeout(timeoutHandle);
+    }
+    for (const handle of pendingSleepTimers) {
+      clearTimeout(handle);
+    }
+    pendingSleepTimers.clear();
+  }
+}
+
+export async function runReplExpressionAsync(
+  expression: string,
+  ctx: ClientHookContext,
+  options?: ClientHookOptions
+): Promise<ReplExecutionResult> {
+  const state = createClientRuntimeState('repl', ctx, { asyncMode: true });
+
+  if (typeof expression !== 'string' || expression.trim().length === 0) {
+    return {
+      result: undefined,
+      values: state.currentValues,
+      errors: state.currentErrors,
+      optionsOverrides: state.currentOptionsOverrides,
+      fieldOverrides: state.currentFieldOverrides,
+      toasts: state.toasts,
+      uiCommands: state.uiCommands,
+      actionCalls: state.actionCalls,
+      logs: [],
+      durationMs: 0,
+    };
+  }
+
+  const trimmed = expression.trim();
+  const start = nowMs();
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_ASYNC_TIMEOUT_MS;
+
+  const unsafeReason = detectUnsafePattern(trimmed);
+  if (unsafeReason) {
+    const durationMs = roundMs(nowMs() - start);
+    state.recordLog('error', [unsafeReason]);
+    state.markSettled();
+    return {
+      result: undefined,
+      values: state.currentValues,
+      errors: state.currentErrors,
+      optionsOverrides: state.currentOptionsOverrides,
+      fieldOverrides: state.currentFieldOverrides,
+      toasts: state.toasts,
+      uiCommands: state.uiCommands,
+      actionCalls: state.actionCalls,
+      logs: state.logs,
+      durationMs,
+      error: unsafeReason,
+    };
+  }
+
+  const pendingSleepTimers = new Set<ReturnType<typeof setTimeout>>();
+  const safeSleep = (ms: unknown): Promise<void> => {
+    state.flushProgress();
+    const numeric = Number(ms);
+    const clamped = Math.min(
+      MAX_SLEEP_MS,
+      Math.max(0, Number.isFinite(numeric) ? numeric : 0)
+    );
+    return new Promise((resolve) => {
+      if (state.isSettled()) {
+        resolve();
+        return;
+      }
+      const handle = setTimeout(() => {
+        pendingSleepTimers.delete(handle);
+        resolve();
+      }, clamped);
+      pendingSleepTimers.add(handle);
+    });
+  };
+
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    // Compile as expression first (returns expression value automatically);
+    // fall back to statement block if expression syntax fails (e.g. `const x = 1; return x;`).
+    const exprBody = [
+      'return (async function() {',
+      '  "use strict";',
+      '  return (',
+      trimmed,
+      '  );',
+      '})();',
+    ].join('\n');
+
+    const stmtBody = [
+      'return (async function() {',
+      '  "use strict";',
+      trimmed,
+      '})();',
+    ].join('\n');
+
+    let factory: (...args: unknown[]) => unknown;
+    try {
+      factory = new Function(
+        'form',
+        'values',
+        'console',
+        'sleep',
+        ...FORBIDDEN_CLIENT_GLOBALS,
+        exprBody
+      ) as (...args: unknown[]) => unknown;
+    } catch {
+      factory = new Function(
+        'form',
+        'values',
+        'console',
+        'sleep',
+        ...FORBIDDEN_CLIENT_GLOBALS,
+        stmtBody
+      ) as (...args: unknown[]) => unknown;
+    }
+
+    const executionPromise = Promise.resolve().then(() =>
+      factory(
+        state.formApi,
+        state.currentValues,
+        state.sandboxConsole,
+        safeSleep,
+        ...UNDEFINED_GLOBAL_ARGS
+      )
+    );
+    executionPromise.catch(() => {});
+
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timeoutHandle = setTimeout(() => {
+        reject(new Error(`REPL expression timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+    });
+
+    const rawResult = await Promise.race([executionPromise, timeoutPromise]);
+    const durationMs = roundMs(nowMs() - start);
+    state.markSettled();
+
+    return {
+      result: serializeLogArg(rawResult),
+      values: state.currentValues,
+      errors: state.currentErrors,
+      optionsOverrides: state.currentOptionsOverrides,
+      fieldOverrides: state.currentFieldOverrides,
+      toasts: state.toasts,
+      uiCommands: state.uiCommands,
+      actionCalls: state.actionCalls,
+      logs: state.logs,
+      durationMs,
+    };
+  } catch (err) {
+    const durationMs = roundMs(nowMs() - start);
+    const errorMessage = formatError(err);
+    state.recordLog('error', [errorMessage]);
+    state.markSettled();
+
+    return {
+      result: undefined,
+      values: state.currentValues,
+      errors: state.currentErrors,
+      optionsOverrides: state.currentOptionsOverrides,
+      fieldOverrides: state.currentFieldOverrides,
+      toasts: state.toasts,
+      uiCommands: state.uiCommands,
+      actionCalls: state.actionCalls,
+      logs: state.logs,
+      durationMs,
       error: errorMessage,
     };
   } finally {

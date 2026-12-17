@@ -59,6 +59,35 @@ export function initSchema(sqlite: Database.Database): void {
 
     CREATE INDEX IF NOT EXISTS idx_script_revisions_form_id
       ON script_revisions(form_id);
+
+    CREATE TABLE IF NOT EXISTS form_kv (
+      form_id TEXT NOT NULL,
+      key TEXT NOT NULL,
+      value_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (form_id, key),
+      FOREIGN KEY (form_id) REFERENCES forms(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS webhook_deliveries (
+      id TEXT PRIMARY KEY NOT NULL,
+      form_id TEXT NOT NULL,
+      submission_id TEXT,
+      url TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      signature TEXT NOT NULL,
+      status_code INTEGER,
+      ok INTEGER NOT NULL DEFAULT 0,
+      attempts INTEGER NOT NULL DEFAULT 1,
+      duration_ms REAL NOT NULL DEFAULT 0,
+      response_preview TEXT,
+      error TEXT,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (form_id) REFERENCES forms(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_form_id
+      ON webhook_deliveries(form_id);
   `);
 
   const columns = sqlite

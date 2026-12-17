@@ -7,15 +7,23 @@ import { ensureSeeded, initSchema } from '@/db';
 import {
   createForm,
   createSubmission,
+  createWebhookDelivery,
   deleteForm,
   deleteSubmission,
   duplicateForm,
   getFormById,
   getFormBySlug,
   getPublicFormBySlug,
+  getWebhookDeliveryById,
+  kvDelete,
+  kvGet,
+  kvIncr,
+  kvList,
+  kvSet,
   listFormsWithCounts,
   listScriptRevisions,
   listSubmissionsByFormId,
+  listWebhookDeliveries,
   updateForm,
 } from '@/db/queries';
 import * as schema from '@/db/schema';
@@ -68,6 +76,8 @@ describe('Database seeding, schemas, migrations, and queries', () => {
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
         .all() as Array<{ name: string }>;
       expect(tables.some((t) => t.name === 'script_revisions')).toBe(true);
+      expect(tables.some((t) => t.name === 'form_kv')).toBe(true);
+      expect(tables.some((t) => t.name === 'webhook_deliveries')).toBe(true);
 
       const memDb = drizzle(mem, { schema });
       expect(seedShowcaseFormIfEmpty(memDb)).toBe(true);
@@ -330,6 +340,168 @@ describe('Database seeding, schemas, migrations, and queries', () => {
     } finally {
       deleteForm(created.id);
       expect(listScriptRevisions(created.id)).toHaveLength(0);
+    }
+  });
+
+  it('supports form_kv CRUD & atomic kvIncr, webhook_deliveries persistence, cascade deletes, and expanded 27-block / FormTheme Zod schemas', () => {
+    const proTheme = formThemeSchema.parse({
+      cover: 'preset:ink',
+      icon: '⚡',
+      accentColor: '#191919',
+      submitLabel: 'Reserve',
+      layout: 'split',
+      font: 'serif',
+      colorMode: 'dark',
+    });
+    expect(proTheme).toMatchObject({
+      layout: 'split',
+      font: 'serif',
+      colorMode: 'dark',
+    });
+
+    const proBlock = blockSchema.parse({
+      id: 'sec-1',
+      key: 'billing',
+      type: 'section',
+      label: 'Billing',
+      collapsible: true,
+      defaultCollapsed: false,
+      children: [
+        {
+          id: 'fld-1',
+          key: 'amount',
+          type: 'slider',
+          label: 'Amount',
+          prefix: '€',
+          suffix: '/mo',
+          min: 10,
+          max: 500,
+          step: 10,
+          minLabel: 'Low',
+          maxLabel: 'High',
+          rowId: 'row-1',
+        },
+        {
+          id: 'fld-2',
+          key: 'city',
+          type: 'combobox',
+          label: 'City',
+          actionName: 'searchCities',
+          debounceMs: 250,
+          allowOther: true,
+        },
+        {
+          id: 'fld-3',
+          key: 'attachment',
+          type: 'file',
+          label: 'Attachment',
+          accept: '.pdf,.png',
+          maxFileSizeMb: 5,
+        },
+        {
+          id: 'fld-4',
+          key: 'banner',
+          type: 'callout',
+          label: 'Notice',
+          calloutTone: 'warning',
+          calloutIcon: '⚠️',
+        },
+        {
+          id: 'fld-5',
+          key: 'frame',
+          type: 'embed',
+          label: 'Calendar',
+          mediaUrl: 'https://example.com/embed',
+          embedHeight: 420,
+        },
+      ],
+    });
+    expect(proBlock.children).toHaveLength(5);
+
+    const created = createForm({
+      title: 'KV & Deliveries Test Form',
+      description: '',
+      blocks: [proBlock],
+      clientScript: '',
+      serverScript: '',
+      theme: proTheme,
+    });
+
+    try {
+      // KV CRUD & atomic incr
+      expect(kvGet(created.id, 'seats_left')).toBeUndefined();
+      const setRes = kvSet(created.id, 'seats_left', 12);
+      expect(setRes.key).toBe('seats_left');
+      expect(setRes.value).toBe(12);
+      expect(kvGet(created.id, 'seats_left')).toBe(12);
+
+      expect(kvIncr(created.id, 'seats_left', -2)).toBe(10);
+      expect(kvIncr(created.id, 'invoice_seq')).toBe(1);
+      expect(kvIncr(created.id, 'invoice_seq', 4)).toBe(5);
+      kvSet(created.id, 'meta:cohort', { name: 'Spring', active: true });
+
+      expect(kvList(created.id).map((e) => e.key)).toEqual([
+        'invoice_seq',
+        'meta:cohort',
+        'seats_left',
+      ]);
+      expect(kvList(created.id, 'meta:')).toHaveLength(1);
+      expect(kvGet(created.id, 'meta:cohort')).toEqual({
+        name: 'Spring',
+        active: true,
+      });
+
+      expect(kvDelete(created.id, 'meta:cohort')).toBe(true);
+      expect(kvDelete(created.id, 'meta:cohort')).toBe(false);
+      expect(kvGet(created.id, 'meta:cohort')).toBeUndefined();
+
+      // Webhook deliveries CRUD
+      const d1 = createWebhookDelivery({
+        formId: created.id,
+        submissionId: null,
+        url: 'https://hooks.example.com/events',
+        payload: { event: 'form.submitted', seat: 1 },
+        signature: 'sha256=abc123',
+        statusCode: 200,
+        ok: true,
+        attempts: 1,
+        durationMs: 42.5,
+        responsePreview: '{"received":true}',
+        error: null,
+      });
+      const d2 = createWebhookDelivery({
+        formId: created.id,
+        submissionId: 'sub-42',
+        url: 'https://hooks.example.com/events',
+        payload: { event: 'form.submitted', seat: 2 },
+        signature: 'sha256=def456',
+        statusCode: 503,
+        ok: false,
+        attempts: 3,
+        durationMs: 320,
+        responsePreview: 'Unavailable',
+        error: 'HTTP 503',
+      });
+
+      const list = listWebhookDeliveries(created.id);
+      expect(list).toHaveLength(2);
+      expect(list[0]?.id).toBe(d2.id);
+      expect(list[1]?.id).toBe(d1.id);
+
+      const fetched = getWebhookDeliveryById(created.id, d2.id);
+      expect(fetched).toMatchObject({
+        id: d2.id,
+        submissionId: 'sub-42',
+        ok: false,
+        statusCode: 503,
+        attempts: 3,
+        error: 'HTTP 503',
+      });
+      expect(getWebhookDeliveryById('other-form', d2.id)).toBeNull();
+    } finally {
+      deleteForm(created.id);
+      expect(kvList(created.id)).toHaveLength(0);
+      expect(listWebhookDeliveries(created.id)).toHaveLength(0);
     }
   });
 });

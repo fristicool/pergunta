@@ -53,7 +53,7 @@ function buildSchemaSignature(blocks?: Block[]): string {
             .join(',')
         : '';
       const children = b.children ? buildSchemaSignature(b.children) : '';
-      return `${b.key}:${b.type}:${b.required ? '1' : '0'}:${b.label}:${opts}[${children}]`;
+      return `${b.key}:${b.type}:${b.required ? '1' : '0'}:${b.allowOther ? '1' : '0'}:${b.actionName ?? ''}:${b.label}:${opts}[${children}]`;
     })
     .join('|');
 }

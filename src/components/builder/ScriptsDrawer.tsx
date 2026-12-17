@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
   AlertCircle,
@@ -12,14 +12,17 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  Database,
   Eye,
   EyeOff,
   FlaskConical,
   Globe,
   History,
   KeyRound,
+  Loader2,
   Lock,
   Plus,
+  RefreshCw,
   Server,
   Sparkles,
   Trash2,
@@ -37,6 +40,7 @@ import {
   formJsonSchema,
   type Block,
   type FormTheme,
+  type KvEntry,
   type ScriptConfig,
   type ScriptFixture,
   type ScriptRevision,
@@ -131,6 +135,47 @@ function offsetToLine(code: string, offset: number): number {
     if (code.charCodeAt(i) === 10) line += 1;
   }
   return line;
+}
+
+function parseKvInputValue(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (trimmed === '') return '';
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (
+      typeof parsed === 'number' ||
+      typeof parsed === 'boolean' ||
+      (typeof parsed === 'object' && parsed !== null)
+    ) {
+      return parsed;
+    }
+    if (typeof parsed === 'string' || parsed === null) {
+      return parsed;
+    }
+    return raw;
+  } catch {
+    return raw;
+  }
+}
+
+function formatKvValue(value: unknown): string {
+  if (typeof value === 'string') return JSON.stringify(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function formatKvUpdatedAt(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
 }
 
 function buildPublicJsonDraft(draft: FormDraftPayload) {
@@ -338,6 +383,116 @@ export function ScriptsDrawer({
   const [showClientLintPanel, setShowClientLintPanel] = useState(false);
   const [showServerLintPanel, setShowServerLintPanel] = useState(false);
   const [showSecretsPanel, setShowSecretsPanel] = useState(false);
+  const [showKvPanel, setShowKvPanel] = useState(false);
+
+  // KV Store panel state
+  const [kvEntries, setKvEntries] = useState<KvEntry[]>([]);
+  const [kvLoaded, setKvLoaded] = useState(false);
+  const [isLoadingKv, setIsLoadingKv] = useState(false);
+  const [kvError, setKvError] = useState<string | null>(null);
+  const [newKvKey, setNewKvKey] = useState('');
+  const [newKvValue, setNewKvValue] = useState('');
+  const [isSavingKv, setIsSavingKv] = useState(false);
+  const [deletingKvKey, setDeletingKvKey] = useState<string | null>(null);
+  const fetchedKvForFormRef = useRef<string | null>(null);
+
+  const fetchKvEntries = useCallback(async () => {
+    setIsLoadingKv(true);
+    setKvError(null);
+    try {
+      const res = await fetch(`/api/forms/${formId}/kv`, { cache: 'no-store' });
+      const data = (await res.json().catch(() => ({}))) as {
+        entries?: KvEntry[];
+        error?: string;
+      };
+      if (!res.ok || !Array.isArray(data.entries)) {
+        setKvError(data.error || 'Failed to load KV store entries');
+        return;
+      }
+      setKvEntries(data.entries);
+      setKvLoaded(true);
+      fetchedKvForFormRef.current = formId;
+    } catch (err) {
+      setKvError(
+        err instanceof Error ? err.message : 'Network error loading KV store'
+      );
+    } finally {
+      setIsLoadingKv(false);
+    }
+  }, [formId]);
+
+  useEffect(() => {
+    if (!showKvPanel) return;
+    if (fetchedKvForFormRef.current === formId) return;
+    void fetchKvEntries();
+  }, [showKvPanel, formId, fetchKvEntries]);
+
+  const handleSetKvEntry = async () => {
+    const key = newKvKey.trim();
+    if (!key) return;
+    setIsSavingKv(true);
+    setKvError(null);
+    try {
+      const value = parseKvInputValue(newKvValue);
+      const res = await fetch(`/api/forms/${formId}/kv`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key, value }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        entry?: KvEntry;
+        error?: string;
+      };
+      if (!res.ok || !data.entry) {
+        setKvError(data.error || `Failed to save key "${key}"`);
+        return;
+      }
+      const saved = data.entry;
+      setKvEntries((prev) => {
+        const exists = prev.some((e) => e.key === saved.key);
+        const next = exists
+          ? prev.map((e) => (e.key === saved.key ? saved : e))
+          : [...prev, saved];
+        return next.sort((a, b) => a.key.localeCompare(b.key));
+      });
+      setKvLoaded(true);
+      fetchedKvForFormRef.current = formId;
+      setNewKvKey('');
+      setNewKvValue('');
+    } catch (err) {
+      setKvError(
+        err instanceof Error ? err.message : 'Network error saving KV entry'
+      );
+    } finally {
+      setIsSavingKv(false);
+    }
+  };
+
+  const handleDeleteKvEntry = async (key: string) => {
+    setDeletingKvKey(key);
+    setKvError(null);
+    try {
+      const res = await fetch(
+        `/api/forms/${formId}/kv?key=${encodeURIComponent(key)}`,
+        { method: 'DELETE' }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        deleted?: boolean;
+        error?: string;
+      };
+      if (!res.ok) {
+        setKvError(data.error || `Failed to delete key "${key}"`);
+        return;
+      }
+      setKvEntries((prev) => prev.filter((e) => e.key !== key));
+    } catch (err) {
+      setKvError(
+        err instanceof Error ? err.message : 'Network error deleting KV entry'
+      );
+    } finally {
+      setDeletingKvKey(null);
+    }
+  };
 
   // Local highlight targets for diagnostic-click jumping
   const [clientDiagHighlight, setClientDiagHighlight] =
@@ -845,6 +1000,9 @@ export function ScriptsDrawer({
                   <span className="font-medium text-[#37352F]">Hooks:</span>
                   <code>onLoad(form)</code>
                   <code>onChange(fieldKey, value, form)</code>
+                  <code>onDebouncedChange(fieldKey, value, form)</code>
+                  <code>onBlur(fieldKey, value, form)</code>
+                  <code>onStepChange(fromStep, toStep, form)</code>
                   <code>onBeforeSubmit(form)</code>
                   <code>async + await sleep(ms)</code>
                 </div>
@@ -866,11 +1024,16 @@ export function ScriptsDrawer({
                   <code>form.toast(msg, tone?)</code>
                 </div>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="font-medium text-[#37352F]">Navigation:</span>
+                  <code>form.focus(k)</code>
+                  <code>form.scrollTo(k)</code>
+                  <code>form.goToPage(pageIndex)</code>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="font-medium text-[#37352F]">Actions:</span>
-                  <code>await form.callAction(name, params)</code>
-                  <span className="text-[#9B9A97]">
-                    (fetch APIs on load or while typing via server actions)
-                  </span>
+                  <code>
+                    {'await form.callAction(name, params, { debounceMs, cacheTtlMs })'}
+                  </code>
                 </div>
               </div>
             )}
@@ -887,7 +1050,7 @@ export function ScriptsDrawer({
               serverScript={draft.serverScript}
               highlightLine={clientHighlightLine}
               ariaLabel="Client script editor"
-              placeholder="// Define onLoad(form), onChange(fieldKey, value, form), onBeforeSubmit(form)"
+              placeholder="// Define onLoad, onChange, onDebouncedChange, onBlur, onStepChange, onBeforeSubmit"
             />
           </div>
         </>
@@ -920,6 +1083,25 @@ export function ScriptsDrawer({
                   {secretsConfigCount > 0 && (
                     <span className="font-mono text-[10px] text-[#787774]">
                       ({secretsConfigCount})
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowKvPanel((prev) => !prev)}
+                  aria-expanded={showKvPanel}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    showKvPanel
+                      ? 'border-[#191919] bg-[#F5F5F4] text-[#37352F]'
+                      : 'border-[#EBEBEA] bg-white text-[#37352F] hover:bg-[#F5F5F4]'
+                  }`}
+                >
+                  <Database className="h-3 w-3 text-[#787774]" />
+                  <span>KV Store</span>
+                  {kvLoaded && kvEntries.length > 0 && (
+                    <span className="font-mono text-[10px] text-[#787774]">
+                      ({kvEntries.length})
                     </span>
                   )}
                 </button>
@@ -1180,6 +1362,163 @@ export function ScriptsDrawer({
               </div>
             )}
 
+            {/* Collapsible KV Store Manager Panel */}
+            {showKvPanel && (
+              <div className="mt-2 space-y-2.5 border-t border-[#EBEBEA] pt-2.5 text-[11.5px]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-medium text-[#37352F]">
+                    <Database className="h-3.5 w-3.5 text-[#787774]" />
+                    <span>Per-Form KV Store (ctx.kv)</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void fetchKvEntries()}
+                    disabled={isLoadingKv}
+                    className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#787774] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F] disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${isLoadingKv ? 'animate-spin' : ''}`}
+                    />
+                    Refresh
+                  </button>
+                </div>
+
+                {kvError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-1.5 rounded border border-[#F5C2C2] bg-[#FDF2F2] px-2 py-1.5 text-[11px] text-[#D44C47]"
+                  >
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span className="whitespace-pre-wrap break-words">
+                      {kvError}
+                    </span>
+                  </div>
+                )}
+
+                {isLoadingKv && !kvLoaded ? (
+                  <div className="flex items-center gap-1.5 py-2 text-[11px] text-[#787774]">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    Loading KV entries...
+                  </div>
+                ) : kvEntries.length === 0 ? (
+                  <div className="rounded border border-dashed border-[#DFDFDE] bg-white px-2.5 py-2 text-[11px] text-[#787774]">
+                    No KV keys yet. Seed live state like{' '}
+                    <code className="font-mono text-[#37352F]">
+                      seats_left = 12
+                    </code>{' '}
+                    or{' '}
+                    <code className="font-mono text-[#37352F]">
+                      invoice_seq = 1000
+                    </code>{' '}
+                    below.
+                  </div>
+                ) : (
+                  <div className="max-h-40 divide-y divide-[#EBEBEA] overflow-y-auto rounded border border-[#EBEBEA] bg-white">
+                    {kvEntries.map((entry) => {
+                      const isDeleting = deletingKvKey === entry.key;
+                      return (
+                        <div
+                          key={entry.key}
+                          className="flex items-center justify-between gap-2 px-2 py-1.5 font-mono text-[11px]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNewKvKey(entry.key);
+                              setNewKvValue(
+                                typeof entry.value === 'string'
+                                  ? entry.value
+                                  : JSON.stringify(entry.value)
+                              );
+                            }}
+                            title="Click to edit value"
+                            className="shrink-0 font-medium text-[#37352F] hover:underline"
+                          >
+                            {entry.key}
+                          </button>
+                          <span
+                            title={formatKvValue(entry.value)}
+                            className="min-w-0 flex-1 truncate text-right text-[#787774]"
+                          >
+                            {formatKvValue(entry.value)}
+                          </span>
+                          <span
+                            suppressHydrationWarning
+                            className="hidden shrink-0 font-sans text-[10px] text-[#9B9A97] sm:inline"
+                          >
+                            {formatKvUpdatedAt(entry.updatedAt)}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => void handleDeleteKvEntry(entry.key)}
+                            title={`Delete ${entry.key}`}
+                            aria-label={`Delete KV key ${entry.key}`}
+                            className="shrink-0 rounded p-0.5 text-[#9B9A97] hover:bg-[#FDF2F2] hover:text-[#D44C47] disabled:opacity-40"
+                          >
+                            {isDeleting ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3 w-3" />
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Inline Add / Set Key Form */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10.5px] text-[#787774]">
+                    <span className="font-medium text-[#37352F]">
+                      Add / Set Key
+                    </span>
+                    <span className="text-[#9B9A97]">
+                      JSON parsed for numbers, booleans, objects & arrays
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      aria-label="KV key"
+                      value={newKvKey}
+                      onChange={(e) => setNewKvKey(e.target.value)}
+                      placeholder="seats_left"
+                      className="h-7 w-32 shrink-0 rounded border border-[#DFDFDE] bg-white px-2 font-mono text-[11px] text-[#37352F] placeholder:text-[#C4C3BF] focus:border-[#37352F] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      aria-label="KV value"
+                      value={newKvValue}
+                      onChange={(e) => setNewKvValue(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleSetKvEntry();
+                        }
+                      }}
+                      placeholder='12 or {"active":true} or string'
+                      className="h-7 min-w-0 flex-1 rounded border border-[#DFDFDE] bg-white px-2 font-mono text-[11px] text-[#37352F] placeholder:text-[#C4C3BF] focus:border-[#37352F] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={!newKvKey.trim() || isSavingKv}
+                      onClick={() => void handleSetKvEntry()}
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-[#DFDFDE] bg-white px-2 text-[11px] font-medium text-[#37352F] hover:bg-[#F5F5F4] disabled:opacity-40"
+                    >
+                      {isSavingKv ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Plus className="h-3 w-3" />
+                      )}
+                      Set
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Detected Server Action Chips */}
             {detectedServerActions.length > 0 && (
               <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-[#EBEBEA] pt-1.5 text-[10.5px]">
@@ -1199,17 +1538,34 @@ export function ScriptsDrawer({
             {showServerApiRef && (
               <div className="mt-2 space-y-1 border-t border-[#EBEBEA] pt-2 text-[11px] text-[#787774]">
                 <code className="block text-[#37352F]">
+                  {'async function onBeforeLoad({ formMeta, urlParams, ctx }) { return { initialValues?, optionsOverrides?, fieldOverrides?, meta? }; }'}
+                </code>
+                <code className="block text-[#37352F]">
                   {'async function onSubmit({ values, formMeta, ctx }) { return { ... }; }'}
                 </code>
                 <code className="block text-[#37352F]">
                   {'const actions = { async myAction(params, ctx) { return { ... }; } };'}
                 </code>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="font-medium text-[#37352F]">KV Store:</span>
+                  <code>ctx.kv.get(k)</code>
+                  <code>ctx.kv.set(k, v)</code>
+                  <code>ctx.kv.incr(k, delta?)</code>
+                  <code>ctx.kv.delete(k)</code>
+                  <code>ctx.kv.list(prefix?)</code>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="font-medium text-[#37352F]">
+                    Webhooks &amp; HTTP:
+                  </span>
+                  <code>await ctx.webhook(url, payload, opts?)</code>
+                  <code>await ctx.fetch(url, init)</code>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="font-medium text-[#37352F]">Context:</span>
                   <code>formMeta.slug</code>
                   <code>ctx.values</code>
                   <code>ctx.secrets</code>
-                  <code>await ctx.fetch(url, init)</code>
                 </div>
                 {detectedServerActions.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1 pt-0.5">
@@ -1229,7 +1585,10 @@ export function ScriptsDrawer({
                 <p className="text-[#9B9A97]">
                   Runs in an isolated Node VM. Call named actions from{' '}
                   <code>client.js</code> via{' '}
-                  <code>await form.callAction(name, params)</code>.
+                  <code>
+                    {'await form.callAction(name, params, { debounceMs, cacheTtlMs })'}
+                  </code>
+                  .
                 </p>
               </div>
             )}
@@ -1245,7 +1604,7 @@ export function ScriptsDrawer({
               scriptMode="server"
               highlightLine={serverDiagHighlight}
               ariaLabel="Server script editor"
-              placeholder="// Define async function onSubmit({ values, formMeta, ctx }) { return { ... }; }"
+              placeholder="// Define onBeforeLoad({ formMeta, urlParams, ctx }), onSubmit({ values, formMeta, ctx }), or const actions = { ... }"
             />
           </div>
         </>

@@ -1,6 +1,13 @@
 import { NextResponse } from 'next/server';
-import { createSubmission, getFormById } from '@/db/queries';
-import { runServerScriptAsync } from '@/lib/engine/server-runner';
+import {
+  createSubmission,
+  createWebhookDelivery,
+  getFormById,
+} from '@/db/queries';
+import {
+  createKvAdapter,
+  runServerScriptAsync,
+} from '@/lib/engine/server-runner';
 import { submissionInputSchema, type ServerScriptResult } from '@/lib/types';
 import { parseJsonBody, validationErrorResponse } from '../../../_lib';
 
@@ -41,16 +48,22 @@ export async function POST(request: Request, context: RouteContext) {
 
   let serverResult: ServerScriptResult;
   try {
-    serverResult = await runServerScriptAsync(form.serverScript, {
-      values: validated.data.values,
-      formMeta: {
-        id: form.id,
-        slug: form.slug,
-        title: form.title,
-        description: form.description,
+    serverResult = await runServerScriptAsync(
+      form.serverScript,
+      {
+        values: validated.data.values,
+        formMeta: {
+          id: form.id,
+          slug: form.slug,
+          title: form.title,
+          description: form.description,
+        },
+        scriptConfig: form.scriptConfig,
       },
-      scriptConfig: form.scriptConfig,
-    });
+      {
+        kvStore: createKvAdapter(form.id, { dryRun: false }),
+      }
+    );
   } catch (err) {
     const message =
       err instanceof Error ? err.message : 'Unexpected server script error';
@@ -66,12 +79,36 @@ export async function POST(request: Request, context: RouteContext) {
         },
       ],
       outboundRequests: [],
+      kvChanges: [],
+      webhookDeliveries: [],
       durationMs: 0,
       error: message,
     };
   }
 
   if (!serverResult.ok) {
+    if (
+      Array.isArray(serverResult.webhookDeliveries) &&
+      serverResult.webhookDeliveries.length > 0
+    ) {
+      serverResult.webhookDeliveries = serverResult.webhookDeliveries.map(
+        (delivery) =>
+          createWebhookDelivery({
+            formId: form.id,
+            submissionId: null,
+            url: delivery.url,
+            payload: delivery.payload,
+            signature: delivery.signature,
+            statusCode: delivery.statusCode,
+            ok: delivery.ok,
+            attempts: delivery.attempts,
+            durationMs: delivery.durationMs,
+            responsePreview: delivery.responsePreview,
+            error: delivery.error,
+          })
+      );
+    }
+
     return NextResponse.json(
       {
         error: serverResult.error || 'Server script failed',
@@ -87,6 +124,28 @@ export async function POST(request: Request, context: RouteContext) {
       values: validated.data.values,
       serverOutput: serverResult.output,
     });
+
+    if (
+      Array.isArray(serverResult.webhookDeliveries) &&
+      serverResult.webhookDeliveries.length > 0
+    ) {
+      serverResult.webhookDeliveries = serverResult.webhookDeliveries.map(
+        (delivery) =>
+          createWebhookDelivery({
+            formId: form.id,
+            submissionId: submission.id,
+            url: delivery.url,
+            payload: delivery.payload,
+            signature: delivery.signature,
+            statusCode: delivery.statusCode,
+            ok: delivery.ok,
+            attempts: delivery.attempts,
+            durationMs: delivery.durationMs,
+            responsePreview: delivery.responsePreview,
+            error: delivery.error,
+          })
+      );
+    }
 
     return NextResponse.json(
       {

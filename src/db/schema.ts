@@ -1,4 +1,10 @@
-import { sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import {
+  integer,
+  primaryKey,
+  real,
+  sqliteTable,
+  text,
+} from 'drizzle-orm/sqlite-core';
 
 export const forms = sqliteTable('forms', {
   id: text('id').primaryKey(),
@@ -36,9 +42,44 @@ export const scriptRevisions = sqliteTable('script_revisions', {
   createdAt: text('created_at').notNull(),
 });
 
+export const formKv = sqliteTable(
+  'form_kv',
+  {
+    formId: text('form_id')
+      .notNull()
+      .references(() => forms.id, { onDelete: 'cascade' }),
+    key: text('key').notNull(),
+    valueJson: text('value_json').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.formId, table.key] })]
+);
+
+export const webhookDeliveries = sqliteTable('webhook_deliveries', {
+  id: text('id').primaryKey(),
+  formId: text('form_id')
+    .notNull()
+    .references(() => forms.id, { onDelete: 'cascade' }),
+  submissionId: text('submission_id'),
+  url: text('url').notNull(),
+  payloadJson: text('payload_json').notNull(),
+  signature: text('signature').notNull(),
+  statusCode: integer('status_code'),
+  ok: integer('ok').notNull().default(0),
+  attempts: integer('attempts').notNull().default(1),
+  durationMs: real('duration_ms').notNull().default(0),
+  responsePreview: text('response_preview'),
+  error: text('error'),
+  createdAt: text('created_at').notNull(),
+});
+
 export type FormRow = typeof forms.$inferSelect;
 export type NewFormRow = typeof forms.$inferInsert;
 export type SubmissionRow = typeof submissions.$inferSelect;
 export type NewSubmissionRow = typeof submissions.$inferInsert;
 export type ScriptRevisionRow = typeof scriptRevisions.$inferSelect;
 export type NewScriptRevisionRow = typeof scriptRevisions.$inferInsert;
+export type FormKvRow = typeof formKv.$inferSelect;
+export type NewFormKvRow = typeof formKv.$inferInsert;
+export type WebhookDeliveryRow = typeof webhookDeliveries.$inferSelect;
+export type NewWebhookDeliveryRow = typeof webhookDeliveries.$inferInsert;

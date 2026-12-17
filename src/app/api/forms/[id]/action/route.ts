@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { getFormById } from '@/db/queries';
-import { runServerActionAsync } from '@/lib/engine/server-runner';
+import { createWebhookDelivery, getFormById } from '@/db/queries';
+import {
+  createKvAdapter,
+  runServerActionAsync,
+} from '@/lib/engine/server-runner';
 import type { ScriptConfig, ServerActionResult } from '@/lib/types';
 import { parseJsonBody, validationErrorResponse } from '../../../_lib';
 
@@ -77,18 +80,27 @@ export async function POST(request: Request, context: RouteContext) {
 
   let actionResult: ServerActionResult;
   try {
-    actionResult = await runServerActionAsync(serverScript, {
-      action: validated.data.action,
-      params: validated.data.params ?? {},
-      values: validated.data.values ?? {},
-      formMeta: {
-        id: form.id,
-        slug: form.slug,
-        title: form.title,
-        description: form.description,
+    actionResult = await runServerActionAsync(
+      serverScript,
+      {
+        action: validated.data.action,
+        params: validated.data.params ?? {},
+        values: validated.data.values ?? {},
+        formMeta: {
+          id: form.id,
+          slug: form.slug,
+          title: form.title,
+          description: form.description,
+        },
+        scriptConfig,
       },
-      scriptConfig,
-    });
+      {
+        kvStore: createKvAdapter(form.id, { dryRun: isDryRun }),
+        ...(isDryRun
+          ? {}
+          : { onWebhookDelivery: (record) => createWebhookDelivery(record) }),
+      }
+    );
   } catch (err) {
     const message =
       err instanceof Error ? err.message : 'Unexpected server action error';
@@ -105,6 +117,8 @@ export async function POST(request: Request, context: RouteContext) {
         },
       ],
       outboundRequests: [],
+      kvChanges: [],
+      webhookDeliveries: [],
       durationMs: 0,
       error: message,
     };

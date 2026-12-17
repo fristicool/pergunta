@@ -796,6 +796,330 @@ function onSubmit({ values, formMeta }) {
 }
 `;
 
+const PRO_WORKSHOP_BLOCKS: Block[] = [
+  {
+    id: 'blk-wk-heading',
+    key: 'heading',
+    type: 'heading',
+    label: 'Pro Workshop Registration',
+  },
+  {
+    id: 'blk-wk-banner',
+    key: 'inventoryBanner',
+    type: 'callout',
+    label:
+      "Live cohort availability: {{ values.seatsLeft ?? '...' }} seats remaining. Pricing updates dynamically as you configure your pass.",
+    calloutTone: 'info',
+    calloutIcon: '⚡',
+  },
+  {
+    id: 'blk-wk-seats-left',
+    key: 'seatsLeft',
+    type: 'hidden',
+    label: 'Seats Left',
+    defaultValue: '12',
+  },
+  {
+    id: 'blk-wk-first-name',
+    key: 'firstName',
+    type: 'text',
+    label: 'First Name',
+    placeholder: 'Ada',
+    required: true,
+    rowId: 'row-name',
+  },
+  {
+    id: 'blk-wk-last-name',
+    key: 'lastName',
+    type: 'text',
+    label: 'Last Name',
+    placeholder: 'Lovelace',
+    required: true,
+    rowId: 'row-name',
+  },
+  {
+    id: 'blk-wk-email',
+    key: 'email',
+    type: 'email',
+    label: 'Work Email',
+    placeholder: 'ada@example.com',
+    required: true,
+  },
+  {
+    id: 'blk-wk-tier',
+    key: 'ticketTier',
+    type: 'radio',
+    label: 'Ticket Tier',
+    options: [
+      { label: 'Standard Pass (€199 / seat)', value: 'standard' },
+      { label: 'VIP Workshop Pass (€349 / seat)', value: 'vip' },
+    ],
+    defaultValue: 'standard',
+    required: true,
+  },
+  {
+    id: 'blk-wk-seats',
+    key: 'seats',
+    type: 'slider',
+    label: 'Seats to Reserve',
+    min: 1,
+    max: 5,
+    step: 1,
+    minLabel: '1 seat',
+    maxLabel: '5 seats',
+    defaultValue: '1',
+    required: true,
+  },
+  {
+    id: 'blk-wk-total',
+    key: 'orderTotal',
+    type: 'computed',
+    label: 'Estimated Workshop Total',
+    prefix: '€',
+    expression:
+      "((values.ticketTier === 'vip' ? 349 : 199) * Math.max(1, Number(values.seats || 1))).toFixed(2)",
+    placeholder: "€{{ values.orderTotal || '199.00' }}",
+  },
+  {
+    id: 'blk-wk-page2',
+    key: 'step_details_waiver',
+    type: 'page_break',
+    label: 'Step 2: Details & Waiver',
+  },
+  {
+    id: 'blk-wk-need-billing',
+    key: 'needCompanyBilling',
+    type: 'checkbox',
+    label: 'I need a company VAT invoice',
+  },
+  {
+    id: 'blk-wk-billing-section',
+    key: 'billingSection',
+    type: 'section',
+    label: 'Company Billing Details',
+    collapsible: true,
+    defaultCollapsed: false,
+    visibleIf: 'values.needCompanyBilling === true',
+    children: [
+      {
+        id: 'blk-wk-company',
+        key: 'companyName',
+        type: 'text',
+        label: 'Company Name',
+        placeholder: 'Analytical Engines Ltd.',
+        required: true,
+      },
+      {
+        id: 'blk-wk-vat',
+        key: 'vatNumber',
+        type: 'text',
+        label: 'EU VAT Number',
+        placeholder: 'e.g. BE0123456789',
+        required: true,
+      },
+    ],
+  },
+  {
+    id: 'blk-wk-scale',
+    key: 'experienceScore',
+    type: 'scale',
+    label: 'Prior Scripting & Automation Experience (0–10)',
+    min: 0,
+    max: 10,
+    minLabel: 'Newcomer',
+    maxLabel: 'Expert',
+    defaultValue: '7',
+  },
+  {
+    id: 'blk-wk-signature',
+    key: 'waiverSignature',
+    type: 'signature',
+    label: 'Workshop Participation Waiver Signature',
+    required: true,
+  },
+  {
+    id: 'blk-wk-summary',
+    key: 'reservationSummary',
+    type: 'markdown',
+    label: [
+      '### Reservation Summary',
+      '',
+      '| Field | Value |',
+      '| --- | --- |',
+      '| Attendee | **{{ values.firstName || "Guest" }} {{ values.lastName || "" }}** |',
+      '| Ticket Tier | `{{ values.ticketTier || "standard" }}` |',
+      '| Seats | {{ values.seats || 1 }} of {{ values.seatsLeft ?? 12 }} left |',
+      '| Estimated Total | **€{{ values.orderTotal || "199.00" }}** |',
+    ].join('\n'),
+  },
+];
+
+const PRO_WORKSHOP_CLIENT_SCRIPT = `const VAT_REGEX = /^[A-Z]{2}[0-9A-Z]{8,12}$/i;
+const EMAIL_REGEX = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
+
+function onLoad(form) {
+  if (!form.values.ticketTier) {
+    form.setValue('ticketTier', 'standard');
+  }
+  if (!form.values.seats) {
+    form.setValue('seats', 1);
+  }
+  console.log('[onLoad] Pro Workshop wizard ready, seatsLeft=', form.values.seatsLeft);
+}
+
+function onBlur(fieldKey, value, form) {
+  if (fieldKey === 'email') {
+    const trimmed = String(value || '').trim();
+    if (trimmed && !EMAIL_REGEX.test(trimmed)) {
+      form.setError('email', 'Please enter a valid work email address.');
+    } else {
+      form.setError('email', null);
+    }
+  }
+  if (fieldKey === 'vatNumber' && form.values.needCompanyBilling === true) {
+    const vat = String(value || '').trim();
+    if (!VAT_REGEX.test(vat)) {
+      form.setError('vatNumber', 'Invalid EU VAT format (e.g. BE0123456789)');
+    } else {
+      form.setError('vatNumber', null);
+    }
+  }
+}
+
+function onStepChange(fromStep, toStep, form) {
+  if (toStep <= fromStep) return true;
+
+  const first = String(form.values.firstName || '').trim();
+  const last = String(form.values.lastName || '').trim();
+  const email = String(form.values.email || '').trim();
+  const seats = Math.max(1, Number(form.values.seats || 1));
+  const seatsLeft = Number(form.values.seatsLeft ?? 12);
+
+  if (!first) {
+    form.setError('firstName', 'First name is required.');
+    form.focus('firstName');
+    return false;
+  }
+  form.setError('firstName', null);
+
+  if (!last) {
+    form.setError('lastName', 'Last name is required.');
+    form.focus('lastName');
+    return false;
+  }
+  form.setError('lastName', null);
+
+  if (!EMAIL_REGEX.test(email)) {
+    form.setError('email', 'Enter a valid email to proceed.');
+    form.focus('email');
+    return false;
+  }
+  form.setError('email', null);
+
+  if (Number.isFinite(seatsLeft) && seats > seatsLeft) {
+    form.setError('seats', 'Only ' + seatsLeft + ' seat(s) remaining.');
+    form.toast('Requested seats exceed live inventory', 'warning');
+    return false;
+  }
+  form.setError('seats', null);
+  return true;
+}
+
+function onBeforeSubmit(form) {
+  if (form.values.needCompanyBilling === true) {
+    const company = String(form.values.companyName || '').trim();
+    const vat = String(form.values.vatNumber || '').trim();
+    if (!company) {
+      form.setError('companyName', 'Company name is required for billing.');
+      form.focus('companyName');
+      return false;
+    }
+    if (!VAT_REGEX.test(vat)) {
+      form.setError('vatNumber', 'Invalid EU VAT format (e.g. BE0123456789)');
+      form.focus('vatNumber');
+      return false;
+    }
+    form.setError('companyName', null);
+    form.setError('vatNumber', null);
+  }
+
+  if (!String(form.values.waiverSignature || '').trim()) {
+    form.setError('waiverSignature', 'Please sign the participation waiver.');
+    form.scrollTo('waiverSignature');
+    return false;
+  }
+  form.setError('waiverSignature', null);
+  return true;
+}
+`;
+
+const PRO_WORKSHOP_SERVER_SCRIPT = `function onBeforeLoad({ formMeta, ctx }) {
+  const stored = ctx.kv.get('seats_left');
+  const seatsLeft = typeof stored === 'number' ? stored : 12;
+  console.log('[onBeforeLoad]', formMeta.slug, 'seats_left=', seatsLeft);
+
+  return {
+    initialValues: {
+      seatsLeft,
+    },
+    fieldOverrides:
+      seatsLeft <= 0
+        ? { seats: { disabled: true, hint: 'Sold out — join the waitlist!' } }
+        : {},
+    meta: {
+      seatsLeft,
+    },
+  };
+}
+
+function onSubmit({ values, formMeta, ctx }) {
+  const tier = values.ticketTier === 'vip' ? 'vip' : 'standard';
+  const unitPrice = tier === 'vip' ? 349 : 199;
+  const seats = Math.max(1, Math.min(5, Math.round(Number(values.seats || 1))));
+
+  const storedLeft = ctx.kv.get('seats_left');
+  const currentLeft = typeof storedLeft === 'number' ? storedLeft : 12;
+  if (seats > currentLeft) {
+    throw new Error('Only ' + currentLeft + ' seat(s) remaining in this cohort.');
+  }
+
+  const seatsRemaining = currentLeft - seats;
+  ctx.kv.set('seats_left', seatsRemaining);
+  const seq = ctx.kv.incr('invoice_seq', 1);
+  const invoiceNumber = 'INV-2026-' + String(seq).padStart(4, '0');
+  const total = Number((unitPrice * seats).toFixed(2));
+
+  console.log(
+    '[onSubmit] Reserved',
+    seats,
+    tier,
+    'seat(s) ->',
+    invoiceNumber,
+    'remaining=',
+    seatsRemaining
+  );
+
+  return {
+    message: 'Workshop seats reserved!',
+    invoiceNumber,
+    attendee: [values.firstName, values.lastName].filter(Boolean).join(' '),
+    email: values.email || null,
+    ticketTier: tier,
+    seatsReserved: seats,
+    seatsRemaining,
+    total,
+    companyBilling: values.needCompanyBilling === true
+      ? {
+          companyName: String(values.companyName || '').trim(),
+          vatNumber: String(values.vatNumber || '').trim().toUpperCase(),
+        }
+      : null,
+    experienceScore: Number(values.experienceScore ?? 0),
+    form: formMeta.title,
+  };
+}
+`;
+
 export const FORM_TEMPLATES: FormTemplate[] = [
   {
     id: 'blank',
@@ -946,6 +1270,34 @@ export const FORM_TEMPLATES: FormTemplate[] = [
         icon: '📍',
         accentColor: '#0F766E',
         submitLabel: 'Confirm address',
+      },
+    },
+  },
+  {
+    id: 'pro-workshop-checkout',
+    name: 'Pro Workshop Wizard (KV + Multi-Step)',
+    category: 'Pro',
+    description:
+      'Multi-step workshop wizard featuring 2-column rows, SSR onBeforeLoad live KV inventory, collapsible billing section, slider, scale, signature pad, and atomic sequential invoices.',
+    icon: '⚡',
+    highlights: [
+      'SSR onBeforeLoad + persistent KV seats',
+      'Multi-step wizard + 2-column row + collapsible section',
+      'Radio cards, slider, scale, signature & markdown summary',
+    ],
+    form: {
+      slugPrefix: 'pro-workshop-wizard',
+      title: 'Pro Workshop Wizard (KV + Multi-Step)',
+      description:
+        'Reserve workshop seats with live KV inventory hydration, multi-step validation, collapsible billing section, waiver signature, and sequential INV-2026 invoice numbers.',
+      blocks: PRO_WORKSHOP_BLOCKS,
+      clientScript: PRO_WORKSHOP_CLIENT_SCRIPT,
+      serverScript: PRO_WORKSHOP_SERVER_SCRIPT,
+      theme: {
+        layout: 'doc',
+        font: 'sans',
+        accentColor: '#191919',
+        submitLabel: 'Reserve seats',
       },
     },
   },

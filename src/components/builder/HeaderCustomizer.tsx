@@ -3,9 +3,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Focus,
   Image as ImageIcon,
+  Moon,
+  PanelLeft,
+  ScrollText,
   SlidersHorizontal,
   Smile,
+  Sun,
   X,
 } from 'lucide-react';
 import {
@@ -16,6 +21,9 @@ import {
   isValidCoverValue,
   resolveCoverPreset,
   SLUG_REGEX,
+  type FormColorMode,
+  type FormFont,
+  type FormLayout,
   type FormTheme,
 } from '@/lib/types';
 
@@ -44,6 +52,35 @@ const CURATED_ICONS = [
   '🎉',
 ];
 
+const LAYOUT_OPTIONS: Array<{
+  value: FormLayout;
+  label: string;
+  Icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { value: 'doc', label: 'Doc Scroll', Icon: ScrollText },
+  { value: 'split', label: 'Split Cover', Icon: PanelLeft },
+  { value: 'focused', label: 'Focused', Icon: Focus },
+];
+
+const FONT_OPTIONS: Array<{
+  value: FormFont;
+  label: string;
+  sampleClass: string;
+}> = [
+  { value: 'sans', label: 'Sans', sampleClass: 'font-tally-sans' },
+  { value: 'serif', label: 'Serif', sampleClass: 'font-tally-serif' },
+  { value: 'mono', label: 'Mono', sampleClass: 'font-tally-mono' },
+];
+
+const COLOR_MODE_OPTIONS: Array<{
+  value: FormColorMode;
+  label: string;
+  Icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { value: 'light', label: 'Light', Icon: Sun },
+  { value: 'dark', label: 'Dark', Icon: Moon },
+];
+
 interface CoverBannerProps {
   cover?: string;
   onChangeCover: () => void;
@@ -69,7 +106,7 @@ export function CoverBanner({
   return (
     <div
       style={bannerStyle}
-      className="group/cover relative h-36 w-full shrink-0 border-b border-[#EBEBEA]"
+      className="group/cover relative h-36 w-full shrink-0 border-b border-[var(--border-hairline)]"
     >
       <div className="absolute bottom-3 right-4 flex items-center gap-1.5 opacity-0 transition-opacity group-hover/cover:opacity-100 focus-within:opacity-100">
         <button
@@ -172,6 +209,9 @@ export function HeaderCustomizer({
 
   const isSlugValid = SLUG_REGEX.test(slug.trim());
   const currentAccent = theme.accentColor || DEFAULT_ACCENT_COLOR;
+  const currentLayout: FormLayout = theme.layout || 'doc';
+  const currentFont: FormFont = theme.font || 'sans';
+  const currentColorMode: FormColorMode = theme.colorMode || 'light';
 
   return (
     <div ref={containerRef} className="relative mb-2">
@@ -182,7 +222,7 @@ export function HeaderCustomizer({
             type="button"
             onClick={() => togglePopover('icon')}
             title="Change icon"
-            className="inline-flex h-12 w-12 items-center justify-center rounded-lg text-[36px] leading-none transition-colors hover:bg-[#F5F5F4]"
+            className="inline-flex h-12 w-12 items-center justify-center rounded-lg text-[36px] leading-none transition-colors hover:bg-[var(--surface-hover)]"
           >
             {theme.icon}
           </button>
@@ -194,7 +234,7 @@ export function HeaderCustomizer({
         className={`flex flex-wrap items-center gap-1 transition-opacity ${
           openPopover || (!theme.icon && !theme.cover)
             ? 'opacity-100'
-            : 'opacity-50 hover:opacity-100 focus-within:opacity-100'
+            : 'opacity-55 hover:opacity-100 focus-within:opacity-100'
         }`}
       >
         <button
@@ -202,8 +242,8 @@ export function HeaderCustomizer({
           onClick={() => togglePopover('icon')}
           className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs transition-colors ${
             openPopover === 'icon'
-              ? 'bg-[#F5F5F4] text-[#37352F]'
-              : 'text-[#9B9A97] hover:bg-[#F5F5F4] hover:text-[#37352F]'
+              ? 'bg-[var(--surface-hover)] text-[var(--text-primary)]'
+              : 'text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
           }`}
         >
           <Smile className="h-3.5 w-3.5" />
@@ -215,8 +255,8 @@ export function HeaderCustomizer({
           onClick={() => togglePopover('cover')}
           className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs transition-colors ${
             openPopover === 'cover'
-              ? 'bg-[#F5F5F4] text-[#37352F]'
-              : 'text-[#9B9A97] hover:bg-[#F5F5F4] hover:text-[#37352F]'
+              ? 'bg-[var(--surface-hover)] text-[var(--text-primary)]'
+              : 'text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
           }`}
         >
           <ImageIcon className="h-3.5 w-3.5" />
@@ -228,13 +268,37 @@ export function HeaderCustomizer({
           onClick={() => togglePopover('customize')}
           className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs transition-colors ${
             openPopover === 'customize'
-              ? 'bg-[#F5F5F4] text-[#37352F]'
-              : 'text-[#9B9A97] hover:bg-[#F5F5F4] hover:text-[#37352F]'
+              ? 'bg-[var(--surface-hover)] text-[var(--text-primary)]'
+              : 'text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
           }`}
         >
           <SlidersHorizontal className="h-3.5 w-3.5" />
           <span>Customize</span>
         </button>
+
+        {/* Quiet indicators for non-default layout/appearance/font */}
+        {(currentLayout !== 'doc' ||
+          currentFont !== 'sans' ||
+          currentColorMode !== 'light') && (
+          <button
+            type="button"
+            onClick={() => togglePopover('customize')}
+            title="Click to adjust layout, typography, or appearance"
+            className="ml-1 inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-secondary)]"
+          >
+            {[
+              currentLayout !== 'doc'
+                ? currentLayout === 'split'
+                  ? 'split'
+                  : 'focused'
+                : null,
+              currentFont !== 'sans' ? currentFont : null,
+              currentColorMode !== 'light' ? 'dark' : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </button>
+        )}
       </div>
 
       {/* Add Icon Popover */}
@@ -242,10 +306,12 @@ export function HeaderCustomizer({
         <div
           role="dialog"
           aria-label="Choose form icon"
-          className="absolute left-0 top-full z-40 mt-2 w-72 rounded-lg border border-[#DFDFDE] bg-white p-3 shadow-[0_8px_24px_rgba(15,15,15,0.08)]"
+          className="font-tally-sans absolute left-0 top-full z-40 mt-2 w-72 rounded-lg border border-[var(--border-input)] bg-[var(--surface-canvas)] p-3 text-[var(--text-primary)] shadow-[0_8px_24px_rgba(15,15,15,0.14)]"
         >
           <div className="mb-2 flex items-center justify-between">
-            <span className="text-[12px] font-medium text-[#37352F]">Icon</span>
+            <span className="text-[12px] font-medium text-[var(--text-primary)]">
+              Icon
+            </span>
             {theme.icon && (
               <button
                 type="button"
@@ -253,7 +319,7 @@ export function HeaderCustomizer({
                   onThemeChange((prev) => ({ ...prev, icon: undefined }));
                   onOpenPopoverChange(null);
                 }}
-                className="text-[11px] text-[#9B9A97] transition-colors hover:text-[#37352F]"
+                className="text-[11px] text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)]"
               >
                 Remove
               </button>
@@ -269,8 +335,10 @@ export function HeaderCustomizer({
                   onThemeChange((prev) => ({ ...prev, icon: emoji }));
                   onOpenPopoverChange(null);
                 }}
-                className={`flex h-9 items-center justify-center rounded-md text-lg transition-colors hover:bg-[#F5F5F4] ${
-                  theme.icon === emoji ? 'bg-[#F5F5F4] ring-1 ring-[#DFDFDE]' : ''
+                className={`flex h-9 items-center justify-center rounded-md text-lg transition-colors hover:bg-[var(--surface-hover)] ${
+                  theme.icon === emoji
+                    ? 'bg-[var(--surface-hover)] ring-1 ring-[var(--border-input)]'
+                    : ''
                 }`}
               >
                 {emoji}
@@ -278,7 +346,7 @@ export function HeaderCustomizer({
             ))}
           </div>
 
-          <div className="mt-2.5 flex items-center gap-1.5 border-t border-[#EBEBEA] pt-2.5">
+          <div className="mt-2.5 flex items-center gap-1.5 border-t border-[var(--border-hairline)] pt-2.5">
             <input
               type="text"
               maxLength={32}
@@ -286,7 +354,7 @@ export function HeaderCustomizer({
               onChange={(e) => setCustomIcon(e.target.value)}
               placeholder="Custom emoji or symbol..."
               aria-label="Custom icon"
-              className="h-8 flex-1 rounded-md border border-[#DFDFDE] bg-white px-2 text-[12px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+              className="h-8 flex-1 rounded-md border border-[var(--border-input)] bg-[var(--surface-canvas)] px-2 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:border-[var(--text-primary)] focus:outline-none"
             />
             <button
               type="button"
@@ -298,7 +366,7 @@ export function HeaderCustomizer({
                 }));
                 onOpenPopoverChange(null);
               }}
-              className="h-8 rounded-md bg-[#191919] px-2.5 text-[12px] font-medium text-white hover:bg-[#2F2F2E]"
+              className="h-8 rounded-md bg-[var(--accent-ink)] px-2.5 text-[12px] font-medium text-[var(--accent-fg)] hover:opacity-90"
             >
               Set
             </button>
@@ -311,10 +379,12 @@ export function HeaderCustomizer({
         <div
           role="dialog"
           aria-label="Choose form cover"
-          className="absolute left-0 top-full z-40 mt-2 w-80 rounded-lg border border-[#DFDFDE] bg-white p-3 shadow-[0_8px_24px_rgba(15,15,15,0.08)]"
+          className="font-tally-sans absolute left-0 top-full z-40 mt-2 w-80 rounded-lg border border-[var(--border-input)] bg-[var(--surface-canvas)] p-3 text-[var(--text-primary)] shadow-[0_8px_24px_rgba(15,15,15,0.14)]"
         >
           <div className="mb-2 flex items-center justify-between">
-            <span className="text-[12px] font-medium text-[#37352F]">Cover</span>
+            <span className="text-[12px] font-medium text-[var(--text-primary)]">
+              Cover
+            </span>
             {theme.cover && (
               <button
                 type="button"
@@ -322,7 +392,7 @@ export function HeaderCustomizer({
                   onThemeChange((prev) => ({ ...prev, cover: undefined }));
                   onOpenPopoverChange(null);
                 }}
-                className="text-[11px] text-[#9B9A97] transition-colors hover:text-[#37352F]"
+                className="text-[11px] text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)]"
               >
                 Remove
               </button>
@@ -347,11 +417,11 @@ export function HeaderCustomizer({
                     style={{ background: preset.background }}
                     className={`h-11 w-full rounded-md border transition-all ${
                       isSelected
-                        ? 'border-[#191919] ring-2 ring-[#191919]/20'
-                        : 'border-[#EBEBEA] group-hover/swatch:border-[#B4B4B0]'
+                        ? 'border-[var(--accent-ink)] ring-2 ring-[var(--accent-ink)]/20'
+                        : 'border-[var(--border-hairline)] group-hover/swatch:border-[var(--border-input)]'
                     }`}
                   />
-                  <span className="mt-1 block truncate text-[11px] text-[#787774]">
+                  <span className="mt-1 block truncate text-[11px] text-[var(--text-secondary)]">
                     {preset.label}
                   </span>
                 </button>
@@ -361,9 +431,9 @@ export function HeaderCustomizer({
 
           <form
             onSubmit={handleApplyCoverUrl}
-            className="mt-3 border-t border-[#EBEBEA] pt-2.5"
+            className="mt-3 border-t border-[var(--border-hairline)] pt-2.5"
           >
-            <label className="block text-[11px] font-medium text-[#787774]">
+            <label className="block text-[11px] font-medium text-[var(--text-secondary)]">
               Image URL
             </label>
             <div className="mt-1 flex items-center gap-1.5">
@@ -376,17 +446,19 @@ export function HeaderCustomizer({
                 }}
                 placeholder="https://images.unsplash.com/..."
                 aria-label="Custom cover image URL"
-                className="h-8 flex-1 rounded-md border border-[#DFDFDE] bg-white px-2 text-[12px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+                className="h-8 flex-1 rounded-md border border-[var(--border-input)] bg-[var(--surface-canvas)] px-2 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:border-[var(--text-primary)] focus:outline-none"
               />
               <button
                 type="submit"
-                className="h-8 rounded-md bg-[#191919] px-2.5 text-[12px] font-medium text-white hover:bg-[#2F2F2E]"
+                className="h-8 rounded-md bg-[var(--accent-ink)] px-2.5 text-[12px] font-medium text-[var(--accent-fg)] hover:opacity-90"
               >
                 Apply
               </button>
             </div>
             {coverUrlError && (
-              <p className="mt-1 text-[11px] text-[#D44C47]">{coverUrlError}</p>
+              <p className="mt-1 text-[11px] text-[var(--danger)]">
+                {coverUrlError}
+              </p>
             )}
           </form>
         </div>
@@ -397,26 +469,140 @@ export function HeaderCustomizer({
         <div
           role="dialog"
           aria-label="Customize form appearance"
-          className="absolute left-0 top-full z-40 mt-2 w-80 rounded-lg border border-[#DFDFDE] bg-white p-3.5 shadow-[0_8px_24px_rgba(15,15,15,0.08)]"
+          className="font-tally-sans absolute left-0 top-full z-40 mt-2 w-[336px] max-w-[calc(100vw-2rem)] rounded-lg border border-[var(--border-input)] bg-[var(--surface-canvas)] p-3.5 text-[var(--text-primary)] shadow-[0_8px_24px_rgba(15,15,15,0.14)]"
         >
           <div className="mb-3 flex items-center justify-between">
-            <span className="text-[12px] font-medium text-[#37352F]">
+            <span className="text-[12px] font-medium text-[var(--text-primary)]">
               Customize
             </span>
             <button
               type="button"
               onClick={() => onOpenPopoverChange(null)}
               aria-label="Close customize popover"
-              className="rounded p-0.5 text-[#9B9A97] hover:bg-[#F5F5F4] hover:text-[#37352F]"
+              className="rounded p-0.5 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
 
           <div className="space-y-3.5">
+            {/* Layout Mode */}
+            <div>
+              <label className="block text-[11px] font-medium text-[var(--text-secondary)]">
+                Layout
+              </label>
+              <div
+                role="radiogroup"
+                aria-label="Form layout"
+                className="mt-1.5 grid grid-cols-3 gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-0.5"
+              >
+                {LAYOUT_OPTIONS.map(({ value, label, Icon }) => {
+                  const isActive = currentLayout === value;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={isActive}
+                      onClick={() =>
+                        onThemeChange((prev) => ({
+                          ...prev,
+                          layout: value,
+                        }))
+                      }
+                      className={`flex items-center justify-center gap-1 rounded-[5px] px-2 py-1.5 text-[11.5px] transition-colors ${
+                        isActive
+                          ? 'bg-[var(--surface-canvas)] font-medium text-[var(--text-primary)] shadow-xs ring-1 ring-[var(--border-hairline)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <Icon className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Typography */}
+            <div>
+              <label className="block text-[11px] font-medium text-[var(--text-secondary)]">
+                Typography
+              </label>
+              <div
+                role="radiogroup"
+                aria-label="Form typography"
+                className="mt-1.5 grid grid-cols-3 gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-0.5"
+              >
+                {FONT_OPTIONS.map(({ value, label, sampleClass }) => {
+                  const isActive = currentFont === value;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={isActive}
+                      onClick={() =>
+                        onThemeChange((prev) => ({
+                          ...prev,
+                          font: value,
+                        }))
+                      }
+                      className={`flex items-center justify-center gap-1.5 rounded-[5px] px-2 py-1.5 text-[12px] transition-colors ${
+                        isActive
+                          ? 'bg-[var(--surface-canvas)] font-medium text-[var(--text-primary)] shadow-xs ring-1 ring-[var(--border-hairline)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span className={`${sampleClass} text-[12.5px]`}>Aa</span>
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Appearance (Light / Dark) */}
+            <div>
+              <label className="block text-[11px] font-medium text-[var(--text-secondary)]">
+                Appearance
+              </label>
+              <div
+                role="radiogroup"
+                aria-label="Form appearance"
+                className="mt-1.5 grid grid-cols-2 gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)] p-0.5"
+              >
+                {COLOR_MODE_OPTIONS.map(({ value, label, Icon }) => {
+                  const isActive = currentColorMode === value;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={isActive}
+                      onClick={() =>
+                        onThemeChange((prev) => ({
+                          ...prev,
+                          colorMode: value,
+                        }))
+                      }
+                      className={`flex items-center justify-center gap-1.5 rounded-[5px] px-2 py-1.5 text-[12px] transition-colors ${
+                        isActive
+                          ? 'bg-[var(--surface-canvas)] font-medium text-[var(--text-primary)] shadow-xs ring-1 ring-[var(--border-hairline)]'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Accent Color */}
             <div>
-              <label className="block text-[11px] font-medium text-[#787774]">
+              <label className="block text-[11px] font-medium text-[var(--text-secondary)]">
                 Accent color
               </label>
               <div className="mt-1.5 flex items-center gap-2">
@@ -437,7 +623,9 @@ export function HeaderCustomizer({
                       }
                       style={{ backgroundColor: preset.value }}
                       className={`flex h-7 w-7 items-center justify-center rounded-full text-white transition-transform hover:scale-105 ${
-                        isActive ? 'ring-2 ring-[#37352F] ring-offset-2' : ''
+                        isActive
+                          ? 'ring-2 ring-[var(--text-primary)] ring-offset-2 ring-offset-[var(--surface-canvas)]'
+                          : ''
                       }`}
                     >
                       {isActive && <Check className="h-3.5 w-3.5" />}
@@ -451,7 +639,7 @@ export function HeaderCustomizer({
             <div>
               <label
                 htmlFor="customize-submit-label"
-                className="block text-[11px] font-medium text-[#787774]"
+                className="block text-[11px] font-medium text-[var(--text-secondary)]"
               >
                 Submit button text
               </label>
@@ -467,7 +655,7 @@ export function HeaderCustomizer({
                   }))
                 }
                 placeholder={DEFAULT_SUBMIT_LABEL}
-                className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 text-[13px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+                className="mt-1 h-8 w-full rounded-md border border-[var(--border-input)] bg-[var(--surface-canvas)] px-2.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:border-[var(--text-primary)] focus:outline-none"
               />
             </div>
 
@@ -475,18 +663,18 @@ export function HeaderCustomizer({
             <div>
               <label
                 htmlFor="customize-form-slug"
-                className="block text-[11px] font-medium text-[#787774]"
+                className="block text-[11px] font-medium text-[var(--text-secondary)]"
               >
                 Form URL slug
               </label>
               <div
-                className={`mt-1 flex h-8 items-center rounded-md border bg-white px-2.5 ${
+                className={`mt-1 flex h-8 items-center rounded-md border bg-[var(--surface-canvas)] px-2.5 ${
                   isSlugValid
-                    ? 'border-[#DFDFDE] focus-within:border-[#37352F]'
-                    : 'border-[#D44C47]'
+                    ? 'border-[var(--border-input)] focus-within:border-[var(--text-primary)]'
+                    : 'border-[var(--danger)]'
                 }`}
               >
-                <span className="select-none font-mono text-[12px] text-[#9B9A97]">
+                <span className="select-none font-mono text-[12px] text-[var(--text-tertiary)]">
                   /f/
                 </span>
                 <input
@@ -495,11 +683,11 @@ export function HeaderCustomizer({
                   value={slug}
                   onChange={(e) => onSlugChange(e.target.value)}
                   placeholder="my-form-slug"
-                  className="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-[#37352F] focus:outline-none"
+                  className="min-w-0 flex-1 bg-transparent font-mono text-[12px] text-[var(--text-primary)] focus:outline-none"
                 />
               </div>
               {!isSlugValid && (
-                <p className="mt-1 text-[11px] text-[#D44C47]">
+                <p className="mt-1 text-[11px] text-[var(--danger)]">
                   Use lowercase letters, numbers, and hyphens.
                 </p>
               )}

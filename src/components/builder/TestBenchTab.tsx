@@ -3,17 +3,22 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDownToLine,
   Check,
   CheckCircle2,
+  Database,
   FlaskConical,
   Globe,
   Loader2,
+  Navigation,
   Play,
   Plus,
   Save,
   Server,
+  ShieldCheck,
   Sparkles,
   Trash2,
+  Webhook,
   XCircle,
   Zap,
 } from 'lucide-react';
@@ -26,8 +31,11 @@ import { extractServerActionNames } from '@/lib/script-intellisense';
 import {
   normalizeOptions,
   type ActionCallLog,
+  type BeforeLoadResult,
   type Block,
+  type ClientUiCommand,
   type FieldUiOverride,
+  type KvChangeLog,
   type ScriptConfig,
   type ScriptFixture,
   type ScriptLogEntry,
@@ -36,6 +44,7 @@ import {
   type ServerActionResult,
   type ServerScriptResult,
   type SubmissionRecord,
+  type WebhookDeliveryRecord,
 } from '@/lib/types';
 
 export interface TestBenchTabProps {
@@ -55,6 +64,7 @@ interface ClientPipelineResult {
   optionsOverrides: Record<string, SelectOption[]>;
   fieldOverrides: Record<string, FieldUiOverride>;
   toasts: ScriptToast[];
+  uiCommands: ClientUiCommand[];
   logs: ScriptLogEntry[];
   actionCalls: ActionCallLog[];
   durationMs: number;
@@ -78,7 +88,17 @@ interface FixtureRunResult {
   serverOk?: boolean;
 }
 
-const DISPLAY_ONLY = new Set(['heading', 'paragraph', 'divider']);
+const DISPLAY_ONLY = new Set([
+  'heading',
+  'paragraph',
+  'divider',
+  'page_break',
+  'section',
+  'callout',
+  'markdown',
+  'image',
+  'embed',
+]);
 
 function generateMockValueForBlock(block: Block): unknown {
   const keyLower = (block.key || '').toLowerCase();
@@ -102,28 +122,63 @@ function generateMockValueForBlock(block: Block): unknown {
       return block.defaultValue || `Sample ${block.label || block.key}`;
     }
     case 'textarea':
-      return block.defaultValue || 'Looking forward to collaborating with your team.';
+      return (
+        block.defaultValue || 'Looking forward to collaborating with your team.'
+      );
     case 'number': {
-      if (keyLower.includes('seat') || keyLower.includes('qty') || keyLower.includes('quantity')) {
+      if (
+        keyLower.includes('seat') ||
+        keyLower.includes('qty') ||
+        keyLower.includes('quantity')
+      ) {
         return 3;
       }
-      if (keyLower.includes('price') || keyLower.includes('amount') || keyLower.includes('budget')) {
+      if (
+        keyLower.includes('price') ||
+        keyLower.includes('amount') ||
+        keyLower.includes('budget')
+      ) {
         return 250;
       }
       return 1;
     }
     case 'rating':
       return 5;
+    case 'scale': {
+      const min = typeof block.min === 'number' ? block.min : 0;
+      const max = typeof block.max === 'number' ? block.max : 10;
+      return Math.round((min + max) / 2);
+    }
+    case 'slider': {
+      const min = typeof block.min === 'number' ? block.min : 0;
+      const max = typeof block.max === 'number' ? block.max : 100;
+      return Math.round((min + max) / 2);
+    }
     case 'checkbox':
       return true;
     case 'date':
       return '2026-06-15';
     case 'hidden':
       return block.defaultValue || 'direct';
-    case 'select': {
+    case 'select':
+    case 'radio':
+    case 'combobox': {
       const opts = normalizeOptions(block.options);
       return opts[0]?.value ?? 'Option 1';
     }
+    case 'multiselect': {
+      const opts = normalizeOptions(block.options);
+      return opts.length > 0 ? [opts[0].value] : ['Option 1'];
+    }
+    case 'file':
+      return {
+        name: 'sample.pdf',
+        type: 'application/pdf',
+        size: 1024,
+        dataUrl: 'data:application/pdf;base64,JVBERi0x',
+      };
+    case 'signature':
+      return 'data:image/png;base64,iVBORw0KGgo=';
     case 'repeater': {
       const children = (block.children ?? []).filter(
         (c) => !DISPLAY_ONLY.has(c.type) && c.type !== 'computed' && c.key
@@ -142,13 +197,159 @@ function generateMockValueForBlock(block: Block): unknown {
 
 function buildMockPayload(blocks: Block[]): Record<string, unknown> {
   const payload: Record<string, unknown> = {};
-  for (const block of blocks) {
-    if (!block.key || DISPLAY_ONLY.has(block.type) || block.type === 'computed') {
-      continue;
+  const walk = (list: Block[]) => {
+    for (const block of list) {
+      if (!block) continue;
+      if (block.type === 'section' && Array.isArray(block.children)) {
+        walk(block.children);
+        continue;
+      }
+      if (
+        !block.key ||
+        DISPLAY_ONLY.has(block.type) ||
+        block.type === 'computed'
+      ) {
+        continue;
+      }
+      payload[block.key] = generateMockValueForBlock(block);
     }
-    payload[block.key] = generateMockValueForBlock(block);
-  }
+  };
+  walk(blocks);
   return payload;
+}
+
+function formatSignaturePreview(signature: string): string {
+  const trimmed = (signature || '').trim();
+  if (!trimmed) return 'unsigned';
+  const normalized = trimmed.startsWith('sha256=')
+    ? trimmed
+    : `sha256=${trimmed}`;
+  return normalized.length > 19
+    ? `${normalized.slice(0, 19)}…`
+    : normalized;
+}
+
+function formatUiCommand(cmd: ClientUiCommand): string {
+  if (cmd.type === 'goToPage') {
+    return `goToPage(${cmd.page})`;
+  }
+  return `${cmd.type}('${cmd.key}')`;
+}
+
+function KvChangesSection({ changes }: { changes?: KvChangeLog[] }) {
+  if (!changes || changes.length === 0) return null;
+  return (
+    <div>
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1 text-[10.5px] font-medium uppercase tracking-wide text-[#9B9A97]">
+          <Database className="h-3 w-3" />
+          KV Changes (simulated) ({changes.length})
+        </span>
+        <span className="text-[10px] text-[#9B9A97]">
+          Real SQLite KV was not mutated
+        </span>
+      </div>
+      <div className="space-y-1">
+        {changes.map((change, idx) => (
+          <div
+            key={`${change.op}:${change.key}:${idx}`}
+            className="flex flex-wrap items-center gap-2 rounded border border-[#EBEBEA] bg-[#FBFBFB] px-2 py-1 font-mono text-[11px]"
+          >
+            <span
+              className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-semibold uppercase ${
+                change.op === 'delete'
+                  ? 'bg-[#FDF2F2] text-[#D44C47]'
+                  : 'bg-[#EBEBEA] text-[#37352F]'
+              }`}
+            >
+              {change.op === 'delete'
+                ? 'DEL'
+                : change.op === 'incr'
+                  ? 'INCR'
+                  : 'SET'}
+            </span>
+            <span className="font-medium text-[#37352F]">{change.key}</span>
+            {change.op === 'set' && (
+              <span className="min-w-0 break-all text-[#787774]">
+                = {formatLogArg(change.value)}
+              </span>
+            )}
+            {change.op === 'incr' && (
+              <span className="min-w-0 break-all text-[#0F766E]">
+                -&gt; {formatLogArg(change.value)}
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function WebhookDeliveriesSection({
+  deliveries,
+}: {
+  deliveries?: WebhookDeliveryRecord[];
+}) {
+  if (!deliveries || deliveries.length === 0) return null;
+  return (
+    <div>
+      <div className="mb-1 flex items-center gap-1 text-[10.5px] font-medium uppercase tracking-wide text-[#9B9A97]">
+        <Webhook className="h-3 w-3" />
+        <span>Webhook Deliveries (dry-run) ({deliveries.length})</span>
+      </div>
+      <div className="space-y-1.5">
+        {deliveries.map((d, idx) => {
+          const statusLabel = d.ok
+            ? `${d.statusCode ?? 200} OK`
+            : d.statusCode
+              ? String(d.statusCode)
+              : 'ERR';
+          return (
+            <div
+              key={d.id || `${d.url}:${idx}`}
+              className="rounded border border-[#EBEBEA] bg-[#FBFBFB] px-2 py-1.5 font-mono text-[11px]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-[#37352F]">
+                  <span
+                    className={`shrink-0 rounded px-1 py-0.5 text-[9.5px] font-semibold ${
+                      d.ok
+                        ? 'bg-[#ECFDF5] text-[#0F766E]'
+                        : 'bg-[#FDF2F2] text-[#D44C47]'
+                    }`}
+                  >
+                    {statusLabel}
+                  </span>
+                  <span className="truncate" title={d.url}>
+                    {d.url}
+                  </span>
+                </span>
+                <span className="shrink-0 text-[10.5px] text-[#787774]">
+                  {d.attempts} {d.attempts === 1 ? 'attempt' : 'attempts'} ·{' '}
+                  {d.durationMs}ms
+                </span>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] text-[#787774]">
+                <span
+                  title={d.signature}
+                  className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-1.5 py-0.5"
+                >
+                  <ShieldCheck className="h-2.5 w-2.5 text-[#9B9A97]" />
+                  {formatSignaturePreview(d.signature)}
+                </span>
+              </div>
+              {d.error && (
+                <div className="mt-1 whitespace-pre-wrap break-words text-[#D44C47]">
+                  {d.error}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 function formatLogArg(arg: unknown): string {
@@ -168,6 +369,7 @@ async function executeClientPipeline(
 ): Promise<ClientPipelineResult> {
   const logs: ScriptLogEntry[] = [];
   const toasts: ScriptToast[] = [];
+  const uiCommands: ClientUiCommand[] = [];
   const actionCalls: ActionCallLog[] = [];
   let totalDuration = 0;
   let runtimeError: string | undefined;
@@ -205,6 +407,7 @@ async function executeClientPipeline(
   currentOptionsOverrides = loadRes.optionsOverrides;
   currentFieldOverrides = loadRes.fieldOverrides;
   toasts.push(...loadRes.toasts);
+  if (loadRes.uiCommands?.length) uiCommands.push(...loadRes.uiCommands);
   logs.push(...loadRes.logs);
   if (loadRes.actionCalls?.length) actionCalls.push(...loadRes.actionCalls);
   totalDuration += loadRes.durationMs;
@@ -237,6 +440,7 @@ async function executeClientPipeline(
     currentOptionsOverrides = changeRes.optionsOverrides;
     currentFieldOverrides = changeRes.fieldOverrides;
     toasts.push(...changeRes.toasts);
+    if (changeRes.uiCommands?.length) uiCommands.push(...changeRes.uiCommands);
     logs.push(...changeRes.logs);
     if (changeRes.actionCalls?.length) {
       actionCalls.push(...changeRes.actionCalls);
@@ -266,6 +470,7 @@ async function executeClientPipeline(
   currentOptionsOverrides = submitRes.optionsOverrides;
   currentFieldOverrides = submitRes.fieldOverrides;
   toasts.push(...submitRes.toasts);
+  if (submitRes.uiCommands?.length) uiCommands.push(...submitRes.uiCommands);
   logs.push(...submitRes.logs);
   if (submitRes.actionCalls?.length) {
     actionCalls.push(...submitRes.actionCalls);
@@ -288,6 +493,7 @@ async function executeClientPipeline(
     optionsOverrides: currentOptionsOverrides,
     fieldOverrides: currentFieldOverrides,
     toasts,
+    uiCommands,
     logs,
     actionCalls,
     durationMs: Math.round(totalDuration * 100) / 100,
@@ -327,6 +533,13 @@ export function TestBenchTab({
     null
   );
   const [serverFetchError, setServerFetchError] = useState<string | null>(null);
+
+  const [isRunningBeforeLoad, setIsRunningBeforeLoad] = useState(false);
+  const [beforeLoadResult, setBeforeLoadResult] =
+    useState<BeforeLoadResult | null>(null);
+  const [beforeLoadFetchError, setBeforeLoadFetchError] = useState<
+    string | null
+  >(null);
 
   // Run Server Action card state
   const detectedActions = useMemo(
@@ -599,6 +812,46 @@ export function TestBenchTab({
     }
   };
 
+  const handleDryRunBeforeLoad = async () => {
+    setIsRunningBeforeLoad(true);
+    setBeforeLoadFetchError(null);
+    try {
+      const currentValues =
+        parsedPayload.ok && parsedPayload.data ? parsedPayload.data : {};
+      const response = await fetch(`/api/forms/${formId}/dry-run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'onBeforeLoad',
+          serverScript,
+          scriptConfig,
+          values: currentValues,
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        beforeLoadResult?: BeforeLoadResult;
+        error?: string;
+      };
+      if (!response.ok || !data.beforeLoadResult) {
+        setBeforeLoadResult(null);
+        setBeforeLoadFetchError(
+          data.error || `onBeforeLoad dry-run failed (HTTP ${response.status})`
+        );
+        return;
+      }
+      setBeforeLoadResult(data.beforeLoadResult);
+    } catch (err) {
+      setBeforeLoadResult(null);
+      setBeforeLoadFetchError(
+        err instanceof Error
+          ? err.message
+          : 'Network error during onBeforeLoad dry-run'
+      );
+    } finally {
+      setIsRunningBeforeLoad(false);
+    }
+  };
+
   const handleSaveFixture = () => {
     if (!parsedPayload.ok || !parsedPayload.data) return;
     const trimmedName = fixtureName.trim() || `Fixture ${fixtures.length + 1}`;
@@ -864,8 +1117,22 @@ export function TestBenchTab({
             Dry-Run onSubmit.js
           </button>
 
+          <button
+            type="button"
+            disabled={isRunningBeforeLoad}
+            onClick={() => void handleDryRunBeforeLoad()}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[#DFDFDE] bg-white px-2.5 text-[12px] font-medium text-[#37352F] transition-colors hover:bg-[#F5F5F4] disabled:opacity-40"
+          >
+            {isRunningBeforeLoad ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <ArrowDownToLine className="h-3 w-3 text-[#787774]" />
+            )}
+            Dry-Run onBeforeLoad
+          </button>
+
           <span className="ml-auto text-[10.5px] text-[#9B9A97]">
-            Zero DB writes
+            Zero DB/KV writes
           </span>
         </div>
       </div>
@@ -940,6 +1207,26 @@ export function TestBenchTab({
                         </span>
                         <span className="text-[#37352F]">{toast.message}</span>
                       </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* UI Commands */}
+              {clientResult.uiCommands.length > 0 && (
+                <div>
+                  <div className="mb-1 flex items-center gap-1 text-[10.5px] font-medium uppercase tracking-wide text-[#9B9A97]">
+                    <Navigation className="h-3 w-3" />
+                    <span>UI Commands ({clientResult.uiCommands.length})</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {clientResult.uiCommands.map((cmd, idx) => (
+                      <span
+                        key={`${cmd.type}:${idx}`}
+                        className="inline-flex items-center rounded border border-[#DFDFDE] bg-[#FBFBFB] px-2 py-0.5 font-mono text-[11px] text-[#37352F]"
+                      >
+                        {formatUiCommand(cmd)}
+                      </span>
                     ))}
                   </div>
                 </div>
@@ -1082,6 +1369,182 @@ export function TestBenchTab({
           </div>
         )}
 
+        {/* onBeforeLoad Dry-Run Results */}
+        {(beforeLoadResult || beforeLoadFetchError) && (
+          <div className="rounded-lg border border-[#EBEBEA] bg-white">
+            <div className="flex items-center justify-between border-b border-[#EBEBEA] bg-[#FBFBFB] px-3 py-1.5">
+              <div className="flex items-center gap-2 text-[12px] font-medium text-[#37352F]">
+                <span>onBeforeLoad Dry-Run</span>
+                <span
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium ${
+                    beforeLoadFetchError || !beforeLoadResult?.ok
+                      ? 'bg-[#FDF2F2] text-[#D44C47]'
+                      : 'bg-[#ECFDF5] text-[#0F766E]'
+                  }`}
+                >
+                  {beforeLoadFetchError || !beforeLoadResult?.ok
+                    ? 'Error'
+                    : 'OK'}
+                </span>
+              </div>
+              {beforeLoadResult && (
+                <span className="font-mono text-[11px] text-[#9B9A97]">
+                  {beforeLoadResult.durationMs}ms
+                </span>
+              )}
+            </div>
+
+            <div className="space-y-2.5 p-3 text-[11.5px]">
+              {(beforeLoadFetchError || beforeLoadResult?.error) && (
+                <div className="flex items-start gap-1.5 rounded border border-[#F5C2C2] bg-[#FDF2F2] px-2.5 py-1.5 font-mono text-[11px] text-[#D44C47]">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span className="whitespace-pre-wrap break-words">
+                    {beforeLoadFetchError || beforeLoadResult?.error}
+                  </span>
+                </div>
+              )}
+
+              {beforeLoadResult?.initialValues &&
+                Object.keys(beforeLoadResult.initialValues).length > 0 && (
+                  <div>
+                    <div className="mb-1 text-[10.5px] font-medium uppercase tracking-wide text-[#9B9A97]">
+                      initialValues
+                    </div>
+                    <pre className="max-h-36 overflow-auto rounded border border-[#EBEBEA] bg-[#FBFBFB] p-2 font-mono text-[11px] text-[#37352F]">
+                      {JSON.stringify(beforeLoadResult.initialValues, null, 2)}
+                    </pre>
+                  </div>
+                )}
+
+              {beforeLoadResult?.optionsOverrides &&
+                Object.keys(beforeLoadResult.optionsOverrides).length > 0 && (
+                  <div>
+                    <div className="mb-1 text-[10.5px] font-medium uppercase tracking-wide text-[#9B9A97]">
+                      optionsOverrides
+                    </div>
+                    <pre className="max-h-36 overflow-auto rounded border border-[#EBEBEA] bg-[#FBFBFB] p-2 font-mono text-[11px] text-[#37352F]">
+                      {JSON.stringify(
+                        beforeLoadResult.optionsOverrides,
+                        null,
+                        2
+                      )}
+                    </pre>
+                  </div>
+                )}
+
+              {beforeLoadResult?.fieldOverrides &&
+                Object.keys(beforeLoadResult.fieldOverrides).length > 0 && (
+                  <div>
+                    <div className="mb-1 text-[10.5px] font-medium uppercase tracking-wide text-[#9B9A97]">
+                      fieldOverrides
+                    </div>
+                    <pre className="max-h-36 overflow-auto rounded border border-[#EBEBEA] bg-[#FBFBFB] p-2 font-mono text-[11px] text-[#37352F]">
+                      {JSON.stringify(beforeLoadResult.fieldOverrides, null, 2)}
+                    </pre>
+                  </div>
+                )}
+
+              {beforeLoadResult?.meta &&
+                Object.keys(beforeLoadResult.meta).length > 0 && (
+                  <div>
+                    <div className="mb-1 text-[10.5px] font-medium uppercase tracking-wide text-[#9B9A97]">
+                      meta
+                    </div>
+                    <pre className="max-h-32 overflow-auto rounded border border-[#EBEBEA] bg-[#FBFBFB] p-2 font-mono text-[11px] text-[#37352F]">
+                      {JSON.stringify(beforeLoadResult.meta, null, 2)}
+                    </pre>
+                  </div>
+                )}
+
+              {beforeLoadResult &&
+                beforeLoadResult.ok &&
+                (!beforeLoadResult.initialValues ||
+                  Object.keys(beforeLoadResult.initialValues).length === 0) &&
+                (!beforeLoadResult.optionsOverrides ||
+                  Object.keys(beforeLoadResult.optionsOverrides).length ===
+                    0) &&
+                (!beforeLoadResult.fieldOverrides ||
+                  Object.keys(beforeLoadResult.fieldOverrides).length === 0) &&
+                (!beforeLoadResult.meta ||
+                  Object.keys(beforeLoadResult.meta).length === 0) && (
+                  <p className="text-[11px] text-[#9B9A97]">
+                    No overrides returned (onBeforeLoad returned empty or is not
+                    defined).
+                  </p>
+                )}
+
+              <KvChangesSection changes={beforeLoadResult?.kvChanges} />
+
+              {beforeLoadResult?.outboundRequests &&
+                beforeLoadResult.outboundRequests.length > 0 && (
+                  <div>
+                    <div className="mb-1 text-[10.5px] font-medium uppercase tracking-wide text-[#9B9A97]">
+                      Outbound Requests (
+                      {beforeLoadResult.outboundRequests.length})
+                    </div>
+                    <div className="space-y-1">
+                      {beforeLoadResult.outboundRequests.map((req, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded border border-[#EBEBEA] bg-[#FBFBFB] px-2 py-1.5 font-mono text-[11px]"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-[#37352F]">
+                              <Globe className="h-3 w-3 shrink-0 text-[#787774]" />
+                              <span className="font-semibold">
+                                {req.method}
+                              </span>
+                              <span className="truncate">{req.url}</span>
+                            </span>
+                            <span
+                              className={`shrink-0 ${
+                                req.ok ? 'text-[#0F766E]' : 'text-[#D44C47]'
+                              }`}
+                            >
+                              {req.status ?? 'ERR'} · {req.durationMs}ms
+                            </span>
+                          </div>
+                          {req.error && (
+                            <div className="mt-1 whitespace-pre-wrap break-words text-[#D44C47]">
+                              {req.error}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+              {beforeLoadResult && beforeLoadResult.logs.length > 0 && (
+                <div>
+                  <div className="mb-1 text-[10.5px] font-medium uppercase tracking-wide text-[#9B9A97]">
+                    Logs ({beforeLoadResult.logs.length})
+                  </div>
+                  <div className="max-h-28 space-y-0.5 overflow-auto rounded border border-[#EBEBEA] bg-[#FBFBFB] p-2 font-mono text-[11px]">
+                    {beforeLoadResult.logs.map((entry, idx) => (
+                      <div
+                        key={idx}
+                        className={
+                          entry.level === 'error'
+                            ? 'text-[#D44C47]'
+                            : entry.level === 'warn'
+                              ? 'text-amber-700'
+                              : 'text-[#37352F]'
+                        }
+                      >
+                        <span className="mr-1.5 text-[#9B9A97]">
+                          [{entry.hook || entry.level}]
+                        </span>
+                        {entry.args.map(formatLogArg).join(' ')}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Server Dry-Run Results */}
         {(serverResult || serverFetchError) && (
           <div className="rounded-lg border border-[#EBEBEA] bg-white">
@@ -1125,6 +1588,12 @@ export function TestBenchTab({
                   </pre>
                 </div>
               )}
+
+              <KvChangesSection changes={serverResult?.kvChanges} />
+
+              <WebhookDeliveriesSection
+                deliveries={serverResult?.webhookDeliveries}
+              />
 
               {serverResult?.outboundRequests &&
                 serverResult.outboundRequests.length > 0 && (
@@ -1322,6 +1791,12 @@ export function TestBenchTab({
                     </pre>
                   </div>
                 )}
+
+                <KvChangesSection changes={actionResult?.kvChanges} />
+
+                <WebhookDeliveriesSection
+                  deliveries={actionResult?.webhookDeliveries}
+                />
 
                 {actionResult?.outboundRequests &&
                   actionResult.outboundRequests.length > 0 && (

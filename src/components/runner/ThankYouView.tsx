@@ -22,6 +22,7 @@ const CURRENCY_KEY_HINT =
 
 const REFERENCE_KEYS: Array<{ key: string; label: string }> = [
   { key: 'referenceCode', label: 'Reference code' },
+  { key: 'invoiceNumber', label: 'Invoice number' },
   { key: 'quoteReference', label: 'Quote reference' },
   { key: 'triageId', label: 'Triage ID' },
 ];
@@ -158,12 +159,12 @@ export function ThankYouView({
             <Check className="h-5 w-5" strokeWidth={2.5} />
           </div>
           <div className="space-y-1.5">
-            <h1 className="text-[28px] font-bold leading-[1.2] tracking-[-0.03em] text-[#37352F]">
+            <h1 className="text-[28px] font-bold leading-[1.2] tracking-[-0.03em] text-[var(--runner-text,#37352F)]">
               {headline}
             </h1>
-            <p className="text-[15px] leading-relaxed text-[#787774]">
+            <p className="text-[15px] leading-relaxed text-[var(--runner-muted,#787774)]">
               Your response to{' '}
-              <span className="font-medium text-[#37352F]">{form.title}</span>{' '}
+              <span className="font-medium text-[var(--runner-text,#37352F)]">{form.title}</span>{' '}
               has been recorded.
             </p>
           </div>
@@ -171,19 +172,19 @@ export function ThankYouView({
 
         {/* Clean minimal reference code copy strip */}
         {referenceEntry && (
-          <div className="flex items-center justify-between gap-4 rounded-md border border-[#EBEBEA] bg-[#FBFBFB] px-4 py-3">
+          <div className="flex items-center justify-between gap-4 rounded-md border border-[var(--runner-border,#EBEBEA)] bg-[var(--runner-surface,#FBFBFB)] px-4 py-3">
             <div className="min-w-0">
-              <div className="text-[11px] font-medium uppercase tracking-wider text-[#9B9A97]">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-[var(--runner-subtle-text,#9B9A97)]">
                 {referenceEntry.label}
               </div>
-              <div className="mt-0.5 font-mono text-[18px] font-semibold tracking-tight text-[#37352F] tabular-nums">
+              <div className="mt-0.5 font-mono text-[18px] font-semibold tracking-tight text-[var(--runner-text,#37352F)] tabular-nums">
                 {referenceEntry.value}
               </div>
             </div>
             <button
               type="button"
               onClick={handleCopyCode}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[#DFDFDE] bg-white px-3 py-1.5 text-[12px] font-medium text-[#37352F] transition-colors hover:bg-[#F5F5F4]"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--runner-input-border,#DFDFDE)] bg-[var(--runner-input,#FFFFFF)] px-3 py-1.5 text-[12px] font-medium text-[var(--runner-text,#37352F)] transition-colors hover:bg-[var(--runner-hover,#F5F5F4)]"
             >
               {copied ? (
                 <>
@@ -192,7 +193,7 @@ export function ThankYouView({
                 </>
               ) : (
                 <>
-                  <Copy className="h-3.5 w-3.5 text-[#787774]" />
+                  <Copy className="h-3.5 w-3.5 text-[var(--runner-muted,#787774)]" />
                   Copy
                 </>
               )}
@@ -202,7 +203,7 @@ export function ThankYouView({
 
         {/* Hairline borderless key-value rows */}
         {summaryEntries.length > 0 && (
-          <dl className="divide-y divide-[#EBEBEA] border-y border-[#EBEBEA]">
+          <dl className="divide-y divide-[var(--runner-border,#EBEBEA)] border-y border-[var(--runner-border,#EBEBEA)]">
             {summaryEntries.map(([key, value]) => {
               const isStructured = value !== null && typeof value === 'object';
               return (
@@ -210,11 +211,11 @@ export function ThankYouView({
                   key={key}
                   className="flex flex-col gap-0.5 py-3 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4"
                 >
-                  <dt className="text-[14px] text-[#787774]">
+                  <dt className="text-[14px] text-[var(--runner-muted,#787774)]">
                     {humanizeKey(key)}
                   </dt>
                   <dd
-                    className={`text-[14px] font-medium text-[#37352F] sm:text-right ${
+                    className={`text-[14px] font-medium text-[var(--runner-text,#37352F)] sm:text-right ${
                       typeof value === 'number'
                         ? 'font-mono tabular-nums'
                         : isStructured
@@ -253,14 +254,14 @@ export function ThankYouView({
           <button
             type="button"
             onClick={onReset}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#DFDFDE] bg-white px-3.5 py-2 text-[13px] font-medium text-[#37352F] transition-colors hover:bg-[#F5F5F4]"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--runner-input-border,#DFDFDE)] bg-[var(--runner-input,#FFFFFF)] px-3.5 py-2 text-[13px] font-medium text-[var(--runner-text,#37352F)] transition-colors hover:bg-[var(--runner-hover,#F5F5F4)]"
           >
-            <RotateCcw className="h-3.5 w-3.5 text-[#787774]" />
+            <RotateCcw className="h-3.5 w-3.5 text-[var(--runner-muted,#787774)]" />
             Submit another response
           </button>
-          <span className="text-[12px] text-[#9B9A97]">
+          <span className="text-[12px] text-[var(--runner-subtle-text,#9B9A97)]">
             ID{' '}
-            <span className="font-mono text-[#787774]">
+            <span className="font-mono text-[var(--runner-muted,#787774)]">
               {submission.id.slice(0, 8)}
             </span>
           </span>

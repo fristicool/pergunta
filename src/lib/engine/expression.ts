@@ -133,24 +133,34 @@ export function computeDerivedValues(
     return { values: nextValues, errors };
   }
 
-  for (const block of blocks) {
-    if (
-      block.type !== 'computed' ||
-      !block.expression ||
-      block.expression.trim().length === 0
-    ) {
-      continue;
-    }
-
-    const res = evaluateExpression(block.expression, nextValues);
-    if (res.ok) {
-      if (block.key && !isDangerousKey(block.key)) {
-        nextValues[block.key] = res.value;
+  const walk = (list: Block[]) => {
+    for (const block of list) {
+      if (block.type === 'section' && Array.isArray(block.children)) {
+        walk(block.children);
+        continue;
       }
-    } else if (block.key) {
-      errors[block.key] = res.error ?? 'Failed to evaluate computed expression';
+
+      if (
+        block.type !== 'computed' ||
+        !block.expression ||
+        block.expression.trim().length === 0
+      ) {
+        continue;
+      }
+
+      const res = evaluateExpression(block.expression, nextValues);
+      if (res.ok) {
+        if (block.key && !isDangerousKey(block.key)) {
+          nextValues[block.key] = res.value;
+        }
+      } else if (block.key) {
+        errors[block.key] =
+          res.error ?? 'Failed to evaluate computed expression';
+      }
     }
-  }
+  };
+
+  walk(blocks);
 
   return { values: nextValues, errors };
 }

@@ -145,12 +145,12 @@ function RepeaterRatingInput({
 }
 
 const INPUT_BASE =
-  'w-full rounded-md border bg-white px-3 text-[14px] text-[#37352F] placeholder:text-[#B4B4B0] shadow-[0_1px_1px_rgba(0,0,0,0.02)] transition-[border-color,box-shadow] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#F7F7F5] disabled:opacity-60';
+  'w-full rounded-md border bg-[var(--runner-input,#FFFFFF)] px-3 text-[14px] text-[var(--runner-text,#37352F)] placeholder:text-[var(--runner-placeholder,#B4B4B0)] shadow-[0_1px_1px_rgba(0,0,0,0.02)] transition-[border-color,box-shadow] focus:outline-none disabled:cursor-not-allowed disabled:bg-[var(--runner-disabled,#F7F7F5)] disabled:opacity-60';
 
 function inputBorderClass(hasError: boolean): string {
   return hasError
     ? 'border-[#D44C47] focus:border-[#D44C47] focus:shadow-[0_0_0_3px_rgba(212,76,71,0.14)]'
-    : 'border-[#DFDFDE] hover:border-[#C9C9C6] focus:border-[var(--form-focus)] focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--form-focus)_16%,transparent)]';
+    : 'border-[var(--runner-input-border,#DFDFDE)] hover:border-[var(--runner-input-hover,#C9C9C6)] focus:border-[var(--form-focus)] focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--form-focus)_16%,transparent)]';
 }
 
 export function RepeaterField({
@@ -200,7 +200,7 @@ export function RepeaterField({
   return (
     <div className="space-y-3" data-block-key={block.key}>
       <div className="flex items-baseline justify-between gap-2">
-        <label className="inline-flex items-center gap-1.5 text-[15px] font-medium text-[#37352F]">
+        <label className="inline-flex items-center gap-1.5 text-[15px] font-medium text-[var(--runner-text,#37352F)]">
           <span>
             {label}
             {isRequired && (
@@ -211,18 +211,18 @@ export function RepeaterField({
           </span>
           {loading && (
             <Loader2
-              className="h-3.5 w-3.5 shrink-0 animate-spin text-[#787774]"
+              className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--runner-muted,#787774)]"
               aria-label="Loading"
             />
           )}
         </label>
-        <span className="text-[12px] text-[#9B9A97] tabular-nums">
+        <span className="text-[12px] text-[var(--runner-subtle-text,#9B9A97)] tabular-nums">
           {rows.length} {rows.length === 1 ? 'item' : 'items'}
         </span>
       </div>
 
       {rows.length === 0 ? (
-        <div className="rounded-md border border-dashed border-[#DFDFDE] bg-[#FBFBFB]/50 px-4 py-5 text-center text-[13px] text-[#9B9A97]">
+        <div className="rounded-md border border-dashed border-[var(--runner-input-border,#DFDFDE)] bg-[var(--runner-surface,#FBFBFB)] px-4 py-5 text-center text-[13px] text-[var(--runner-subtle-text,#9B9A97)]">
           No items yet. Add one below.
         </div>
       ) : (
@@ -230,10 +230,10 @@ export function RepeaterField({
           {rows.map((row, rowIndex) => (
             <div
               key={`${block.id}-row-${rowIndex}`}
-              className="rounded-md border border-[#EBEBEA] bg-[#FBFBFB]/50 p-4"
+              className="rounded-md border border-[var(--runner-border,#EBEBEA)] bg-[var(--runner-surface,#FBFBFB)] p-4"
             >
-              <div className="mb-3 flex items-center justify-between border-b border-[#EBEBEA] pb-2">
-                <span className="font-mono text-[12px] font-medium text-[#787774] tabular-nums">
+              <div className="mb-3 flex items-center justify-between border-b border-[var(--runner-border,#EBEBEA)] pb-2">
+                <span className="font-mono text-[12px] font-medium text-[var(--runner-muted,#787774)] tabular-nums">
                   #{rowIndex + 1}
                 </span>
                 <button
@@ -241,7 +241,7 @@ export function RepeaterField({
                   disabled={disabled}
                   onClick={() => handleRemoveRow(rowIndex)}
                   aria-label={`Remove item #${rowIndex + 1}`}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[12px] text-[#9B9A97] transition-colors hover:bg-[#FDF2F2] hover:text-[#D44C47] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-[#9B9A97]"
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[12px] text-[var(--runner-subtle-text,#9B9A97)] transition-colors hover:bg-[#D44C47]/10 hover:text-[#D44C47] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>Remove</span>
@@ -277,7 +277,7 @@ export function RepeaterField({
                       >
                         <label
                           htmlFor={inputId}
-                          className={`inline-flex items-center gap-2.5 text-[14px] text-[#37352F] select-none ${
+                          className={`inline-flex items-center gap-2.5 text-[14px] text-[var(--runner-text,#37352F)] select-none ${
                             disabled
                               ? 'cursor-not-allowed opacity-60'
                               : 'cursor-pointer'
@@ -527,7 +527,7 @@ export function RepeaterField({
           type="button"
           disabled={disabled}
           onClick={handleAddRow}
-          className="inline-flex items-center gap-1.5 rounded-md border border-[#DFDFDE] bg-white px-3 py-1.5 text-[13px] font-medium text-[#37352F] transition-colors hover:bg-[#F7F7F5] disabled:cursor-not-allowed disabled:bg-[#F7F7F5] disabled:opacity-60"
+          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--runner-input-border,#DFDFDE)] bg-[var(--runner-input,#FFFFFF)] px-3 py-1.5 text-[13px] font-medium text-[var(--runner-text,#37352F)] transition-colors hover:bg-[var(--runner-hover,#F7F7F5)] disabled:cursor-not-allowed disabled:opacity-60"
         >
           <Plus className="h-3.5 w-3.5" />
           Add item
@@ -535,7 +535,7 @@ export function RepeaterField({
       </div>
 
       {hint && (
-        <p className="mt-1.5 text-[12px] text-[#787774]">{hint}</p>
+        <p className="mt-1.5 text-[12px] text-[var(--runner-muted,#787774)]">{hint}</p>
       )}
 
       {error && (

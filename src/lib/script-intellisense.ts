@@ -35,6 +35,12 @@ const DISPLAY_ONLY_TYPES = new Set<BlockType>([
   'heading',
   'paragraph',
   'divider',
+  'page_break',
+  'section',
+  'callout',
+  'markdown',
+  'image',
+  'embed',
 ]);
 
 const BUILTIN_JS_PROPS = new Set<string>([
@@ -170,10 +176,83 @@ const CLIENT_FORM_COMPLETIONS: CompletionItem[] = [
     info: 'Display a transient notification toast in the form UI.',
   },
   {
+    label: 'focus',
+    type: 'method',
+    detail: '(key: string) => void',
+    info: 'Focus the input control for a field by key.',
+  },
+  {
+    label: 'scrollTo',
+    type: 'method',
+    detail: '(key: string) => void',
+    info: 'Smoothly scroll a block into view by key.',
+  },
+  {
+    label: 'goToPage',
+    type: 'method',
+    detail: '(page: number) => void',
+    info: 'Navigate to a 0-indexed page in a multi-step form.',
+  },
+  {
     label: 'callAction',
     type: 'method',
-    detail: '(name: string, params?: Record<string, unknown>) => Promise<any>',
+    detail:
+      '(name: string, params?: Record<string, unknown>, options?: { debounceMs?: number; cacheTtlMs?: number }) => Promise<any>',
     info: 'Invoke a named server action defined in onSubmit.js via the sandboxed server bridge.',
+  },
+];
+
+const CLIENT_HOOK_COMPLETIONS: CompletionItem[] = [
+  {
+    label: 'onLoad',
+    type: 'method',
+    detail: '(form: ClientFormApi) => void | Promise<void>',
+    info: 'Runs once when the form mounts.',
+  },
+  {
+    label: 'onChange',
+    type: 'method',
+    detail: '(fieldKey: string, value: unknown, form: ClientFormApi) => void | Promise<void>',
+    info: 'Runs whenever any field value changes.',
+  },
+  {
+    label: 'onDebouncedChange',
+    type: 'method',
+    detail: '(fieldKey: string, value: unknown, form: ClientFormApi) => void | Promise<void>',
+    info: 'Runs after user input settles (debounced) for expensive lookups.',
+  },
+  {
+    label: 'onBlur',
+    type: 'method',
+    detail: '(fieldKey: string, value: unknown, form: ClientFormApi) => void | Promise<void>',
+    info: 'Runs when an input field loses focus.',
+  },
+  {
+    label: 'onStepChange',
+    type: 'method',
+    detail: '(fromStep: number, toStep: number, form: ClientFormApi) => boolean | void | Promise<boolean | void>',
+    info: 'Runs before navigating between pages; return false to block navigation.',
+  },
+  {
+    label: 'onBeforeSubmit',
+    type: 'method',
+    detail: '(form: ClientFormApi) => boolean | void | Promise<boolean | void>',
+    info: 'Runs before submission; return false or set an error to block.',
+  },
+];
+
+const SERVER_HOOK_COMPLETIONS: CompletionItem[] = [
+  {
+    label: 'onSubmit',
+    type: 'method',
+    detail: '({ values, formMeta, ctx }) => Record<string, unknown> | Promise<Record<string, unknown>>',
+    info: 'Runs on the server when the form is submitted.',
+  },
+  {
+    label: 'onBeforeLoad',
+    type: 'method',
+    detail: '({ formMeta, urlParams, ctx }) => { initialValues?, optionsOverrides?, fieldOverrides?, meta? }',
+    info: 'Runs during SSR before rendering the public form to hydrate initial values or options.',
   },
 ];
 
@@ -217,6 +296,51 @@ const SERVER_CTX_COMPLETIONS: CompletionItem[] = [
     detail: '(url: string, init?: RequestInit) => Promise<{ ok, status, statusText, text(), json() }>',
     info: 'Allowlisted async HTTP fetch bridge (requires domain in allowedDomains).',
   },
+  {
+    label: 'kv',
+    type: 'property',
+    detail: '{ get, set, incr, delete, list }',
+    info: 'Per-form persistent SQLite key-value store (isolated overlay during dry runs).',
+  },
+  {
+    label: 'webhook',
+    type: 'method',
+    detail: '(url: string, payload: Record<string, unknown>, options?: { secret?, maxRetries?, headers? }) => Promise<WebhookDelivery>',
+    info: 'Send an HMAC-SHA256 signed webhook with automatic retries and delivery logging.',
+  },
+];
+
+const SERVER_KV_COMPLETIONS: CompletionItem[] = [
+  {
+    label: 'get',
+    type: 'method',
+    detail: '(key: string) => unknown',
+    info: 'Read a JSON value by key from this form KV store.',
+  },
+  {
+    label: 'set',
+    type: 'method',
+    detail: '(key: string, value: unknown) => void',
+    info: 'Persist a JSON value under key in this form KV store.',
+  },
+  {
+    label: 'incr',
+    type: 'method',
+    detail: '(key: string, delta?: number) => number',
+    info: 'Atomically increment (or decrement) a numeric counter and return the new value.',
+  },
+  {
+    label: 'delete',
+    type: 'method',
+    detail: '(key: string) => boolean',
+    info: 'Delete a key from this form KV store.',
+  },
+  {
+    label: 'list',
+    type: 'method',
+    detail: '(prefix?: string) => Array<{ key: string; value: unknown; updatedAt: string }>',
+    info: 'List KV entries for this form, optionally filtered by key prefix.',
+  },
 ];
 
 function escapeSingleQuote(str: string): string {
@@ -238,19 +362,42 @@ function inferBlockTsType(block: Block, children?: FieldSchemaInfo[]): string {
     case 'email':
     case 'date':
     case 'hidden':
+    case 'signature':
       return 'string';
     case 'number':
     case 'rating':
+    case 'scale':
+    case 'slider':
       return 'number';
     case 'checkbox':
       return 'boolean';
-    case 'select': {
+    case 'select':
+    case 'radio':
+    case 'combobox': {
       const normalized = normalizeOptions(block.options);
-      if (normalized.length === 0) return 'string';
+      if (normalized.length === 0 || block.allowOther || block.type === 'combobox') {
+        if (normalized.length === 0) return 'string';
+        const literals = normalized
+          .map((opt) => `'${escapeSingleQuote(opt.value)}'`)
+          .join(' | ');
+        return block.allowOther || block.type === 'combobox'
+          ? `${literals} | (string & {})`
+          : literals;
+      }
       return normalized
         .map((opt) => `'${escapeSingleQuote(opt.value)}'`)
         .join(' | ');
     }
+    case 'multiselect': {
+      const normalized = normalizeOptions(block.options);
+      if (normalized.length === 0 || block.allowOther) return 'string[]';
+      const literals = normalized
+        .map((opt) => `'${escapeSingleQuote(opt.value)}'`)
+        .join(' | ');
+      return `Array<${literals}>`;
+    }
+    case 'file':
+      return '{ name: string; type: string; size: number; dataUrl: string } | null';
     case 'computed':
       return 'string | number';
     case 'repeater': {
@@ -270,15 +417,56 @@ function inferBlockTsType(block: Block, children?: FieldSchemaInfo[]): string {
   }
 }
 
+function collectDisplayBlocks(blocks: Block[]): Block[] {
+  const result: Block[] = [];
+  for (const block of blocks) {
+    if (!block) continue;
+    if (DISPLAY_ONLY_TYPES.has(block.type)) {
+      result.push(block);
+    }
+    if (block.type === 'section' && Array.isArray(block.children)) {
+      result.push(...collectDisplayBlocks(block.children));
+    }
+  }
+  return result;
+}
+
+function collectAllBlockKeys(blocks: Block[]): Set<string> {
+  const keys = new Set<string>();
+  const walk = (list: Block[]) => {
+    for (const block of list) {
+      if (!block) continue;
+      if (typeof block.key === 'string' && block.key.trim().length > 0) {
+        keys.add(block.key.trim());
+      }
+      if (block.type === 'section' && Array.isArray(block.children)) {
+        walk(block.children);
+      }
+    }
+  };
+  walk(blocks);
+  return keys;
+}
+
 export function extractFieldSchemas(blocks: Block[]): FieldSchemaInfo[] {
   const result: FieldSchemaInfo[] = [];
   for (const block of blocks) {
-    if (!block || DISPLAY_ONLY_TYPES.has(block.type)) continue;
+    if (!block) continue;
+    if (block.type === 'section' && Array.isArray(block.children)) {
+      result.push(...extractFieldSchemas(block.children));
+      continue;
+    }
+    if (DISPLAY_ONLY_TYPES.has(block.type)) continue;
     const key = typeof block.key === 'string' ? block.key.trim() : '';
     if (!key) continue;
 
     const options =
-      block.type === 'select' ? normalizeOptions(block.options) : undefined;
+      block.type === 'select' ||
+      block.type === 'radio' ||
+      block.type === 'combobox' ||
+      block.type === 'multiselect'
+        ? normalizeOptions(block.options)
+        : undefined;
     const children =
       block.type === 'repeater' && Array.isArray(block.children)
         ? extractFieldSchemas(block.children)
@@ -560,7 +748,7 @@ export function getSchemaCompletions(
     }
 
     const formMethodKeyMatch =
-      /form\.(setValue|setOptions|setError|setHidden|setDisabled|setRequired|setLabel|setHint|setLoading)\(\s*(['"`])([^'"`]*)$/.exec(
+      /form\.(setValue|setOptions|setError|setHidden|setDisabled|setRequired|setLabel|setHint|setLoading|focus|scrollTo)\(\s*(['"`])([^'"`]*)$/.exec(
         before
       );
     if (formMethodKeyMatch) {
@@ -569,19 +757,16 @@ export function getSchemaCompletions(
       const includeDisplayBlocks =
         methodName === 'setHidden' ||
         methodName === 'setLabel' ||
-        methodName === 'setHint';
+        methodName === 'setHint' ||
+        methodName === 'scrollTo';
 
       const baseItems: CompletionItem[] = fields.map((f) =>
         fieldToCompletionItem(f, 'text')
       );
       if (includeDisplayBlocks) {
         const seen = new Set(fields.map((f) => f.key));
-        for (const block of blocks) {
-          if (
-            DISPLAY_ONLY_TYPES.has(block.type) &&
-            block.key &&
-            !seen.has(block.key)
-          ) {
+        for (const block of collectDisplayBlocks(blocks)) {
+          if (block.key && !seen.has(block.key)) {
             seen.add(block.key);
             baseItems.push({
               label: block.key,
@@ -645,7 +830,16 @@ export function getSchemaCompletions(
       };
     }
 
-    // 4. Server mode: ctx.<prefix>
+    // 4. Server mode: ctx.kv.<prefix> and ctx.<prefix>
+    const ctxKvMatch = /(?:^|[^\w$.])ctx\.kv\.([a-zA-Z0-9_$]*)$/.exec(before);
+    if (ctxKvMatch) {
+      const typed = ctxKvMatch[1] ?? '';
+      return {
+        fromOffset: before.length - typed.length,
+        items: filterByPrefix(SERVER_KV_COMPLETIONS, typed),
+      };
+    }
+
     const ctxMatch = /(?:^|[^\w$.])ctx\.([a-zA-Z0-9_$]*)$/.exec(before);
     if (ctxMatch) {
       const typed = ctxMatch[1] ?? '';
@@ -666,6 +860,18 @@ export function getSchemaCompletions(
         items: filterByPrefix(CLIENT_FORM_COMPLETIONS, typed),
       };
     }
+  }
+
+  // 6. Lifecycle hook declaration completion: `function on...`
+  const hookDeclMatch = /\bfunction\s+(on[a-zA-Z0-9_$]*)$/.exec(before);
+  if (hookDeclMatch) {
+    const typed = hookDeclMatch[1] ?? '';
+    const hookPool =
+      mode === 'client' ? CLIENT_HOOK_COMPLETIONS : SERVER_HOOK_COMPLETIONS;
+    return {
+      fromOffset: before.length - typed.length,
+      items: filterByPrefix(hookPool, typed),
+    };
   }
 
   return null;
@@ -932,9 +1138,7 @@ export function lintFormScript(
   // 4. Unknown field key references with Levenshtein suggestions
   const fieldSchemas = extractFieldSchemas(blocks);
   const valueKeys = new Set(fieldSchemas.map((f) => f.key));
-  const allBlockKeys = new Set(
-    blocks.map((b) => b.key).filter((k): k is string => Boolean(k && k.trim()))
-  );
+  const allBlockKeys = collectAllBlockKeys(blocks);
 
   if (allBlockKeys.size > 0) {
     const warnUnknownKey = (
@@ -956,10 +1160,10 @@ export function lintFormScript(
       });
     };
 
-    // 4a. form.set*( 'key', ... )
+    // 4a. form.set*( 'key', ... ), form.focus('key'), form.scrollTo('key')
     if (mode === 'client') {
       const formCallRegex =
-        /\bform\.(setValue|setOptions|setError|setHidden|setDisabled|setRequired|setLabel|setHint|setLoading)\(\s*(['"])([^'"]+)\2/g;
+        /\bform\.(setValue|setOptions|setError|setHidden|setDisabled|setRequired|setLabel|setHint|setLoading|focus|scrollTo)\(\s*(['"])([^'"]+)\2/g;
       let m: RegExpExecArray | null;
       while ((m = formCallRegex.exec(withoutComments)) !== null) {
         const methodName = m[1];
@@ -970,7 +1174,8 @@ export function lintFormScript(
         const validSet =
           methodName === 'setHidden' ||
           methodName === 'setLabel' ||
-          methodName === 'setHint'
+          methodName === 'setHint' ||
+          methodName === 'scrollTo'
             ? allBlockKeys
             : valueKeys;
         warnUnknownKey(key, from, to, validSet);
@@ -1038,28 +1243,52 @@ function buildZodExpression(field: FieldSchemaInfo): string {
     case 'textarea':
     case 'date':
     case 'hidden':
+    case 'signature':
       base = field.required ? 'z.string().min(1)' : 'z.string()';
       break;
     case 'number':
+    case 'slider':
       base = 'z.number()';
       break;
     case 'rating':
       base = 'z.number().min(1).max(5)';
       break;
+    case 'scale':
+      base = 'z.number().min(0).max(10)';
+      break;
     case 'checkbox':
       base = 'z.boolean()';
       break;
-    case 'select': {
-      if (field.options && field.options.length > 0) {
+    case 'select':
+    case 'radio': {
+      if (field.options && field.options.length > 0 && !field.tsType.includes('(string & {})')) {
         const literals = field.options
           .map((opt) => `'${escapeSingleQuote(opt.value)}'`)
           .join(', ');
         base = `z.enum([${literals}])`;
       } else {
-        base = 'z.string()';
+        base = field.required ? 'z.string().min(1)' : 'z.string()';
       }
       break;
     }
+    case 'combobox':
+      base = field.required ? 'z.string().min(1)' : 'z.string()';
+      break;
+    case 'multiselect': {
+      if (field.options && field.options.length > 0 && !field.tsType.startsWith('string[]')) {
+        const literals = field.options
+          .map((opt) => `'${escapeSingleQuote(opt.value)}'`)
+          .join(', ');
+        base = `z.array(z.enum([${literals}]))`;
+      } else {
+        base = 'z.array(z.string())';
+      }
+      break;
+    }
+    case 'file':
+      base =
+        'z.object({ name: z.string(), type: z.string(), size: z.number(), dataUrl: z.string() }).nullable()';
+      break;
     case 'computed':
       base = 'z.union([z.string(), z.number()])';
       break;
@@ -1092,14 +1321,32 @@ function buildSampleValue(field: FieldSchemaInfo): unknown {
       return '2026-06-15';
     case 'hidden':
       return 'direct';
+    case 'signature':
+      return 'data:image/png;base64,iVBORw0KGgo=';
     case 'number':
+    case 'slider':
       return 1;
     case 'rating':
       return 5;
+    case 'scale':
+      return 8;
     case 'checkbox':
       return true;
     case 'select':
+    case 'radio':
+    case 'combobox':
       return field.options?.[0]?.value ?? 'Option 1';
+    case 'multiselect':
+      return field.options && field.options.length > 0
+        ? [field.options[0].value]
+        : ['Option 1'];
+    case 'file':
+      return {
+        name: 'document.pdf',
+        type: 'application/pdf',
+        size: 1024,
+        dataUrl: 'data:application/pdf;base64,JVBERi0x',
+      };
     case 'computed':
       return '0.00';
     case 'repeater': {
@@ -1281,7 +1528,11 @@ export function buildOnChangeStub(block: Block): string {
     ].join('\n');
   }
 
-  if (block.type === 'select') {
+  if (
+    block.type === 'select' ||
+    block.type === 'radio' ||
+    block.type === 'combobox'
+  ) {
     return [
       `  if (fieldKey === '${safeKey}') {`,
       `    // React to "${label}" selection`,
@@ -1290,7 +1541,12 @@ export function buildOnChangeStub(block: Block): string {
     ].join('\n');
   }
 
-  if (block.type === 'number' || block.type === 'rating') {
+  if (
+    block.type === 'number' ||
+    block.type === 'rating' ||
+    block.type === 'scale' ||
+    block.type === 'slider'
+  ) {
     return [
       `  if (fieldKey === '${safeKey}') {`,
       `    // Validate or react to "${label}"`,

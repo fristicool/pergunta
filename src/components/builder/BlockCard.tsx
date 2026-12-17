@@ -1,30 +1,46 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   Calendar,
+  CheckSquare,
   ChevronDown,
+  Columns2,
   Copy,
+  Eye,
   EyeOff,
+  Globe,
   GripVertical,
+  Image as ImageIcon,
+  Layers,
+  Pencil,
+  PenTool,
   Plus,
+  Scissors,
+  Search,
   Settings,
   Star,
   Trash2,
+  Unlink,
+  Upload,
   X,
 } from 'lucide-react';
+import { renderSafeMarkdown } from '@/lib/markdown';
 import {
   normalizeOptions,
   type Block,
   type BlockType,
+  type CalloutTone,
   type SelectOption,
 } from '@/lib/types';
 import {
+  canShareRow,
   filterBlockCatalog,
   getCatalogItem,
   REPEATER_CHILD_TYPES,
+  SECTION_CHILD_TYPES,
 } from './block-catalog';
 import { BlockTypeIcon, SlashCommandMenu } from './SlashCommandMenu';
 
@@ -33,46 +49,79 @@ export interface SelectionState {
   childId?: string;
 }
 
+export type DropPosition = 'before' | 'after' | 'left' | 'right';
+
 interface BlockCardProps {
   block: Block;
   index: number;
   totalBlocks: number;
+  rowSize?: number;
+  rowColumnIndex?: number;
+  canAcceptHorizontalDrop?: boolean;
   isInspectorOpen: boolean;
   selection: SelectionState | null;
   isDragging: boolean;
-  dropIndicator: 'before' | 'after' | null;
+  dropIndicator: DropPosition | null;
   onSelectForFocus: (selection: SelectionState) => void;
   onToggleSettings: (selection: SelectionState) => void;
-  onOpenChildSettings: (repeaterId: string, childId: string) => void;
+  onOpenChildSettings: (parentId: string, childId: string) => void;
   onJumpToCode?: (block: Block) => void;
   onUpdate: (blockId: string, updater: (prev: Block) => Block) => void;
   onUpdateRepeaterChild: (
-    repeaterId: string,
+    parentId: string,
     childId: string,
     updater: (prev: Block) => Block
   ) => void;
   onInsertBelow: (index: number, type: BlockType) => void;
+  onAddBeside?: (index: number) => void;
+  onUnstackFromRow?: (blockId: string) => void;
   onConvertBlock: (blockId: string, newType: BlockType) => void;
   onMove: (index: number, direction: -1 | 1) => void;
   onDuplicate: (index: number) => void;
   onDelete: (blockId: string) => void;
-  onAddRepeaterChild: (repeaterId: string, childType: BlockType) => void;
+  onAddRepeaterChild: (parentId: string, childType: BlockType) => void;
   onMoveRepeaterChild: (
-    repeaterId: string,
+    parentId: string,
     childIndex: number,
     direction: -1 | 1
   ) => void;
-  onDeleteRepeaterChild: (repeaterId: string, childId: string) => void;
+  onDeleteRepeaterChild: (parentId: string, childId: string) => void;
   onDragStart: (index: number) => void;
-  onDragOver: (index: number, position: 'before' | 'after') => void;
-  onDrop: (index: number, position: 'before' | 'after') => void;
+  onDragOver: (index: number, position: DropPosition) => void;
+  onDrop: (index: number, position: DropPosition) => void;
   onDragEnd: () => void;
+}
+
+const CALLOUT_TONE_CLASSES: Record<CalloutTone, string> = {
+  neutral: 'border-[var(--border-hairline)] bg-[var(--surface-subtle)]',
+  info: 'border-[#0070D7]/25 bg-[#0070D7]/[0.06]',
+  success: 'border-[#0F766E]/25 bg-[#0F766E]/[0.07]',
+  warning: 'border-[#D97706]/30 bg-[#D97706]/[0.08]',
+  danger: 'border-[#D44C47]/30 bg-[#D44C47]/[0.07]',
+};
+
+function getOptionKeycap(idx: number): string {
+  if (idx < 26) {
+    return String.fromCharCode(65 + idx);
+  }
+  return String(idx + 1);
+}
+
+function isSafeImagePreviewUrl(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  return /^(https?:\/\/|data:image\/)/i.test(trimmed);
 }
 
 export function BlockCard({
   block,
   index,
   totalBlocks,
+  rowSize = 1,
+  rowColumnIndex = 0,
+  canAcceptHorizontalDrop = false,
   isInspectorOpen,
   selection,
   isDragging,
@@ -84,6 +133,8 @@ export function BlockCard({
   onUpdate,
   onUpdateRepeaterChild,
   onInsertBelow,
+  onAddBeside,
+  onUnstackFromRow,
   onConvertBlock,
   onMove,
   onDuplicate,
@@ -99,6 +150,8 @@ export function BlockCard({
   const rowRef = useRef<HTMLDivElement>(null);
   const isSettingsActive =
     isInspectorOpen && selection?.blockId === block.id && !selection.childId;
+  const inMultiColRow = rowSize > 1;
+  const canAddBeside = canShareRow(block.type) && rowSize < 3;
 
   // Inline slash command (typing '/' in empty heading/paragraph/text)
   const supportsInlineSlash =
@@ -124,8 +177,24 @@ export function BlockCard({
   const [childPickerOpen, setChildPickerOpen] = useState(false);
   const childPickerRef = useRef<HTMLDivElement>(null);
 
+  // Section child slash picker
+  const [sectionPickerOpen, setSectionPickerOpen] = useState(false);
+  const [sectionPickerQuery, setSectionPickerQuery] = useState('');
+  const [sectionPickerIdx, setSectionPickerIdx] = useState(0);
+  const sectionPickerAnchorRef = useRef<HTMLButtonElement>(null);
+
   // Rating hover preview
   const [hoverStar, setHoverStar] = useState<number>(0);
+
+  // Markdown preview toggle
+  const [markdownPreview, setMarkdownPreview] = useState(false);
+  const renderedMarkdownHtml = useMemo(
+    () =>
+      block.type === 'markdown' && markdownPreview
+        ? renderSafeMarkdown(block.label)
+        : '',
+    [block.type, block.label, markdownPreview]
+  );
 
   useEffect(() => {
     if (!gripMenuOpen) return;
@@ -207,7 +276,7 @@ export function BlockCard({
     }
   };
 
-  // Inline select option helpers
+  // Inline option helpers (select, radio, multiselect)
   const options = normalizeOptions(block.options);
   const handleInlineUpdateOption = (optIdx: number, nextText: string) => {
     onUpdate(block.id, (prev) => {
@@ -236,10 +305,17 @@ export function BlockCard({
     });
   };
 
-  // Drag handlers on row
-  const computeDropPosition = (e: React.DragEvent<HTMLDivElement>) => {
+  // Drag handlers on row (supports 25% left/right horizontal drop + top/bottom vertical drop)
+  const computeDropPosition = (
+    e: React.DragEvent<HTMLDivElement>
+  ): DropPosition => {
     const rect = rowRef.current?.getBoundingClientRect();
-    if (!rect) return 'after' as const;
+    if (!rect || rect.width === 0 || rect.height === 0) return 'after';
+    if (canAcceptHorizontalDrop) {
+      const relX = (e.clientX - rect.left) / rect.width;
+      if (relX < 0.25) return 'left';
+      if (relX > 0.75) return 'right';
+    }
     return e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
   };
 
@@ -269,11 +345,21 @@ export function BlockCard({
     block.type !== 'heading' &&
     block.type !== 'paragraph' &&
     block.type !== 'divider' &&
+    block.type !== 'page_break' &&
+    block.type !== 'section' &&
+    block.type !== 'callout' &&
+    block.type !== 'markdown' &&
+    block.type !== 'image' &&
+    block.type !== 'embed' &&
     block.type !== 'hidden' &&
     Boolean(block.key);
 
   const logicParts: string[] = [];
-  if (block.visibleIf && block.visibleIf.trim().length > 0) {
+  if (
+    block.type !== 'section' &&
+    block.visibleIf &&
+    block.visibleIf.trim().length > 0
+  ) {
     logicParts.push(`if: ${block.visibleIf.trim()}`);
   }
   if (
@@ -288,6 +374,36 @@ export function BlockCard({
   const gutterVisible =
     isSettingsActive || insertMenuOpen || gripMenuOpen;
 
+  // Position desktop hover gutter: left margin for column 0 / single-column, top-right inside cell for col 1+
+  const isRightColumnCell = inMultiColRow && rowColumnIndex > 0;
+
+  // Scale range helper
+  const scaleMin = typeof block.min === 'number' ? block.min : 0;
+  const scaleMax =
+    typeof block.max === 'number' && block.max > scaleMin ? block.max : scaleMin + 10;
+  const scaleSteps = useMemo(() => {
+    const count = scaleMax - scaleMin + 1;
+    if (count <= 12) {
+      return Array.from({ length: count }, (_, i) => scaleMin + i);
+    }
+    return [
+      scaleMin,
+      scaleMin + 1,
+      scaleMin + 2,
+      Math.round((scaleMin + scaleMax) / 2),
+      scaleMax - 1,
+      scaleMax,
+    ];
+  }, [scaleMin, scaleMax]);
+
+  // Slider helper
+  const sliderMin = typeof block.min === 'number' ? block.min : 0;
+  const sliderMax =
+    typeof block.max === 'number' && block.max > sliderMin
+      ? block.max
+      : sliderMin + 100;
+  const sliderMid = Math.round((sliderMin + sliderMax) / 2);
+
   return (
     <div
       ref={rowRef}
@@ -296,15 +412,15 @@ export function BlockCard({
       onDragOver={handleRowDragOver}
       onDrop={handleRowDrop}
       onClick={() => onSelectForFocus({ blockId: block.id })}
-      className={`group relative py-2 transition-opacity ${
+      className={`group relative min-w-0 py-2 transition-opacity ${
         isDragging ? 'opacity-35' : 'opacity-100'
       } ${
         isSettingsActive
-          ? 'rounded-md bg-[#FBFBFB] -mx-2 px-2'
+          ? 'rounded-md bg-[var(--surface-subtle)] -mx-2 px-2'
           : ''
       }`}
     >
-      {/* Crisp 2px #0070D7 horizontal drop indicator */}
+      {/* Crisp 2px #0070D7 horizontal & vertical drop indicators */}
       {dropIndicator === 'before' && (
         <div
           aria-hidden="true"
@@ -323,11 +439,33 @@ export function BlockCard({
           <span className="h-[2px] flex-1 rounded-full bg-[#0070D7]" />
         </div>
       )}
+      {dropIndicator === 'left' && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -left-2 bottom-1 top-1 z-20 flex flex-col items-center"
+        >
+          <span className="h-1.5 w-1.5 -mt-0.5 rounded-full bg-[#0070D7]" />
+          <span className="w-[2px] flex-1 rounded-full bg-[#0070D7]" />
+        </div>
+      )}
+      {dropIndicator === 'right' && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-2 bottom-1 top-1 z-20 flex flex-col items-center"
+        >
+          <span className="h-1.5 w-1.5 -mt-0.5 rounded-full bg-[#0070D7]" />
+          <span className="w-[2px] flex-1 rounded-full bg-[#0070D7]" />
+        </div>
+      )}
 
-      {/* Left Hover Gutter (Desktop) */}
+      {/* Desktop Hover Gutter */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`hidden md:flex absolute -left-[68px] top-2 z-20 items-center gap-0.5 transition-opacity ${
+        className={`hidden md:flex absolute z-20 items-center gap-0.5 transition-opacity ${
+          isRightColumnCell
+            ? 'right-0 top-1 rounded border border-[var(--border-hairline)] bg-[var(--surface-canvas)]/95 px-0.5 py-0.5 shadow-xs backdrop-blur-xs'
+            : '-left-[68px] top-2'
+        } ${
           gutterVisible
             ? 'opacity-100'
             : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
@@ -345,7 +483,7 @@ export function BlockCard({
             setInsertQuery('');
             setInsertActiveIndex(0);
           }}
-          className="flex h-5 w-5 items-center justify-center rounded text-[#9B9A97] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F]"
+          className="flex h-5 w-5 items-center justify-center rounded text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
         >
           <Plus className="h-3.5 w-3.5" />
         </button>
@@ -361,9 +499,9 @@ export function BlockCard({
               setInsertMenuOpen(false);
               setGripMenuOpen((prev) => !prev);
             }}
-            title="Drag to reorder · Click for options"
+            title="Drag to reorder or place beside · Click for options"
             aria-label="Drag to reorder or open block actions"
-            className="flex h-5 w-5 cursor-grab items-center justify-center rounded text-[#9B9A97] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F] active:cursor-grabbing"
+            className="flex h-5 w-5 cursor-grab items-center justify-center rounded text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] active:cursor-grabbing"
           >
             <GripVertical className="h-3.5 w-3.5" />
           </button>
@@ -372,8 +510,42 @@ export function BlockCard({
             <div
               role="menu"
               aria-label="Block actions"
-              className="absolute left-0 top-full z-40 mt-1 w-40 rounded-lg border border-[#DFDFDE] bg-white p-1 shadow-[0_8px_24px_rgba(15,15,15,0.08)]"
+              className={`font-tally-sans absolute top-full z-40 mt-1 w-44 rounded-lg border border-[var(--border-input)] bg-[var(--surface-canvas)] p-1 shadow-[0_8px_24px_rgba(15,15,15,0.12)] ${
+                isRightColumnCell ? 'right-0' : 'left-0'
+              }`}
             >
+              {canAddBeside && onAddBeside && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setGripMenuOpen(false);
+                    onAddBeside(index);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                >
+                  <Columns2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  Add block beside
+                </button>
+              )}
+              {inMultiColRow && onUnstackFromRow && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setGripMenuOpen(false);
+                    onUnstackFromRow(block.id);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                >
+                  <Unlink className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  Unstack from row
+                </button>
+              )}
+              {((canAddBeside && onAddBeside) ||
+                (inMultiColRow && onUnstackFromRow)) && (
+                <div className="my-1 border-t border-[var(--border-hairline)]" />
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -381,9 +553,9 @@ export function BlockCard({
                   setGripMenuOpen(false);
                   onDuplicate(index);
                 }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[#37352F] hover:bg-[#F5F5F4]"
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
               >
-                <Copy className="h-3.5 w-3.5 text-[#787774]" />
+                <Copy className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                 Duplicate
               </button>
               <button
@@ -394,9 +566,9 @@ export function BlockCard({
                   setGripMenuOpen(false);
                   onMove(index, -1);
                 }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[#37352F] hover:bg-[#F5F5F4] disabled:opacity-35"
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-35"
               >
-                <ArrowUp className="h-3.5 w-3.5 text-[#787774]" />
+                <ArrowUp className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                 Move up
               </button>
               <button
@@ -407,9 +579,9 @@ export function BlockCard({
                   setGripMenuOpen(false);
                   onMove(index, 1);
                 }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[#37352F] hover:bg-[#F5F5F4] disabled:opacity-35"
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-35"
               >
-                <ArrowDown className="h-3.5 w-3.5 text-[#787774]" />
+                <ArrowDown className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                 Move down
               </button>
               <button
@@ -419,12 +591,12 @@ export function BlockCard({
                   setGripMenuOpen(false);
                   onToggleSettings({ blockId: block.id });
                 }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[#37352F] hover:bg-[#F5F5F4]"
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
               >
-                <Settings className="h-3.5 w-3.5 text-[#787774]" />
+                <Settings className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                 Settings
               </button>
-              <div className="my-1 border-t border-[#EBEBEA]" />
+              <div className="my-1 border-t border-[var(--border-hairline)]" />
               <button
                 type="button"
                 role="menuitem"
@@ -432,7 +604,7 @@ export function BlockCard({
                   setGripMenuOpen(false);
                   onDelete(block.id);
                 }}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[#D44C47] hover:bg-[#FDF2F2]"
+                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-[var(--danger)] hover:bg-[var(--danger-bg)]"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Delete
@@ -449,8 +621,8 @@ export function BlockCard({
           onClick={() => onToggleSettings({ blockId: block.id })}
           className={`flex h-5 w-5 items-center justify-center rounded transition-colors ${
             isSettingsActive
-              ? 'bg-[#F5F5F4] text-[#37352F]'
-              : 'text-[#9B9A97] hover:bg-[#F5F5F4] hover:text-[#37352F]'
+              ? 'bg-[var(--surface-hover)] text-[var(--text-primary)]'
+              : 'text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
           }`}
         >
           <Settings className="h-3.5 w-3.5" />
@@ -470,16 +642,36 @@ export function BlockCard({
             setInsertQuery('');
             setInsertActiveIndex(0);
           }}
-          className="rounded p-1 text-[#9B9A97] hover:bg-[#F5F5F4] hover:text-[#37352F]"
+          className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
         >
           <Plus className="h-3.5 w-3.5" />
         </button>
+        {canAddBeside && onAddBeside && (
+          <button
+            type="button"
+            aria-label="Add block beside"
+            onClick={() => onAddBeside(index)}
+            className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+          >
+            <Columns2 className="h-3.5 w-3.5" />
+          </button>
+        )}
+        {inMultiColRow && onUnstackFromRow && (
+          <button
+            type="button"
+            aria-label="Unstack from row"
+            onClick={() => onUnstackFromRow(block.id)}
+            className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+          >
+            <Unlink className="h-3.5 w-3.5" />
+          </button>
+        )}
         <button
           type="button"
           aria-label="Move block up"
           disabled={index === 0}
           onClick={() => onMove(index, -1)}
-          className="rounded p-1 text-[#9B9A97] hover:bg-[#F5F5F4] hover:text-[#37352F] disabled:opacity-30"
+          className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
         >
           <ArrowUp className="h-3.5 w-3.5" />
         </button>
@@ -488,7 +680,7 @@ export function BlockCard({
           aria-label="Move block down"
           disabled={index === totalBlocks - 1}
           onClick={() => onMove(index, 1)}
-          className="rounded p-1 text-[#9B9A97] hover:bg-[#F5F5F4] hover:text-[#37352F] disabled:opacity-30"
+          className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
         >
           <ArrowDown className="h-3.5 w-3.5" />
         </button>
@@ -496,7 +688,7 @@ export function BlockCard({
           type="button"
           aria-label="Block settings"
           onClick={() => onToggleSettings({ blockId: block.id })}
-          className="rounded p-1 text-[#9B9A97] hover:bg-[#F5F5F4] hover:text-[#37352F]"
+          className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
         >
           <Settings className="h-3.5 w-3.5" />
         </button>
@@ -504,7 +696,7 @@ export function BlockCard({
           type="button"
           aria-label="Delete block"
           onClick={() => onDelete(block.id)}
-          className="rounded p-1 text-[#9B9A97] hover:bg-[#FDF2F2] hover:text-[#D44C47]"
+          className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger)]"
         >
           <Trash2 className="h-3.5 w-3.5" />
         </button>
@@ -519,7 +711,7 @@ export function BlockCard({
             onChange={(e) => handleLabelChange(e.target.value)}
             onKeyDown={handleSlashKeyDown}
             placeholder="Heading"
-            className="w-full bg-transparent text-[22px] font-bold tracking-[-0.02em] text-[#37352F] placeholder:text-[#D3D1CB] focus:outline-none"
+            className="w-full bg-transparent text-[22px] font-bold tracking-[-0.02em] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/60 focus:outline-none"
           />
           {isSlashActive && (
             <div className="relative">
@@ -554,7 +746,7 @@ export function BlockCard({
             onChange={(e) => handleLabelChange(e.target.value)}
             onKeyDown={handleSlashKeyDown}
             placeholder="Write text or {{ values.key }}... (type '/' for blocks)"
-            className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-[#787774] placeholder:text-[#C4C3BF] focus:outline-none"
+            className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
           />
           {isSlashActive && (
             <div className="relative">
@@ -580,7 +772,65 @@ export function BlockCard({
 
       {block.type === 'divider' && (
         <div className="py-2">
-          <hr className="border-t border-[#EBEBEA]" />
+          <hr className="border-t border-[var(--border-hairline)]" />
+        </div>
+      )}
+
+      {block.type === 'page_break' && (
+        <div className="flex items-center gap-3 py-2.5">
+          <span className="h-px flex-1 bg-[var(--border-hairline)]" />
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-input)] bg-[var(--surface-subtle)] px-3 py-1 text-[12px] text-[var(--text-secondary)]"
+          >
+            <Scissors className="h-3 w-3 shrink-0 text-[var(--text-tertiary)]" />
+            <span className="shrink-0 font-medium text-[var(--text-tertiary)]">
+              Page Break ·
+            </span>
+            <input
+              type="text"
+              value={block.label}
+              onChange={(e) => handleLabelChange(e.target.value)}
+              placeholder="Next step"
+              aria-label="Step label"
+              size={Math.max(9, Math.min(28, (block.label || 'Next step').length + 1))}
+              className="min-w-[64px] bg-transparent text-[12px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
+            />
+          </div>
+          <span className="h-px flex-1 bg-[var(--border-hairline)]" />
+        </div>
+      )}
+
+      {block.type === 'callout' && (
+        <div
+          className={`flex items-start gap-2.5 rounded-lg border px-3.5 py-3 ${
+            CALLOUT_TONE_CLASSES[block.calloutTone ?? 'info']
+          }`}
+        >
+          <input
+            type="text"
+            maxLength={8}
+            value={block.calloutIcon ?? '💡'}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) =>
+              onUpdate(block.id, (prev) => ({
+                ...prev,
+                calloutIcon: e.target.value,
+              }))
+            }
+            aria-label="Callout icon"
+            className="mt-0.5 h-6 w-7 shrink-0 rounded bg-transparent text-center text-[17px] leading-none focus:bg-[var(--surface-canvas)]/70 focus:outline-none"
+          />
+          <textarea
+            rows={Math.max(
+              1,
+              Math.min(5, Math.ceil((block.label.length || 1) / 64))
+            )}
+            value={block.label}
+            onChange={(e) => handleLabelChange(e.target.value)}
+            placeholder="Write a callout note or {{ values.key }}..."
+            className="min-w-0 flex-1 resize-none bg-transparent text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none"
+          />
         </div>
       )}
 
@@ -596,10 +846,12 @@ export function BlockCard({
                 onChange={(e) => handleLabelChange(e.target.value)}
                 onKeyDown={handleSlashKeyDown}
                 placeholder="Type a question..."
-                className="w-full bg-transparent text-[15px] font-medium text-[#37352F] placeholder:text-[#C4C3BF] focus:outline-none"
+                className="w-full bg-transparent text-[15px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
               />
               {block.required && (
-                <span className="text-[15px] font-medium text-[#D44C47]">*</span>
+                <span className="text-[15px] font-medium text-[var(--danger)]">
+                  *
+                </span>
               )}
             </div>
             {isSlashActive && (
@@ -622,25 +874,37 @@ export function BlockCard({
               </div>
             )}
           </div>
-          <input
-            type="text"
-            value={block.placeholder ?? ''}
-            onChange={(e) =>
-              onUpdate(block.id, (prev) => ({
-                ...prev,
-                placeholder: e.target.value || undefined,
-              }))
-            }
-            placeholder={
-              block.type === 'email'
-                ? 'name@example.com'
-                : block.type === 'number'
-                  ? '0'
-                  : 'Type placeholder text...'
-            }
-            aria-label={`${block.label || block.type} placeholder`}
-            className="h-10 w-full rounded-md border border-[#DFDFDE] bg-white px-3 text-[14px] text-[#9B9A97] placeholder:text-[#C4C3BF] shadow-[0_1px_1px_rgba(0,0,0,0.02)] focus:border-[#37352F] focus:text-[#37352F] focus:outline-none"
-          />
+          <div className="flex h-10 w-full items-center overflow-hidden rounded-md border border-[var(--border-input)] bg-[var(--surface-canvas)] shadow-[0_1px_1px_rgba(0,0,0,0.02)] focus-within:border-[var(--text-primary)]">
+            {block.prefix && (
+              <span className="flex h-full shrink-0 items-center border-r border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-2.5 text-[13px] text-[var(--text-secondary)]">
+                {block.prefix}
+              </span>
+            )}
+            <input
+              type="text"
+              value={block.placeholder ?? ''}
+              onChange={(e) =>
+                onUpdate(block.id, (prev) => ({
+                  ...prev,
+                  placeholder: e.target.value || undefined,
+                }))
+              }
+              placeholder={
+                block.type === 'email'
+                  ? 'name@example.com'
+                  : block.type === 'number'
+                    ? '0'
+                    : 'Type placeholder text...'
+              }
+              aria-label={`${block.label || block.type} placeholder`}
+              className="h-full min-w-0 flex-1 bg-transparent px-3 text-[14px] text-[var(--text-tertiary)] placeholder:text-[var(--text-tertiary)]/70 focus:text-[var(--text-primary)] focus:outline-none"
+            />
+            {block.suffix && (
+              <span className="flex h-full shrink-0 items-center border-l border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-2.5 text-[13px] text-[var(--text-secondary)]">
+                {block.suffix}
+              </span>
+            )}
+          </div>
         </div>
       )}
 
@@ -652,13 +916,15 @@ export function BlockCard({
               value={block.label}
               onChange={(e) => handleLabelChange(e.target.value)}
               placeholder="Type a question..."
-              className="w-full bg-transparent text-[15px] font-medium text-[#37352F] placeholder:text-[#C4C3BF] focus:outline-none"
+              className="w-full bg-transparent text-[15px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
             />
             {block.required && (
-              <span className="text-[15px] font-medium text-[#D44C47]">*</span>
+              <span className="text-[15px] font-medium text-[var(--danger)]">
+                *
+              </span>
             )}
           </div>
-          <div className="min-h-[84px] w-full rounded-md border border-[#DFDFDE] bg-white px-3 py-2.5 text-[14px] text-[#C4C3BF] shadow-[0_1px_1px_rgba(0,0,0,0.02)]">
+          <div className="min-h-[84px] w-full rounded-md border border-[var(--border-input)] bg-[var(--surface-canvas)] px-3 py-2.5 text-[14px] text-[var(--text-tertiary)]/80 shadow-[0_1px_1px_rgba(0,0,0,0.02)]">
             {block.placeholder || 'Type your detailed answer...'}
           </div>
         </div>
@@ -672,16 +938,294 @@ export function BlockCard({
               value={block.label}
               onChange={(e) => handleLabelChange(e.target.value)}
               placeholder="Date question..."
-              className="w-full bg-transparent text-[15px] font-medium text-[#37352F] placeholder:text-[#C4C3BF] focus:outline-none"
+              className="w-full bg-transparent text-[15px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
             />
             {block.required && (
-              <span className="text-[15px] font-medium text-[#D44C47]">*</span>
+              <span className="text-[15px] font-medium text-[var(--danger)]">
+                *
+              </span>
             )}
           </div>
-          <div className="flex h-10 w-full max-w-[260px] items-center justify-between rounded-md border border-[#DFDFDE] bg-white px-3 text-[14px] text-[#B4B4B0] shadow-[0_1px_1px_rgba(0,0,0,0.02)]">
+          <div className="flex h-10 w-full max-w-[260px] items-center justify-between rounded-md border border-[var(--border-input)] bg-[var(--surface-canvas)] px-3 text-[14px] text-[var(--text-tertiary)] shadow-[0_1px_1px_rgba(0,0,0,0.02)]">
             <span>{block.placeholder || 'YYYY-MM-DD'}</span>
-            <Calendar className="h-4 w-4 text-[#9B9A97]" />
+            <Calendar className="h-4 w-4 text-[var(--text-tertiary)]" />
           </div>
+        </div>
+      )}
+
+      {block.type === 'file' && (
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              value={block.label}
+              onChange={(e) => handleLabelChange(e.target.value)}
+              placeholder="File upload question..."
+              className="w-full bg-transparent text-[15px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
+            />
+            {block.required && (
+              <span className="text-[15px] font-medium text-[var(--danger)]">
+                *
+              </span>
+            )}
+          </div>
+          <div
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSettings({ blockId: block.id });
+            }}
+            className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-md border border-dashed border-[var(--border-input)] bg-[var(--surface-subtle)] px-4 py-4 text-center transition-colors hover:border-[var(--text-tertiary)]"
+          >
+            <Upload className="h-4 w-4 text-[var(--text-tertiary)]" />
+            <span className="text-[13px] text-[var(--text-secondary)]">
+              Click or drop a file to upload
+            </span>
+            <span className="font-mono text-[11px] text-[var(--text-tertiary)]">
+              {block.accept ? block.accept : 'Any file'} · max{' '}
+              {block.maxFileSizeMb ?? 5} MB
+            </span>
+          </div>
+        </div>
+      )}
+
+      {block.type === 'signature' && (
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              value={block.label}
+              onChange={(e) => handleLabelChange(e.target.value)}
+              placeholder="Signature label..."
+              className="w-full bg-transparent text-[15px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
+            />
+            {block.required && (
+              <span className="text-[15px] font-medium text-[var(--danger)]">
+                *
+              </span>
+            )}
+          </div>
+          <div className="flex h-24 w-full flex-col justify-end rounded-md border border-[var(--border-input)] bg-[var(--surface-subtle)] px-4 pb-3">
+            <div className="flex items-center justify-between border-b border-dashed border-[var(--border-input)] pb-1">
+              <span className="inline-flex items-center gap-1.5 text-[13px] italic text-[var(--text-tertiary)]">
+                <PenTool className="h-3.5 w-3.5" />
+                Sign here
+              </span>
+              <span className="font-mono text-[10px] text-[var(--text-tertiary)]">
+                draw pad
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {(block.type === 'radio' || block.type === 'multiselect') && (
+        <div className="space-y-2">
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              value={block.label}
+              onChange={(e) => handleLabelChange(e.target.value)}
+              placeholder={
+                block.type === 'radio'
+                  ? 'Single-choice question...'
+                  : 'Multi-choice question...'
+              }
+              className="w-full bg-transparent text-[15px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
+            />
+            {block.required && (
+              <span className="text-[15px] font-medium text-[var(--danger)]">
+                *
+              </span>
+            )}
+          </div>
+
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="space-y-1.5"
+          >
+            {options.map((opt, optIdx) => (
+              <div
+                key={optIdx}
+                className="group/opt flex items-center gap-2.5 rounded-md border border-[var(--border-input)] bg-[var(--surface-canvas)] px-2.5 py-2 shadow-[0_1px_1px_rgba(0,0,0,0.02)] transition-colors focus-within:border-[var(--text-primary)]"
+              >
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] border border-[var(--border-input)] bg-[var(--surface-subtle)] font-mono text-[11px] font-medium text-[var(--text-secondary)]">
+                  {getOptionKeycap(optIdx)}
+                </span>
+                <input
+                  type="text"
+                  value={opt.label}
+                  onChange={(e) =>
+                    handleInlineUpdateOption(optIdx, e.target.value)
+                  }
+                  placeholder={`Option ${optIdx + 1}`}
+                  aria-label={`Option ${optIdx + 1}`}
+                  className="min-w-0 flex-1 bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
+                />
+                {block.type === 'multiselect' && (
+                  <CheckSquare className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]/55" />
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleInlineRemoveOption(optIdx)}
+                  aria-label={`Remove option ${optIdx + 1}`}
+                  className="rounded p-0.5 text-[var(--text-tertiary)] opacity-0 transition-opacity hover:text-[var(--danger)] group-hover/opt:opacity-100 focus:opacity-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+
+            {block.allowOther && (
+              <div className="flex items-center gap-2.5 rounded-md border border-dashed border-[var(--border-input)] bg-[var(--surface-subtle)] px-2.5 py-2 text-[13.5px] text-[var(--text-tertiary)]">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] border border-[var(--border-input)] bg-[var(--surface-canvas)] font-mono text-[11px] font-medium text-[var(--text-tertiary)]">
+                  {getOptionKeycap(options.length)}
+                </span>
+                <span className="italic">Other…</span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleInlineAddOption}
+              className="inline-flex items-center gap-1 pt-0.5 text-[12px] text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)]"
+            >
+              <Plus className="h-3 w-3" />
+              Add option
+            </button>
+          </div>
+        </div>
+      )}
+
+      {block.type === 'select' && (
+        <div className="space-y-2">
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              value={block.label}
+              onChange={(e) => handleLabelChange(e.target.value)}
+              placeholder="Dropdown question..."
+              className="w-full bg-transparent text-[15px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
+            />
+            {block.required && (
+              <span className="text-[15px] font-medium text-[var(--danger)]">
+                *
+              </span>
+            )}
+          </div>
+
+          <div className="flex h-10 w-full items-center justify-between rounded-md border border-[var(--border-input)] bg-[var(--surface-canvas)] px-3 text-[14px] text-[var(--text-tertiary)] shadow-[0_1px_1px_rgba(0,0,0,0.02)]">
+            <span className="truncate">
+              {options.length > 0
+                ? options[0].label
+                : 'Select an option...'}
+            </span>
+            <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
+          </div>
+
+          {/* Inline quick-edit options */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="space-y-1 pl-1"
+          >
+            {options.map((opt, optIdx) => (
+              <div
+                key={optIdx}
+                className="group/opt flex items-center gap-2"
+              >
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--border-input)]" />
+                <input
+                  type="text"
+                  value={opt.label}
+                  onChange={(e) =>
+                    handleInlineUpdateOption(optIdx, e.target.value)
+                  }
+                  placeholder={`Option ${optIdx + 1}`}
+                  aria-label={`Option ${optIdx + 1}`}
+                  className="flex-1 bg-transparent py-0.5 text-[13px] text-[var(--text-secondary)] placeholder:text-[var(--text-tertiary)]/75 focus:text-[var(--text-primary)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleInlineRemoveOption(optIdx)}
+                  aria-label={`Remove option ${optIdx + 1}`}
+                  className="rounded p-0.5 text-[var(--text-tertiary)] opacity-0 transition-opacity hover:text-[var(--danger)] group-hover/opt:opacity-100 focus:opacity-100"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={handleInlineAddOption}
+              className="inline-flex items-center gap-1 pt-0.5 text-[12px] text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-primary)]"
+            >
+              <Plus className="h-3 w-3" />
+              Add option
+            </button>
+          </div>
+        </div>
+      )}
+
+      {block.type === 'combobox' && (
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              value={block.label}
+              onChange={(e) => handleLabelChange(e.target.value)}
+              placeholder="Async combobox question..."
+              className="w-full bg-transparent text-[15px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
+            />
+            {block.required && (
+              <span className="text-[15px] font-medium text-[var(--danger)]">
+                *
+              </span>
+            )}
+          </div>
+          <div className="flex h-10 w-full items-center gap-2 rounded-md border border-[var(--border-input)] bg-[var(--surface-canvas)] px-3 shadow-[0_1px_1px_rgba(0,0,0,0.02)] focus-within:border-[var(--text-primary)]">
+            <Search className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
+            <input
+              type="text"
+              value={block.placeholder ?? ''}
+              onChange={(e) =>
+                onUpdate(block.id, (prev) => ({
+                  ...prev,
+                  placeholder: e.target.value || undefined,
+                }))
+              }
+              placeholder="Start typing to search..."
+              aria-label={`${block.label || 'Combobox'} placeholder`}
+              className="min-w-0 flex-1 bg-transparent text-[14px] text-[var(--text-tertiary)] placeholder:text-[var(--text-tertiary)]/70 focus:text-[var(--text-primary)] focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSettings({ blockId: block.id });
+              }}
+              title="Configure server action"
+              className="shrink-0 rounded border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-input)] hover:text-[var(--text-primary)]"
+            >
+              ⚡ action: {block.actionName?.trim() || 'unset'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {block.type === 'checkbox' && (
+        <div className="flex items-center gap-2.5 py-0.5">
+          <span className="flex h-4 w-4 shrink-0 rounded-[4px] border border-[var(--border-input)] bg-[var(--surface-canvas)]" />
+          <input
+            type="text"
+            value={block.label}
+            onChange={(e) => handleLabelChange(e.target.value)}
+            placeholder="Checkbox label..."
+            className="w-full bg-transparent text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
+          />
+          {block.required && (
+            <span className="text-[15px] font-medium text-[var(--danger)]">
+              *
+            </span>
+          )}
         </div>
       )}
 
@@ -693,10 +1237,12 @@ export function BlockCard({
               value={block.label}
               onChange={(e) => handleLabelChange(e.target.value)}
               placeholder="Rating question..."
-              className="w-full bg-transparent text-[15px] font-medium text-[#37352F] placeholder:text-[#C4C3BF] focus:outline-none"
+              className="w-full bg-transparent text-[15px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
             />
             {block.required && (
-              <span className="text-[15px] font-medium text-[#D44C47]">*</span>
+              <span className="text-[15px] font-medium text-[var(--danger)]">
+                *
+              </span>
             )}
           </div>
           <div
@@ -714,13 +1260,13 @@ export function BlockCard({
                   onToggleSettings({ blockId: block.id });
                 }}
                 aria-label={`${n} stars preview`}
-                className="rounded p-0.5 text-[#DFDFDE] transition-colors hover:text-[#37352F]"
+                className="rounded p-0.5 text-[var(--border-input)] transition-colors hover:text-[var(--text-primary)]"
               >
                 <Star
                   className={`h-6 w-6 transition-colors ${
                     n <= hoverStar
-                      ? 'fill-[#37352F] text-[#37352F]'
-                      : 'text-[#C4C3BF]'
+                      ? 'fill-[var(--text-primary)] text-[var(--text-primary)]'
+                      : 'text-[var(--text-tertiary)]/65'
                   }`}
                 />
               </button>
@@ -729,86 +1275,215 @@ export function BlockCard({
         </div>
       )}
 
-      {block.type === 'select' && (
+      {block.type === 'scale' && (
         <div className="space-y-2">
           <div className="flex items-center gap-1">
             <input
               type="text"
               value={block.label}
               onChange={(e) => handleLabelChange(e.target.value)}
-              placeholder="Dropdown question..."
-              className="w-full bg-transparent text-[15px] font-medium text-[#37352F] placeholder:text-[#C4C3BF] focus:outline-none"
+              placeholder="Scale question..."
+              className="w-full bg-transparent text-[15px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
             />
             {block.required && (
-              <span className="text-[15px] font-medium text-[#D44C47]">*</span>
+              <span className="text-[15px] font-medium text-[var(--danger)]">
+                *
+              </span>
             )}
           </div>
-
-          <div className="flex h-10 w-full items-center justify-between rounded-md border border-[#DFDFDE] bg-white px-3 text-[14px] text-[#9B9A97] shadow-[0_1px_1px_rgba(0,0,0,0.02)]">
-            <span className="truncate">
-              {options.length > 0
-                ? options[0].label
-                : 'Select an option...'}
-            </span>
-            <ChevronDown className="h-4 w-4 shrink-0 text-[#9B9A97]" />
-          </div>
-
-          {/* Inline quick-edit options */}
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="space-y-1 pl-1"
-          >
-            {options.map((opt, optIdx) => (
-              <div
-                key={optIdx}
-                className="group/opt flex items-center gap-2"
-              >
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#DFDFDE]" />
-                <input
-                  type="text"
-                  value={opt.label}
-                  onChange={(e) =>
-                    handleInlineUpdateOption(optIdx, e.target.value)
-                  }
-                  placeholder={`Option ${optIdx + 1}`}
-                  aria-label={`Option ${optIdx + 1}`}
-                  className="flex-1 bg-transparent py-0.5 text-[13px] text-[#787774] placeholder:text-[#C4C3BF] focus:text-[#37352F] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleInlineRemoveOption(optIdx)}
-                  aria-label={`Remove option ${optIdx + 1}`}
-                  className="rounded p-0.5 text-[#C4C3BF] opacity-0 transition-opacity hover:text-[#D44C47] group-hover/opt:opacity-100 focus:opacity-100"
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap gap-1">
+              {scaleSteps.map((stepVal) => (
+                <span
+                  key={stepVal}
+                  className="flex h-9 min-w-[34px] flex-1 items-center justify-center rounded-md border border-[var(--border-input)] bg-[var(--surface-canvas)] font-mono text-[12.5px] text-[var(--text-secondary)] shadow-[0_1px_1px_rgba(0,0,0,0.02)]"
                 >
-                  <X className="h-3 w-3" />
-                </button>
+                  {stepVal}
+                </span>
+              ))}
+            </div>
+            {(block.minLabel || block.maxLabel) && (
+              <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-tertiary)]">
+                <span>{block.minLabel ?? ''}</span>
+                <span>{block.maxLabel ?? ''}</span>
               </div>
-            ))}
-            <button
-              type="button"
-              onClick={handleInlineAddOption}
-              className="inline-flex items-center gap-1 pt-0.5 text-[12px] text-[#9B9A97] transition-colors hover:text-[#37352F]"
-            >
-              <Plus className="h-3 w-3" />
-              Add option
-            </button>
+            )}
           </div>
         </div>
       )}
 
-      {block.type === 'checkbox' && (
-        <div className="flex items-center gap-2.5 py-0.5">
-          <span className="flex h-4 w-4 shrink-0 rounded-[4px] border border-[#DFDFDE] bg-white" />
+      {block.type === 'slider' && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-1">
+              <input
+                type="text"
+                value={block.label}
+                onChange={(e) => handleLabelChange(e.target.value)}
+                placeholder="Range slider question..."
+                className="w-full bg-transparent text-[15px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
+              />
+              {block.required && (
+                <span className="text-[15px] font-medium text-[var(--danger)]">
+                  *
+                </span>
+              )}
+            </div>
+            <span className="shrink-0 rounded bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[12px] font-medium tabular-nums text-[var(--text-primary)]">
+              {block.prefix ?? ''}
+              {sliderMid}
+              {block.suffix ?? ''}
+            </span>
+          </div>
+          <div className="space-y-1.5 pt-1">
+            <div className="relative flex h-4 items-center">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--border-hairline)]">
+                <div className="h-full w-1/2 rounded-full bg-[var(--accent-ink)]" />
+              </div>
+              <span
+                aria-hidden="true"
+                className="absolute left-1/2 h-4 w-4 -translate-x-1/2 rounded-full border-2 border-[var(--accent-ink)] bg-[var(--surface-canvas)] shadow-xs"
+              />
+            </div>
+            <div className="flex items-center justify-between font-mono text-[11px] text-[var(--text-tertiary)]">
+              <span>
+                {block.prefix ?? ''}
+                {sliderMin}
+                {block.suffix ?? ''}
+              </span>
+              {block.step ? <span>step {block.step}</span> : null}
+              <span>
+                {block.prefix ?? ''}
+                {sliderMax}
+                {block.suffix ?? ''}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {block.type === 'markdown' && (
+        <div className="space-y-1.5">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex items-center justify-between"
+          >
+            <span className="font-mono text-[10.5px] uppercase tracking-wider text-[var(--text-tertiary)]">
+              Markdown
+            </span>
+            <button
+              type="button"
+              onClick={() => setMarkdownPreview((prev) => !prev)}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+            >
+              {markdownPreview ? (
+                <>
+                  <Pencil className="h-3 w-3" />
+                  Edit
+                </>
+              ) : (
+                <>
+                  <Eye className="h-3 w-3" />
+                  Preview
+                </>
+              )}
+            </button>
+          </div>
+          {markdownPreview ? (
+            <div
+              onClick={(e) => {
+                e.stopPropagation();
+                setMarkdownPreview(false);
+              }}
+              title="Click to edit markdown"
+              className="cursor-text rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)]/50 px-3.5 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)] [&_a]:text-[var(--accent-blue)] [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--border-input)] [&_blockquote]:pl-3 [&_blockquote]:italic [&_code]:rounded [&_code]:bg-[var(--surface-hover)] [&_code]:px-1 [&_code]:font-mono [&_code]:text-[12px] [&_h1]:mb-1.5 [&_h1]:text-[18px] [&_h1]:font-bold [&_h2]:mb-1 [&_h2]:text-[16px] [&_h2]:font-semibold [&_h3]:mb-1 [&_h3]:text-[14.5px] [&_h3]:font-semibold [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-1 [&_table]:my-2 [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-[var(--border-hairline)] [&_td]:px-2.5 [&_td]:py-1.5 [&_td]:text-[13px] [&_th]:border [&_th]:border-[var(--border-hairline)] [&_th]:bg-[var(--surface-subtle)] [&_th]:px-2.5 [&_th]:py-1.5 [&_th]:text-left [&_th]:text-[12px] [&_th]:font-medium [&_ul]:list-disc [&_ul]:pl-5"
+              dangerouslySetInnerHTML={{
+                __html:
+                  renderedMarkdownHtml ||
+                  '<p class="text-[var(--text-tertiary)]">Empty markdown block</p>',
+              }}
+            />
+          ) : (
+            <textarea
+              rows={Math.max(
+                3,
+                Math.min(10, (block.label || '').split('\n').length + 1)
+              )}
+              value={block.label}
+              onChange={(e) => handleLabelChange(e.target.value)}
+              placeholder="Write Markdown, GFM tables, or {{ values.key }}..."
+              className="w-full resize-y rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-3 py-2 font-mono text-[12.5px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:border-[var(--text-primary)] focus:outline-none"
+            />
+          )}
+        </div>
+      )}
+
+      {block.type === 'image' && (
+        <div className="space-y-1.5">
+          {isSafeImagePreviewUrl(block.mediaUrl) ? (
+            <div className="overflow-hidden rounded-md border border-[var(--border-hairline)] bg-[var(--surface-subtle)]">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={block.mediaUrl}
+                alt={block.label || 'Form image'}
+                className="max-h-72 w-full object-contain"
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSettings({ blockId: block.id });
+              }}
+              className="flex w-full items-center justify-center gap-2 rounded-md border border-dashed border-[var(--border-input)] bg-[var(--surface-subtle)] px-4 py-7 text-[13px] text-[var(--text-tertiary)] transition-colors hover:border-[var(--text-tertiary)] hover:text-[var(--text-secondary)]"
+            >
+              <ImageIcon className="h-4 w-4" />
+              <span>Add an image URL in settings</span>
+            </button>
+          )}
           <input
             type="text"
             value={block.label}
             onChange={(e) => handleLabelChange(e.target.value)}
-            placeholder="Checkbox label..."
-            className="w-full bg-transparent text-[15px] text-[#37352F] placeholder:text-[#C4C3BF] focus:outline-none"
+            placeholder="Optional caption or alt text..."
+            className="w-full bg-transparent text-[13px] text-[var(--text-secondary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
           />
-          {block.required && (
-            <span className="text-[15px] font-medium text-[#D44C47]">*</span>
-          )}
+        </div>
+      )}
+
+      {block.type === 'embed' && (
+        <div className="space-y-1.5">
+          <input
+            type="text"
+            value={block.label}
+            onChange={(e) => handleLabelChange(e.target.value)}
+            placeholder="Embed title..."
+            className="w-full bg-transparent text-[14px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSettings({ blockId: block.id });
+            }}
+            className="flex w-full items-center justify-between gap-3 rounded-md border border-[var(--border-input)] bg-[var(--surface-subtle)] px-3.5 py-4 text-left transition-colors hover:border-[var(--text-tertiary)]"
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <Globe className="h-4 w-4 shrink-0 text-[var(--text-tertiary)]" />
+              <div className="min-w-0">
+                <div className="truncate font-mono text-[12.5px] text-[var(--text-primary)]">
+                  {block.mediaUrl?.trim() || 'Add an embed URL in settings'}
+                </div>
+                <div className="text-[11px] text-[var(--text-tertiary)]">
+                  Sandboxed iframe preview · renders live on form page
+                </div>
+              </div>
+            </div>
+            <span className="shrink-0 rounded border border-[var(--border-hairline)] bg-[var(--surface-canvas)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-tertiary)]">
+              {block.embedHeight ?? 360}px
+            </span>
+          </button>
         </div>
       )}
 
@@ -819,10 +1494,10 @@ export function BlockCard({
             value={block.label}
             onChange={(e) => handleLabelChange(e.target.value)}
             placeholder="Computed summary label..."
-            className="w-full bg-transparent text-[15px] font-medium text-[#37352F] placeholder:text-[#C4C3BF] focus:outline-none"
+            className="w-full bg-transparent text-[15px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
           />
-          <div className="flex min-w-0 items-baseline justify-between gap-4 border-y border-[#EBEBEA] py-2.5">
-            <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[12px] text-[#9B9A97]">
+          <div className="flex min-w-0 items-baseline justify-between gap-4 border-y border-[var(--border-hairline)] py-2.5">
+            <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[12px] text-[var(--text-tertiary)]">
               <span className="shrink-0 italic">fx</span>
               <span
                 className="max-w-full truncate"
@@ -832,20 +1507,24 @@ export function BlockCard({
               </span>
             </span>
             <span
-              className="max-w-[45%] shrink-0 truncate font-mono text-[14px] font-medium tabular-nums text-[#37352F]"
+              className="max-w-[45%] shrink-0 truncate font-mono text-[14px] font-medium tabular-nums text-[var(--text-primary)]"
               title={block.placeholder?.trim() || `= ${block.expression || '0'}`}
             >
+              {block.prefix ?? ''}
               {block.placeholder?.trim() || `= ${block.expression || '0'}`}
+              {block.suffix ?? ''}
             </span>
           </div>
         </div>
       )}
 
       {block.type === 'hidden' && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-[#DFDFDE] bg-[#FBFBFB] px-3 py-2 text-[13px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed border-[var(--border-input)] bg-[var(--surface-subtle)] px-3 py-2 text-[13px]">
           <div className="flex min-w-0 items-center gap-2">
-            <EyeOff className="h-3.5 w-3.5 shrink-0 text-[#9B9A97]" />
-            <span className="text-[12px] text-[#9B9A97]">Hidden ·</span>
+            <EyeOff className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
+            <span className="text-[12px] text-[var(--text-tertiary)]">
+              Hidden ·
+            </span>
             <input
               type="text"
               value={block.key}
@@ -858,7 +1537,7 @@ export function BlockCard({
               }
               aria-label="Hidden field key"
               placeholder="utm_source"
-              className="w-36 min-w-0 bg-transparent font-mono text-[12.5px] font-medium text-[#37352F] placeholder:text-[#C4C3BF] focus:outline-none"
+              className="w-36 min-w-0 bg-transparent font-mono text-[12.5px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/70 focus:outline-none"
             />
           </div>
           <button
@@ -867,12 +1546,194 @@ export function BlockCard({
               e.stopPropagation();
               onToggleSettings({ blockId: block.id });
             }}
-            className="font-mono text-[11px] text-[#9B9A97] hover:text-[#37352F]"
+            className="font-mono text-[11px] text-[var(--text-tertiary)] hover:text-[var(--text-primary)]"
           >
             {block.defaultValue
               ? `default: "${block.defaultValue}"`
               : `?${block.key || 'key'}=`}
           </button>
+        </div>
+      )}
+
+      {block.type === 'section' && (
+        <div className="border-l-2 border-[var(--border-hairline)] pl-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--text-tertiary)]" />
+            <input
+              type="text"
+              value={block.label}
+              onChange={(e) => handleLabelChange(e.target.value)}
+              placeholder="Section title..."
+              className="min-w-[120px] flex-1 bg-transparent text-[16px] font-semibold tracking-[-0.01em] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/70 focus:outline-none"
+            />
+            {block.visibleIf && block.visibleIf.trim().length > 0 && (
+              <span
+                title={`if: ${block.visibleIf.trim()}`}
+                className="max-w-[200px] truncate rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-tertiary)]"
+              >
+                if: {block.visibleIf.trim()}
+              </span>
+            )}
+            {block.collapsible && (
+              <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-tertiary)]">
+                {block.defaultCollapsed ? 'collapsed' : 'collapsible'}
+              </span>
+            )}
+          </div>
+
+          <div className="mt-2 space-y-1.5">
+            {(block.children?.length ?? 0) === 0 ? (
+              <p className="py-1 text-[13px] text-[var(--text-tertiary)]">
+                Empty section — add fields below.
+              </p>
+            ) : (
+              (block.children ?? []).map((child, childIdx) => {
+                const isChildSelected =
+                  isInspectorOpen &&
+                  selection?.blockId === block.id &&
+                  selection.childId === child.id;
+
+                return (
+                  <div
+                    key={child.id}
+                    data-child-id={child.id}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenChildSettings(block.id, child.id);
+                    }}
+                    className={`group/child flex items-center justify-between gap-2 rounded-md py-1.5 transition-colors ${
+                      isChildSelected
+                        ? 'bg-[var(--surface-hover)] -mx-2 px-2'
+                        : 'hover:bg-[var(--surface-subtle)] -mx-2 px-2'
+                    }`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <span className="shrink-0 text-[var(--text-tertiary)]">
+                        <BlockTypeIcon
+                          type={child.type}
+                          className="h-3.5 w-3.5"
+                        />
+                      </span>
+                      <input
+                        type="text"
+                        value={child.label}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          onUpdateRepeaterChild(block.id, child.id, (prev) => ({
+                            ...prev,
+                            label: e.target.value,
+                          }))
+                        }
+                        placeholder={`${getCatalogItem(child.type).shortLabel} label`}
+                        className="min-w-0 flex-1 bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
+                      />
+                      {child.required && (
+                        <span className="text-[13px] text-[var(--danger)]">
+                          *
+                        </span>
+                      )}
+                      <span className="hidden shrink-0 font-mono text-[11px] text-[var(--text-tertiary)] sm:inline">
+                        {child.key}
+                      </span>
+                    </div>
+
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/child:opacity-100 focus-within:opacity-100"
+                    >
+                      <button
+                        type="button"
+                        title="Move field up"
+                        aria-label="Move section field up"
+                        disabled={childIdx === 0}
+                        onClick={() =>
+                          onMoveRepeaterChild(block.id, childIdx, -1)
+                        }
+                        className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Move field down"
+                        aria-label="Move section field down"
+                        disabled={
+                          childIdx === (block.children?.length ?? 0) - 1
+                        }
+                        onClick={() =>
+                          onMoveRepeaterChild(block.id, childIdx, 1)
+                        }
+                        className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Field settings"
+                        aria-label="Section field settings"
+                        onClick={() => onOpenChildSettings(block.id, child.id)}
+                        className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <Settings className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Remove field"
+                        aria-label="Remove section field"
+                        onClick={() =>
+                          onDeleteRepeaterChild(block.id, child.id)
+                        }
+                        className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger)]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+
+            {/* + Add field to section */}
+            <div onClick={(e) => e.stopPropagation()} className="relative pt-1">
+              <button
+                ref={sectionPickerAnchorRef}
+                type="button"
+                onClick={() => {
+                  setSectionPickerOpen((prev) => !prev);
+                  setSectionPickerQuery('');
+                  setSectionPickerIdx(0);
+                }}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[12px] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add field to section
+              </button>
+
+              {sectionPickerOpen && (
+                <div className="relative">
+                  <SlashCommandMenu
+                    query={sectionPickerQuery}
+                    activeIndex={sectionPickerIdx}
+                    allowedTypes={SECTION_CHILD_TYPES}
+                    anchorRef={sectionPickerAnchorRef}
+                    showSearchInput
+                    onQueryChange={setSectionPickerQuery}
+                    onHoverIndex={setSectionPickerIdx}
+                    onSelect={(childType) => {
+                      onAddRepeaterChild(block.id, childType);
+                      setSectionPickerOpen(false);
+                      setSectionPickerQuery('');
+                    }}
+                    onClose={() => {
+                      setSectionPickerOpen(false);
+                      setSectionPickerQuery('');
+                    }}
+                    headerLabel="Add to section"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -884,17 +1745,19 @@ export function BlockCard({
               value={block.label}
               onChange={(e) => handleLabelChange(e.target.value)}
               placeholder="Repeater group title..."
-              className="w-full bg-transparent text-[15px] font-medium text-[#37352F] placeholder:text-[#C4C3BF] focus:outline-none"
+              className="w-full bg-transparent text-[15px] font-medium text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
             />
             {block.required && (
-              <span className="text-[15px] font-medium text-[#D44C47]">*</span>
+              <span className="text-[15px] font-medium text-[var(--danger)]">
+                *
+              </span>
             )}
           </div>
 
           {/* Subtle left-accent indentation — NO heavy double-nested cards */}
-          <div className="mt-2 space-y-2 border-l-2 border-[#EBEBEA] pl-4">
+          <div className="mt-2 space-y-2 border-l-2 border-[var(--border-hairline)] pl-4">
             {(block.children?.length ?? 0) === 0 ? (
-              <p className="py-1 text-[13px] text-[#9B9A97]">
+              <p className="py-1 text-[13px] text-[var(--text-tertiary)]">
                 No repeating fields yet.
               </p>
             ) : (
@@ -914,12 +1777,12 @@ export function BlockCard({
                     }}
                     className={`group/child flex items-center justify-between gap-2 rounded-md py-1 transition-colors ${
                       isChildSelected
-                        ? 'bg-[#F5F5F4] -mx-2 px-2'
-                        : 'hover:bg-[#FBFBFB] -mx-2 px-2'
+                        ? 'bg-[var(--surface-hover)] -mx-2 px-2'
+                        : 'hover:bg-[var(--surface-subtle)] -mx-2 px-2'
                     }`}
                   >
                     <div className="flex min-w-0 flex-1 items-center gap-2">
-                      <span className="shrink-0 text-[#9B9A97]">
+                      <span className="shrink-0 text-[var(--text-tertiary)]">
                         <BlockTypeIcon
                           type={child.type}
                           className="h-3.5 w-3.5"
@@ -936,12 +1799,14 @@ export function BlockCard({
                           }))
                         }
                         placeholder="Child field label"
-                        className="min-w-0 flex-1 bg-transparent text-[14px] text-[#37352F] placeholder:text-[#C4C3BF] focus:outline-none"
+                        className="min-w-0 flex-1 bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
                       />
                       {child.required && (
-                        <span className="text-[13px] text-[#D44C47]">*</span>
+                        <span className="text-[13px] text-[var(--danger)]">
+                          *
+                        </span>
                       )}
-                      <span className="hidden shrink-0 font-mono text-[11px] text-[#9B9A97] sm:inline">
+                      <span className="hidden shrink-0 font-mono text-[11px] text-[var(--text-tertiary)] sm:inline">
                         {child.key}
                       </span>
                     </div>
@@ -958,7 +1823,7 @@ export function BlockCard({
                         onClick={() =>
                           onMoveRepeaterChild(block.id, childIdx, -1)
                         }
-                        className="rounded p-1 text-[#9B9A97] hover:bg-[#EBEBEA]/60 hover:text-[#37352F] disabled:opacity-30"
+                        className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
                       >
                         <ArrowUp className="h-3 w-3" />
                       </button>
@@ -972,7 +1837,7 @@ export function BlockCard({
                         onClick={() =>
                           onMoveRepeaterChild(block.id, childIdx, 1)
                         }
-                        className="rounded p-1 text-[#9B9A97] hover:bg-[#EBEBEA]/60 hover:text-[#37352F] disabled:opacity-30"
+                        className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-30"
                       >
                         <ArrowDown className="h-3 w-3" />
                       </button>
@@ -981,7 +1846,7 @@ export function BlockCard({
                         title="Child field settings"
                         aria-label="Child field settings"
                         onClick={() => onOpenChildSettings(block.id, child.id)}
-                        className="rounded p-1 text-[#9B9A97] hover:bg-[#EBEBEA]/60 hover:text-[#37352F]"
+                        className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
                       >
                         <Settings className="h-3 w-3" />
                       </button>
@@ -992,7 +1857,7 @@ export function BlockCard({
                         onClick={() =>
                           onDeleteRepeaterChild(block.id, child.id)
                         }
-                        className="rounded p-1 text-[#9B9A97] hover:bg-[#FDF2F2] hover:text-[#D44C47]"
+                        className="rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--danger-bg)] hover:text-[var(--danger)]"
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -1011,14 +1876,14 @@ export function BlockCard({
               <button
                 type="button"
                 onClick={() => setChildPickerOpen((prev) => !prev)}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[12px] text-[#9B9A97] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F]"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[12px] text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Add child field
               </button>
 
               {childPickerOpen && (
-                <div className="absolute left-0 top-full z-30 mt-1 w-52 overflow-hidden rounded-lg border border-[#DFDFDE] bg-white p-1 shadow-[0_8px_24px_rgba(15,15,15,0.08)]">
+                <div className="font-tally-sans absolute left-0 top-full z-30 mt-1 max-h-64 w-56 overflow-y-auto rounded-lg border border-[var(--border-input)] bg-[var(--surface-canvas)] p-1 shadow-[0_8px_24px_rgba(15,15,15,0.12)]">
                   {REPEATER_CHILD_TYPES.map((childType) => {
                     const meta = getCatalogItem(childType);
                     return (
@@ -1029,14 +1894,14 @@ export function BlockCard({
                           onAddRepeaterChild(block.id, childType);
                           setChildPickerOpen(false);
                         }}
-                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] text-[#37352F] hover:bg-[#F5F5F4]"
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
                       >
                         <BlockTypeIcon
                           type={childType}
-                          className="h-3.5 w-3.5 text-[#787774]"
+                          className="h-3.5 w-3.5 text-[var(--text-secondary)]"
                         />
                         <span>{meta.label}</span>
-                        <span className="ml-auto font-mono text-[10px] text-[#9B9A97]">
+                        <span className="ml-auto font-mono text-[10px] text-[var(--text-tertiary)]">
                           {childType}
                         </span>
                       </button>
@@ -1051,7 +1916,7 @@ export function BlockCard({
 
       {/* Whisper-quiet inline script metadata (NO colorful stacked pill boxes) */}
       {(showKeyHint || logicHint) && (
-        <div className="mt-1 flex max-w-full items-center gap-1.5 overflow-hidden font-mono text-[11px] text-[#9B9A97]">
+        <div className="mt-1 flex max-w-full items-center gap-1.5 overflow-hidden font-mono text-[11px] text-[var(--text-tertiary)]">
           {showKeyHint && (
             <button
               type="button"
@@ -1064,13 +1929,16 @@ export function BlockCard({
                 }
               }}
               title="Jump to references in client.js"
-              className="shrink-0 cursor-pointer text-left transition-colors hover:text-[#0070D7] hover:underline"
+              className="shrink-0 cursor-pointer text-left transition-colors hover:text-[var(--accent-blue)] hover:underline"
             >
               key: {block.key}
             </button>
           )}
           {showKeyHint && logicHint && (
-            <span aria-hidden="true" className="shrink-0 text-[#DFDFDE]">
+            <span
+              aria-hidden="true"
+              className="shrink-0 text-[var(--border-input)]"
+            >
               ·
             </span>
           )}
@@ -1082,7 +1950,7 @@ export function BlockCard({
                 onToggleSettings({ blockId: block.id });
               }}
               title={logicHint}
-              className="min-w-0 max-w-full truncate text-left transition-colors hover:text-[#787774]"
+              className="min-w-0 max-w-full truncate text-left transition-colors hover:text-[var(--text-secondary)]"
             >
               {logicHint}
             </button>
@@ -1092,10 +1960,7 @@ export function BlockCard({
 
       {/* Insert-below Slash Menu opened from gutter '+' */}
       {insertMenuOpen && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="relative"
-        >
+        <div onClick={(e) => e.stopPropagation()} className="relative">
           <SlashCommandMenu
             query={insertQuery}
             activeIndex={insertActiveIndex}

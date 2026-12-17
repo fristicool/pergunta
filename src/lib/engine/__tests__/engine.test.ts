@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { createForm, deleteForm, kvGet, kvSet } from '@/db/queries';
 import {
   SHOWCASE_BLOCKS,
   SHOWCASE_CLIENT_SCRIPT,
@@ -13,8 +15,13 @@ import {
   interpolateText,
   runClientHook,
   runClientHookAsync,
+  runReplExpressionAsync,
 } from '@/lib/engine';
 import {
+  computeWebhookSignature,
+  createInMemoryKvAdapter,
+  createKvAdapter,
+  runBeforeLoadAsync,
   runServerActionAsync,
   runServerScript,
   runServerScriptAsync,
@@ -237,6 +244,63 @@ describe('expression engine', () => {
       expect(res.values.total).toBe(121);
       expect(res.errors.broken).toBeTruthy();
       expect(Object.keys(res.errors)).toEqual(['broken']);
+    });
+
+    it('recursively computes derived values inside section blocks while keeping repeater children row-scoped', () => {
+      const blocks: Block[] = [
+        {
+          id: 'sec-1',
+          key: 'pricingSection',
+          type: 'section',
+          label: 'Pricing',
+          children: [
+            {
+              id: 'sec-comp',
+              key: 'netAmount',
+              type: 'computed',
+              label: 'Net',
+              expression: '(values.seats || 0) * 100',
+            },
+            {
+              id: 'sec-nested',
+              key: 'nestedSection',
+              type: 'section',
+              label: 'Nested',
+              children: [
+                {
+                  id: 'sec-comp-2',
+                  key: 'grossAmount',
+                  type: 'computed',
+                  label: 'Gross',
+                  expression: '(values.netAmount || 0) * 1.21',
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: 'rep-1',
+          key: 'rows',
+          type: 'repeater',
+          label: 'Rows',
+          children: [
+            {
+              id: 'rep-comp',
+              key: 'rowTotal',
+              type: 'computed',
+              label: 'Row Total',
+              expression: '999',
+            },
+          ],
+        },
+      ];
+
+      const res = computeDerivedValues(blocks, { seats: 4 });
+      expect(res.errors).toEqual({});
+      expect(res.values.netAmount).toBe(400);
+      expect(res.values.grossAmount).toBe(484);
+      // Repeater child computed block is NOT evaluated at top-level
+      expect(res.values.rowTotal).toBeUndefined();
     });
   });
 });
@@ -673,6 +737,122 @@ describe('client hook runner', () => {
       { values: {} }
     );
     expect(syncRes.error).toContain('form.callAction() requires an async hook');
+  });
+
+  it('supports onBlur, onDebouncedChange, onStepChange, UI commands (focus/scrollTo/goToPage), and callAction options', async () => {
+    const script = `
+      function onBlur(fieldKey, value, form) {
+        if (fieldKey === 'email' && !String(value || '').includes('@')) {
+          form.setError('email', 'Bad email');
+          form.focus('email');
+        }
+      }
+
+      async function onDebouncedChange(fieldKey, value, form) {
+        if (fieldKey === 'query') {
+          const items = await form.callAction(
+            'search',
+            { q: value },
+            { debounceMs: 250, cacheTtlMs: 10000 }
+          );
+          form.setOptions('result', items);
+        }
+      }
+
+      function onStepChange(fromStep, toStep, form) {
+        if (fromStep === 0 && toStep === 1 && !form.values.email) {
+          form.setError('email', 'Required');
+          form.scrollTo('email');
+          form.goToPage(0);
+          return false;
+        }
+        return true;
+      }
+    `;
+
+    const blurRes = runClientHook(script, 'onBlur', {
+      values: { email: 'not-an-email' },
+      fieldKey: 'email',
+      fieldValue: 'not-an-email',
+    });
+    expect(blurRes.error).toBeUndefined();
+    expect(blurRes.errors.email).toBe('Bad email');
+    expect(blurRes.uiCommands).toEqual([{ type: 'focus', key: 'email' }]);
+
+    let capturedOptions: unknown;
+    const debouncedRes = await runClientHookAsync(script, 'onDebouncedChange', {
+      values: { query: 'bru' },
+      fieldKey: 'query',
+      fieldValue: 'bru',
+      callAction: async (_name, _params, opts) => {
+        capturedOptions = opts;
+        return { ok: true, data: ['Brussels', 'Bruges'], durationMs: 5 };
+      },
+    });
+    expect(debouncedRes.error).toBeUndefined();
+    expect(capturedOptions).toEqual({ debounceMs: 250, cacheTtlMs: 10000 });
+    expect(debouncedRes.optionsOverrides.result).toEqual(['Brussels', 'Bruges']);
+
+    const blockedStep = runClientHook(script, 'onStepChange', {
+      values: { email: '' },
+      fromStep: 0,
+      toStep: 1,
+    });
+    expect(blockedStep.blocked).toBe(true);
+    expect(blockedStep.uiCommands).toEqual([
+      { type: 'scrollTo', key: 'email' },
+      { type: 'goToPage', page: 0 },
+    ]);
+
+    const allowedStep = runClientHook(script, 'onStepChange', {
+      values: { email: 'ada@example.com' },
+      fromStep: 0,
+      toStep: 1,
+    });
+    expect(allowedStep.blocked).toBe(false);
+  });
+
+  it('runReplExpressionAsync evaluates expressions, statement blocks, async callAction, and enforces sandbox', async () => {
+    const exprRes = await runReplExpressionAsync('values.qty * 100', {
+      values: { qty: 3 },
+    });
+    expect(exprRes.error).toBeUndefined();
+    expect(exprRes.result).toBe(300);
+
+    const stmtRes = await runReplExpressionAsync(
+      `const next = (form.values.qty || 0) + 2;
+       form.setValue('qty', next);
+       form.focus('qty');
+       console.log('updated qty', next);
+       return { qty: next };`,
+      { values: { qty: 3 } }
+    );
+    expect(stmtRes.error).toBeUndefined();
+    expect(stmtRes.result).toEqual({ qty: 5 });
+    expect(stmtRes.values.qty).toBe(5);
+    expect(stmtRes.uiCommands).toEqual([{ type: 'focus', key: 'qty' }]);
+    expect(stmtRes.logs[0]).toMatchObject({ hook: 'repl', args: ['updated qty', 5] });
+
+    const actionRepl = await runReplExpressionAsync(
+      `await form.callAction('ping', { n: 7 })`,
+      {
+        values: {},
+        callAction: async (name, params) => ({
+          ok: true,
+          data: `${name}:${params?.n}`,
+          durationMs: 3,
+        }),
+      }
+    );
+    expect(actionRepl.error).toBeUndefined();
+    expect(actionRepl.result).toBe('ping:7');
+    expect(actionRepl.actionCalls).toHaveLength(1);
+
+    const blockedRepl = await runReplExpressionAsync(
+      `({}).constructor.constructor('return process')()`,
+      { values: {} }
+    );
+    expect(blockedRepl.error).toMatch(/Blocked unsafe pattern/i);
   });
 });
 
@@ -1123,5 +1303,189 @@ describe('server script runner (node:vm)', () => {
     );
     expect(blockedIp.ok).toBe(false);
     expect(blockedIp.error).toMatch(/private or loopback/i);
+  });
+
+  it('supports ctx.kv read/set/incr/delete/list with sync & await ergonomics and dryRun SQLite isolation', async () => {
+    const form = createForm({
+      title: 'KV Engine Isolation Form',
+      description: '',
+      blocks: [],
+      clientScript: '',
+      serverScript: '',
+    });
+
+    try {
+      kvSet(form.id, 'seats_left', 10);
+
+      const script = `
+        async function onSubmit({ ctx }) {
+          const before = await ctx.kv.get('seats_left');
+          const after = ctx.kv.incr('seats_left', -3);
+          ctx.kv.set('last_buyer', 'Ada');
+          const all = ctx.kv.list();
+          const removed = ctx.kv.delete('last_buyer');
+          return { before, after, count: all.length, removed };
+        }
+      `;
+
+      // 1. dryRun: true reads from SQLite (10) but never mutates SQLite
+      const dryRes = await runServerScriptAsync(
+        script,
+        { values: {}, formMeta: { ...SHOWCASE_META, id: form.id } },
+        { kvStore: createKvAdapter(form.id, { dryRun: true }) }
+      );
+      expect(dryRes.ok).toBe(true);
+      expect(dryRes.output).toEqual({
+        before: 10,
+        after: 7,
+        count: 2,
+        removed: true,
+      });
+      expect(dryRes.kvChanges?.map((c) => `${c.op}:${c.key}`)).toEqual([
+        'incr:seats_left',
+        'set:last_buyer',
+        'delete:last_buyer',
+      ]);
+      // Real SQLite value is STILL 10!
+      expect(kvGet(form.id, 'seats_left')).toBe(10);
+
+      // 2. dryRun: false persists changes directly to SQLite
+      const liveRes = await runServerScriptAsync(
+        script,
+        { values: {}, formMeta: { ...SHOWCASE_META, id: form.id } },
+        { kvStore: createKvAdapter(form.id, { dryRun: false }) }
+      );
+      expect(liveRes.ok).toBe(true);
+      expect(kvGet(form.id, 'seats_left')).toBe(7);
+      expect(kvGet(form.id, 'last_buyer')).toBeUndefined();
+    } finally {
+      deleteForm(form.id);
+    }
+  });
+
+  it('supports ctx.webhook with HMAC-SHA256 signature verification, 5xx retries, and allowlist/SSRF blocking', async () => {
+    let callCount = 0;
+    let lastHeaders: Record<string, string> = {};
+    let lastBody = '';
+
+    const flakyFetch: typeof fetch = async (_url, init) => {
+      callCount += 1;
+      lastHeaders = (init?.headers ?? {}) as Record<string, string>;
+      lastBody = String(init?.body ?? '');
+      if (callCount < 3) {
+        return new Response('Upstream error', { status: 502 });
+      }
+      return new Response('{"accepted":true}', { status: 200 });
+    };
+
+    const secret = 'whsec_test_12345';
+    const script = `
+      async function onSubmit({ values, ctx }) {
+        const res = await ctx.webhook(
+          'https://hooks.partner.example/ingest',
+          { email: values.email, ok: true },
+          { secret: ctx.secrets.WEBHOOK_SECRET, maxRetries: 2 }
+        );
+        return {
+          delivered: res.ok,
+          status: res.status,
+          attempts: res.attempts,
+          signature: res.signature,
+        };
+      }
+    `;
+
+    const res = await runServerScriptAsync(
+      script,
+      {
+        values: { email: 'ada@example.com' },
+        formMeta: SHOWCASE_META,
+        scriptConfig: {
+          allowedDomains: ['hooks.partner.example'],
+          secrets: { WEBHOOK_SECRET: secret },
+        },
+      },
+      { fetchImpl: flakyFetch, timeoutMs: 4000 }
+    );
+
+    expect(res.ok).toBe(true);
+    expect(callCount).toBe(3);
+    expect(res.output?.delivered).toBe(true);
+    expect(res.output?.status).toBe(200);
+    expect(res.output?.attempts).toBe(3);
+
+    const expectedSig = `sha256=${crypto
+      .createHmac('sha256', secret)
+      .update(lastBody)
+      .digest('hex')}`;
+    expect(lastHeaders['X-ScriptForm-Signature']).toBe(expectedSig);
+    expect(lastHeaders['X-ScriptForm-Event']).toBe('form.submitted');
+    expect(lastHeaders['X-ScriptForm-Timestamp']).toMatch(/^\d+$/);
+    expect(computeWebhookSignature(lastBody, secret)).toBe(expectedSig);
+    expect(res.webhookDeliveries).toHaveLength(1);
+    expect(res.webhookDeliveries?.[0]).toMatchObject({
+      ok: true,
+      statusCode: 200,
+      attempts: 3,
+      signature: expectedSig,
+    });
+
+    // Allowlist & SSRF block on ctx.webhook
+    const blocked = await runServerScriptAsync(
+      `async function onSubmit({ ctx }) {
+        return await ctx.webhook('http://127.0.0.1:9000/hook', { a: 1 });
+      }`,
+      {
+        values: {},
+        formMeta: SHOWCASE_META,
+        scriptConfig: { allowedDomains: ['hooks.partner.example'], secrets: {} },
+      },
+      { fetchImpl: flakyFetch }
+    );
+    expect(blocked.ok).toBe(false);
+    expect(blocked.error).toMatch(/private or loopback/i);
+    expect(blocked.webhookDeliveries).toHaveLength(1);
+    expect(blocked.webhookDeliveries?.[0]?.ok).toBe(false);
+  });
+
+  it('runBeforeLoadAsync bypasses with 0 overhead when undefined and hydrates initialValues/overrides when defined', async () => {
+    const bypass = await runBeforeLoadAsync(
+      `function onSubmit() { return { ok: true }; }`,
+      { formMeta: SHOWCASE_META }
+    );
+    expect(bypass).toEqual({
+      ok: true,
+      logs: [],
+      outboundRequests: [],
+      durationMs: 0,
+    });
+
+    const kv = createInMemoryKvAdapter({ seats_left: 5 });
+    const hydrated = await runBeforeLoadAsync(
+      `async function onBeforeLoad({ formMeta, urlParams, ctx }) {
+        const left = ctx.kv.get('seats_left');
+        console.log('hydrating', formMeta.slug, left);
+        return {
+          initialValues: { seatsLeft: left, coupon: urlParams.promo || '' },
+          optionsOverrides: { tier: ['standard', 'vip'] },
+          fieldOverrides: { seats: { hint: left + ' left' } },
+          meta: { cohort: '2026', secretOk: ctx.secrets.MODE === 'prod' },
+        };
+      }`,
+      {
+        formMeta: SHOWCASE_META,
+        urlParams: { promo: 'EARLY' },
+        scriptConfig: { allowedDomains: [], secrets: { MODE: 'prod' } },
+      },
+      { kvStore: kv }
+    );
+
+    expect(hydrated.ok).toBe(true);
+    expect(hydrated.initialValues).toEqual({ seatsLeft: 5, coupon: 'EARLY' });
+    expect(hydrated.optionsOverrides).toEqual({ tier: ['standard', 'vip'] });
+    expect(hydrated.fieldOverrides).toEqual({ seats: { hint: '5 left' } });
+    expect(hydrated.meta).toEqual({ cohort: '2026', secretOk: true });
+    expect(hydrated.logs).toHaveLength(1);
+    expect(hydrated.logs[0]?.hook).toBe('onBeforeLoad');
   });
 });
