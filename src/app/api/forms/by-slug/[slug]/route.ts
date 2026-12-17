@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getFormBySlug } from '@/db/queries';
+import { getPublicFormBySlug } from '@/db/queries';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,7 +11,7 @@ export async function GET(_request: Request, context: RouteContext) {
   const { slug } = await context.params;
 
   try {
-    const form = getFormBySlug(slug);
+    const form = getPublicFormBySlug(slug);
     if (!form) {
       return NextResponse.json({ error: 'Form not found' }, { status: 404 });
     }

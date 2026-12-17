@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Plus, Star, Trash2 } from 'lucide-react';
+import { Loader2, Plus, Star, Trash2 } from 'lucide-react';
 import {
   DEFAULT_ACCENT_COLOR,
   normalizeOptions,
@@ -71,6 +71,10 @@ interface RepeaterFieldProps {
   error?: string | null;
   errors: Record<string, string | null>;
   accentColor?: string;
+  required?: boolean;
+  disabled?: boolean;
+  loading?: boolean;
+  hint?: string | null;
   onChangeRows: (
     nextRows: Record<string, unknown>[],
     clearedErrorKeys?: string[]
@@ -80,17 +84,19 @@ interface RepeaterFieldProps {
 function RepeaterRatingInput({
   value,
   accentColor,
+  disabled = false,
   onSelect,
 }: {
   value: number;
   accentColor: string;
+  disabled?: boolean;
   onSelect: (rating: number) => void;
 }) {
   const [hovered, setHovered] = useState<number>(0);
-  const displayValue = hovered || value;
+  const displayValue = (!disabled && hovered) || value;
 
   return (
-    <div className="flex items-center gap-2 pt-0.5">
+    <div className={`flex items-center gap-2 pt-0.5 ${disabled ? 'opacity-60' : ''}`}>
       <div
         className="inline-flex items-center gap-1"
         role="radiogroup"
@@ -102,13 +108,22 @@ function RepeaterRatingInput({
             <button
               key={star}
               type="button"
+              disabled={disabled}
               aria-label={`Rate ${star} out of 5`}
               aria-pressed={value === star}
-              onMouseEnter={() => setHovered(star)}
-              onFocus={() => setHovered(star)}
+              onMouseEnter={() => {
+                if (!disabled) setHovered(star);
+              }}
+              onFocus={() => {
+                if (!disabled) setHovered(star);
+              }}
               onBlur={() => setHovered(0)}
-              onClick={() => onSelect(star)}
-              className="rounded p-0.5 transition-transform hover:scale-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--form-focus)]"
+              onClick={() => {
+                if (!disabled) onSelect(star);
+              }}
+              className={`rounded p-0.5 transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--form-focus)] ${
+                disabled ? 'cursor-not-allowed' : 'hover:scale-110'
+              }`}
             >
               <Star
                 className="h-5 w-5 transition-colors"
@@ -130,7 +145,7 @@ function RepeaterRatingInput({
 }
 
 const INPUT_BASE =
-  'w-full rounded-md border bg-white px-3 text-[14px] text-[#37352F] placeholder:text-[#B4B4B0] shadow-[0_1px_1px_rgba(0,0,0,0.02)] transition-[border-color,box-shadow] focus:outline-none';
+  'w-full rounded-md border bg-white px-3 text-[14px] text-[#37352F] placeholder:text-[#B4B4B0] shadow-[0_1px_1px_rgba(0,0,0,0.02)] transition-[border-color,box-shadow] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#F7F7F5] disabled:opacity-60';
 
 function inputBorderClass(hasError: boolean): string {
   return hasError
@@ -145,16 +160,24 @@ export function RepeaterField({
   error,
   errors,
   accentColor = DEFAULT_ACCENT_COLOR,
+  required,
+  disabled = false,
+  loading = false,
+  hint,
   onChangeRows,
 }: RepeaterFieldProps) {
   const children = block.children ?? [];
+  const isRequired =
+    typeof required === 'boolean' ? required : Boolean(block.required);
 
   const handleAddRow = () => {
+    if (disabled) return;
     const nextRow = createDefaultRepeaterRow(children);
     onChangeRows([...rows, nextRow], [block.key]);
   };
 
   const handleRemoveRow = (rowIndex: number) => {
+    if (disabled) return;
     const nextRows = rows.filter((_, idx) => idx !== rowIndex);
     const staleKeys = Object.keys(errors).filter((k) =>
       k.startsWith(`${block.key}.`)
@@ -167,6 +190,7 @@ export function RepeaterField({
     childKey: string,
     childValue: unknown
   ) => {
+    if (disabled) return;
     const nextRows = rows.map((row, idx) =>
       idx === rowIndex ? { ...row, [childKey]: childValue } : row
     );
@@ -176,12 +200,20 @@ export function RepeaterField({
   return (
     <div className="space-y-3" data-block-key={block.key}>
       <div className="flex items-baseline justify-between gap-2">
-        <label className="block text-[15px] font-medium text-[#37352F]">
-          {label}
-          {block.required && (
-            <span className="ml-1 text-[#D44C47]" aria-hidden="true">
-              *
-            </span>
+        <label className="inline-flex items-center gap-1.5 text-[15px] font-medium text-[#37352F]">
+          <span>
+            {label}
+            {isRequired && (
+              <span className="ml-1 text-[#D44C47]" aria-hidden="true">
+                *
+              </span>
+            )}
+          </span>
+          {loading && (
+            <Loader2
+              className="h-3.5 w-3.5 shrink-0 animate-spin text-[#787774]"
+              aria-label="Loading"
+            />
           )}
         </label>
         <span className="text-[12px] text-[#9B9A97] tabular-nums">
@@ -206,9 +238,10 @@ export function RepeaterField({
                 </span>
                 <button
                   type="button"
+                  disabled={disabled}
                   onClick={() => handleRemoveRow(rowIndex)}
                   aria-label={`Remove item #${rowIndex + 1}`}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[12px] text-[#9B9A97] transition-colors hover:bg-[#FDF2F2] hover:text-[#D44C47]"
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[12px] text-[#9B9A97] transition-colors hover:bg-[#FDF2F2] hover:text-[#D44C47] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-[#9B9A97]"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>Remove</span>
@@ -244,11 +277,16 @@ export function RepeaterField({
                       >
                         <label
                           htmlFor={inputId}
-                          className="inline-flex cursor-pointer items-center gap-2.5 text-[14px] text-[#37352F] select-none"
+                          className={`inline-flex items-center gap-2.5 text-[14px] text-[#37352F] select-none ${
+                            disabled
+                              ? 'cursor-not-allowed opacity-60'
+                              : 'cursor-pointer'
+                          }`}
                         >
                           <input
                             id={inputId}
                             type="checkbox"
+                            disabled={disabled}
                             checked={checked}
                             onChange={(e) =>
                               handleChildChange(
@@ -257,7 +295,7 @@ export function RepeaterField({
                                 e.target.checked
                               )
                             }
-                            className="h-4 w-4 rounded border-[#DFDFDE] accent-[var(--form-accent)]"
+                            className="h-4 w-4 rounded border-[#DFDFDE] accent-[var(--form-accent)] disabled:cursor-not-allowed"
                           />
                           <span>
                             {child.label}
@@ -302,6 +340,7 @@ export function RepeaterField({
                         <RepeaterRatingInput
                           value={ratingValue}
                           accentColor={accentColor}
+                          disabled={disabled}
                           onSelect={(star) =>
                             handleChildChange(rowIndex, child.key, star)
                           }
@@ -339,6 +378,7 @@ export function RepeaterField({
                         <textarea
                           id={inputId}
                           value={strVal}
+                          disabled={disabled}
                           placeholder={child.placeholder}
                           rows={3}
                           onChange={(e) =>
@@ -384,6 +424,7 @@ export function RepeaterField({
                         <select
                           id={inputId}
                           value={selectVal}
+                          disabled={disabled}
                           onChange={(e) =>
                             handleChildChange(
                               rowIndex,
@@ -445,6 +486,7 @@ export function RepeaterField({
                         id={inputId}
                         type={inputType}
                         value={strVal}
+                        disabled={disabled}
                         placeholder={child.placeholder}
                         onChange={(e) => {
                           if (child.type === 'number') {
@@ -483,13 +525,18 @@ export function RepeaterField({
       <div>
         <button
           type="button"
+          disabled={disabled}
           onClick={handleAddRow}
-          className="inline-flex items-center gap-1.5 rounded-md border border-[#DFDFDE] bg-white px-3 py-1.5 text-[13px] font-medium text-[#37352F] transition-colors hover:bg-[#F7F7F5]"
+          className="inline-flex items-center gap-1.5 rounded-md border border-[#DFDFDE] bg-white px-3 py-1.5 text-[13px] font-medium text-[#37352F] transition-colors hover:bg-[#F7F7F5] disabled:cursor-not-allowed disabled:bg-[#F7F7F5] disabled:opacity-60"
         >
           <Plus className="h-3.5 w-3.5" />
           Add item
         </button>
       </div>
+
+      {hint && (
+        <p className="mt-1.5 text-[12px] text-[#787774]">{hint}</p>
+      )}
 
       {error && (
         <p className="text-[13px] text-[#D44C47]" role="alert">

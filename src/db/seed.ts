@@ -7,9 +7,44 @@ import {
   SHOWCASE_SERVER_SCRIPT,
   SHOWCASE_THEME,
 } from '@/lib/templates';
+import type { ScriptFixture } from '@/lib/types';
 import * as schema from './schema';
 
 export const SHOWCASE_FORM_SLUG = 'event-ticket-vat-checkout';
+
+export const SHOWCASE_FIXTURES: ScriptFixture[] = [
+  {
+    id: 'fixture-valid-eu-vat',
+    name: 'Valid EU VAT (2 attendees)',
+    values: {
+      contactName: 'Ada Lovelace',
+      email: 'ada@scriptform.dev',
+      attendees: [
+        { name: 'Ada Lovelace', dietary: 'None' },
+        { name: 'Grace Hopper', dietary: 'Vegetarian' },
+      ],
+      needInvoice: true,
+      vatNumber: 'BE0123456789',
+      utm_source: 'direct',
+    },
+    expectBlocked: false,
+    expectOutputKeys: ['referenceCode', 'total'],
+  },
+  {
+    id: 'fixture-invalid-vat',
+    name: 'Invalid VAT (blocked)',
+    values: {
+      contactName: 'Alan Turing',
+      email: 'alan@scriptform.dev',
+      attendees: [{ name: 'Alan Turing', dietary: 'None' }],
+      needInvoice: true,
+      vatNumber: 'INVALID-123',
+      utm_source: 'direct',
+    },
+    expectBlocked: true,
+    expectErrorKeys: ['vatNumber'],
+  },
+];
 
 export {
   SHOWCASE_BLOCKS,
@@ -30,6 +65,8 @@ export function buildShowcaseFormRow(): schema.NewFormRow {
     clientScript: SHOWCASE_CLIENT_SCRIPT,
     serverScript: SHOWCASE_SERVER_SCRIPT,
     themeJson: JSON.stringify(SHOWCASE_THEME),
+    fixturesJson: JSON.stringify(SHOWCASE_FIXTURES),
+    scriptConfigJson: JSON.stringify({ allowedDomains: [], secrets: {} }),
     createdAt: now,
     updatedAt: now,
   };
@@ -45,5 +82,16 @@ export function seedShowcaseFormIfEmpty(
 
   const row = buildShowcaseFormRow();
   db.insert(schema.forms).values(row).onConflictDoNothing().run();
+  db.insert(schema.scriptRevisions)
+    .values({
+      id: crypto.randomUUID(),
+      formId: row.id,
+      clientScript: row.clientScript ?? '',
+      serverScript: row.serverScript ?? '',
+      note: 'Initial showcase scripts',
+      createdAt: row.createdAt,
+    })
+    .onConflictDoNothing()
+    .run();
   return true;
 }

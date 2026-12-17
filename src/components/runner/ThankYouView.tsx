@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Check, Copy, RotateCcw } from 'lucide-react';
+import { ArrowRight, Check, Copy, RotateCcw } from 'lucide-react';
 import {
   DEFAULT_ACCENT_COLOR,
   type FormRecord,
@@ -63,6 +63,20 @@ function formatSummaryValue(key: string, value: unknown): string {
   }
 }
 
+function getSafeRedirectUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  if (/[\u0000-\u001F\u007F]/.test(trimmed)) return null;
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  return null;
+}
+
 export function ThankYouView({
   form,
   submission,
@@ -96,9 +110,21 @@ export function ThankYouView({
     }
   }
 
+  const safeRedirectUrl = outputObj
+    ? getSafeRedirectUrl(outputObj.redirectUrl)
+    : null;
+  const isExternalRedirect = Boolean(
+    safeRedirectUrl &&
+      (safeRedirectUrl.startsWith('https://') ||
+        safeRedirectUrl.startsWith('http://'))
+  );
+
   const summaryEntries = outputObj
     ? Object.entries(outputObj).filter(
-        ([key]) => key !== 'message' && key !== referenceEntry?.key
+        ([key]) =>
+          key !== 'message' &&
+          key !== referenceEntry?.key &&
+          !(safeRedirectUrl && key === 'redirectUrl')
       )
     : [];
 
@@ -202,6 +228,24 @@ export function ThankYouView({
               );
             })}
           </dl>
+        )}
+
+        {/* Safe Conditional Redirect CTA */}
+        {safeRedirectUrl && (
+          <div className="space-y-2 pt-1">
+            <a
+              href={safeRedirectUrl}
+              rel={isExternalRedirect ? 'noopener noreferrer' : undefined}
+              style={{ backgroundColor: accentColor }}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-md px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--form-focus)] focus-visible:ring-offset-2"
+            >
+              <span>Continue</span>
+              <ArrowRight className="h-4 w-4" />
+            </a>
+            <p className="font-mono text-[12px] text-[#9B9A97] break-all">
+              {safeRedirectUrl}
+            </p>
+          </div>
         )}
 
         {/* Subtle footer & reset */}

@@ -7,6 +7,11 @@ export type HookExecutionName =
   | 'onBeforeSubmit'
   | 'onSubmit';
 
+export interface ComputedChangeEntry {
+  key: string;
+  value: unknown;
+}
+
 export interface ScriptRunRecord {
   id: string;
   hook: HookExecutionName;
@@ -16,4 +21,12 @@ export interface ScriptRunRecord {
   logs: ScriptLogEntry[];
   error?: string;
   blocked?: boolean;
+  trigger?: string;
+  revealedKeys?: string[];
+  hiddenKeys?: string[];
+  computedChanges?: ComputedChangeEntry[];
+  overrideChanges?: string[];
+  valuesSnapshot?: Record<string, unknown>;
 }
+
+export type ScriptLogRun = ScriptRunRecord;

@@ -29,6 +29,8 @@ export function initSchema(sqlite: Database.Database): void {
       client_script TEXT NOT NULL DEFAULT '',
       server_script TEXT NOT NULL DEFAULT '',
       theme_json TEXT NOT NULL DEFAULT '{}',
+      fixtures_json TEXT NOT NULL DEFAULT '[]',
+      script_config_json TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -44,15 +46,39 @@ export function initSchema(sqlite: Database.Database): void {
 
     CREATE INDEX IF NOT EXISTS idx_submissions_form_id
       ON submissions(form_id);
+
+    CREATE TABLE IF NOT EXISTS script_revisions (
+      id TEXT PRIMARY KEY NOT NULL,
+      form_id TEXT NOT NULL,
+      client_script TEXT NOT NULL DEFAULT '',
+      server_script TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (form_id) REFERENCES forms(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_script_revisions_form_id
+      ON script_revisions(form_id);
   `);
 
   const columns = sqlite
     .prepare('PRAGMA table_info(forms)')
     .all() as Array<{ name: string }>;
-  const hasThemeJson = columns.some((col) => col.name === 'theme_json');
-  if (!hasThemeJson) {
+  const existingCols = new Set(columns.map((col) => col.name));
+
+  if (!existingCols.has('theme_json')) {
     sqlite.exec(
       "ALTER TABLE forms ADD COLUMN theme_json TEXT NOT NULL DEFAULT '{}'"
+    );
+  }
+  if (!existingCols.has('fixtures_json')) {
+    sqlite.exec(
+      "ALTER TABLE forms ADD COLUMN fixtures_json TEXT NOT NULL DEFAULT '[]'"
+    );
+  }
+  if (!existingCols.has('script_config_json')) {
+    sqlite.exec(
+      "ALTER TABLE forms ADD COLUMN script_config_json TEXT NOT NULL DEFAULT '{}'"
     );
   }
 }

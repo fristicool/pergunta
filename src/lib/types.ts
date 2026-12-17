@@ -124,6 +124,56 @@ export interface Block {
   children?: Block[];
 }
 
+export interface FieldUiOverride {
+  hidden?: boolean;
+  disabled?: boolean;
+  required?: boolean;
+  label?: string;
+  hint?: string | null;
+  loading?: boolean;
+}
+
+export type ScriptToastTone = 'info' | 'success' | 'warning' | 'error';
+
+export interface ScriptToast {
+  id: string;
+  message: string;
+  tone: ScriptToastTone;
+}
+
+export interface OutboundRequestLog {
+  method: string;
+  url: string;
+  status?: number;
+  ok: boolean;
+  durationMs: number;
+  error?: string;
+  responsePreview?: string;
+}
+
+export interface ScriptFixture {
+  id: string;
+  name: string;
+  values: Record<string, unknown>;
+  expectBlocked?: boolean;
+  expectErrorKeys?: string[];
+  expectOutputKeys?: string[];
+}
+
+export interface ScriptConfig {
+  allowedDomains: string[];
+  secrets: Record<string, string>;
+}
+
+export interface ScriptRevision {
+  id: string;
+  formId: string;
+  clientScript: string;
+  serverScript: string;
+  note: string;
+  createdAt: string;
+}
+
 export interface FormRecord {
   id: string;
   slug: string;
@@ -133,6 +183,8 @@ export interface FormRecord {
   clientScript: string;
   serverScript: string;
   theme: FormTheme;
+  fixtures?: ScriptFixture[];
+  scriptConfig?: ScriptConfig;
   createdAt: string;
   updatedAt: string;
 }
@@ -172,6 +224,8 @@ export interface ClientHookResult {
   values: Record<string, unknown>;
   errors: Record<string, string | null>;
   optionsOverrides: Record<string, SelectOption[]>;
+  fieldOverrides: Record<string, FieldUiOverride>;
+  toasts: ScriptToast[];
   logs: ScriptLogEntry[];
   durationMs: number;
   blocked?: boolean;
@@ -182,6 +236,7 @@ export interface ServerScriptResult {
   ok: boolean;
   output: Record<string, unknown> | null;
   logs: ScriptLogEntry[];
+  outboundRequests?: OutboundRequestLog[];
   durationMs: number;
   error?: string;
 }
@@ -236,6 +291,24 @@ export const blockSchema: z.ZodType<Block> = z.lazy(() =>
   })
 );
 
+export const scriptFixtureSchema: z.ZodType<ScriptFixture> = z.object({
+  id: z.string().min(1, 'Fixture id is required'),
+  name: z.string().trim().min(1, 'Fixture name is required').max(120),
+  values: z.record(z.string(), z.unknown()),
+  expectBlocked: z.boolean().optional(),
+  expectErrorKeys: z.array(z.string()).optional(),
+  expectOutputKeys: z.array(z.string()).optional(),
+});
+
+export const scriptConfigSchema = z.object({
+  allowedDomains: z.array(z.string().trim().min(1).max(255)).default([]),
+  secrets: z.record(z.string(), z.string()).default({}),
+});
+
+export const formJsonScriptConfigSchema = z.object({
+  allowedDomains: z.array(z.string().trim().min(1).max(255)).default([]),
+});
+
 export const formInputSchema = z.object({
   title: z.string().trim().min(1, 'Title is required').max(200),
   slug: z
@@ -250,6 +323,8 @@ export const formInputSchema = z.object({
   clientScript: z.string().optional().default(''),
   serverScript: z.string().optional().default(''),
   theme: formThemeSchema.optional(),
+  fixtures: z.array(scriptFixtureSchema).optional(),
+  scriptConfig: scriptConfigSchema.optional(),
 });
 
 export type FormInput = z.infer<typeof formInputSchema>;
@@ -268,6 +343,8 @@ export const formUpdateSchema = z.object({
   clientScript: z.string().optional(),
   serverScript: z.string().optional(),
   theme: formThemeSchema.optional(),
+  fixtures: z.array(scriptFixtureSchema).optional(),
+  scriptConfig: scriptConfigSchema.optional(),
 });
 
 export type FormUpdateInput = z.infer<typeof formUpdateSchema>;
@@ -286,6 +363,8 @@ export const formJsonSchema = z.object({
   clientScript: z.string().optional(),
   serverScript: z.string().optional(),
   theme: formThemeSchema.optional(),
+  fixtures: z.array(scriptFixtureSchema).optional(),
+  scriptConfig: formJsonScriptConfigSchema.optional(),
 });
 
 export type FormJsonInput = z.infer<typeof formJsonSchema>;

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import {
   deleteForm,
   getFormById,
+  listScriptRevisions,
   listSubmissionsByFormId,
   updateForm,
 } from '@/db/queries';
@@ -28,7 +29,8 @@ export async function GET(_request: Request, context: RouteContext) {
     }
 
     const submissions = listSubmissionsByFormId(id);
-    return NextResponse.json({ form, submissions }, { status: 200 });
+    const revisions = listScriptRevisions(id);
+    return NextResponse.json({ form, submissions, revisions }, { status: 200 });
   } catch (err) {
     console.error(`GET /api/forms/${id} failed:`, err);
     return NextResponse.json(

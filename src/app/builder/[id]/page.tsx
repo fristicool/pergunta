@@ -1,5 +1,9 @@
 import { notFound } from 'next/navigation';
-import { getFormById, listSubmissionsByFormId } from '@/db/queries';
+import {
+  getFormById,
+  listScriptRevisions,
+  listSubmissionsByFormId,
+} from '@/db/queries';
 import {
   FormBuilder,
   type BuilderTab,
@@ -29,12 +33,14 @@ export default async function BuilderPage({
   }
 
   const submissions = listSubmissionsByFormId(id);
+  const revisions = listScriptRevisions(id);
   const initialTab = resolveInitialTab(resolvedSearch.tab);
 
   return (
     <FormBuilder
       initialForm={form}
       initialSubmissions={submissions}
+      initialRevisions={revisions}
       initialTab={initialTab}
     />
   );

@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
   AlertCircle,
+  AlertTriangle,
   BookOpen,
   Braces,
   Check,
@@ -11,12 +12,38 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  Eye,
+  EyeOff,
+  FlaskConical,
+  Globe,
+  History,
+  KeyRound,
+  Lock,
+  Plus,
   Server,
   Sparkles,
+  Trash2,
   Wand2,
   X,
 } from 'lucide-react';
-import { formJsonSchema, type Block, type FormTheme } from '@/lib/types';
+import {
+  generateTypedExport,
+  lintFormScript,
+  type LintDiagnostic,
+} from '@/lib/script-intellisense';
+import { SCRIPT_RECIPES, type ScriptRecipe } from '@/lib/script-recipes';
+import {
+  formJsonSchema,
+  type Block,
+  type FormTheme,
+  type ScriptConfig,
+  type ScriptFixture,
+  type ScriptRevision,
+  type SubmissionRecord,
+} from '@/lib/types';
+import type { HighlightLineTarget } from './CodeEditor';
+import { HistoryTab } from './HistoryTab';
+import { TestBenchTab } from './TestBenchTab';
 
 const CodeEditor = dynamic(
   () => import('./CodeEditor').then((mod) => mod.CodeEditor),
@@ -30,7 +57,7 @@ const CodeEditor = dynamic(
   }
 );
 
-export type ScriptTab = 'client' | 'server' | 'json';
+export type ScriptTab = 'client' | 'server' | 'test' | 'history' | 'json';
 
 export interface FormDraftPayload {
   title: string;
@@ -40,17 +67,39 @@ export interface FormDraftPayload {
   clientScript: string;
   serverScript: string;
   theme: FormTheme;
+  fixtures: ScriptFixture[];
+  scriptConfig: ScriptConfig;
+}
+
+export interface CodeJumpState {
+  block: Block;
+  refs: Array<{ line: number; from: number; to: number }>;
+  activeIndex: number;
+  token: number;
 }
 
 interface ScriptsDrawerProps {
+  formId: string;
   activeTab: ScriptTab;
   onTabChange: (tab: ScriptTab) => void;
   draft: FormDraftPayload;
+  submissions: SubmissionRecord[];
+  revisions: ScriptRevision[];
+  codeJump: CodeJumpState | null;
+  onCycleJumpRef: () => void;
+  onInsertOnChangeStub: (block: Block) => void;
+  onDismissCodeJump: () => void;
   onClientScriptChange: (next: string) => void;
   onServerScriptChange: (next: string) => void;
+  onFixturesChange: (next: ScriptFixture[]) => void;
+  onScriptConfigChange: (next: ScriptConfig) => void;
+  onRestoreRevision: (revision: ScriptRevision) => void;
   onSyncFromJson: (next: FormDraftPayload) => void;
   onClose: () => void;
 }
+
+type JsonSubTab = 'sync' | 'types';
+type TypedExportSection = 'typescript' | 'zod' | 'fetchSnippet' | 'curlSnippet';
 
 const CLIENT_STARTER_TEMPLATE = `function onLoad(form) {
   console.log('[onLoad] Form ready');
@@ -65,7 +114,7 @@ function onBeforeSubmit(form) {
 }
 `;
 
-const SERVER_STARTER_TEMPLATE = `function onSubmit({ values, formMeta }) {
+const SERVER_STARTER_TEMPLATE = `async function onSubmit({ values, formMeta, ctx }) {
   console.log('[onSubmit] Received submission for', formMeta.slug);
   return {
     message: 'Submission received!',
@@ -74,19 +123,279 @@ const SERVER_STARTER_TEMPLATE = `function onSubmit({ values, formMeta }) {
 }
 `;
 
+function offsetToLine(code: string, offset: number): number {
+  let line = 1;
+  const limit = Math.min(offset, code.length);
+  for (let i = 0; i < limit; i++) {
+    if (code.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+
+function buildPublicJsonDraft(draft: FormDraftPayload) {
+  // Never serialize scriptConfig.secrets into JSON Sync!
+  return {
+    title: draft.title,
+    slug: draft.slug,
+    description: draft.description,
+    blocks: draft.blocks,
+    clientScript: draft.clientScript,
+    serverScript: draft.serverScript,
+    theme: draft.theme,
+    fixtures: draft.fixtures,
+    scriptConfig: {
+      allowedDomains: draft.scriptConfig.allowedDomains,
+    },
+  };
+}
+
+function LintStatusPill({
+  diagnostics,
+  isOpen,
+  onToggle,
+}: {
+  diagnostics: LintDiagnostic[];
+  isOpen: boolean;
+  onToggle: () => void;
+}) {
+  const errorCount = diagnostics.filter((d) => d.severity === 'error').length;
+  const warningCount = diagnostics.filter(
+    (d) => d.severity === 'warning'
+  ).length;
+
+  if (diagnostics.length === 0) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#0F766E]">
+        <Check className="h-3 w-3" />
+        0 issues
+      </span>
+    );
+  }
+
+  const labelParts: string[] = [];
+  if (errorCount > 0) {
+    labelParts.push(`${errorCount} ${errorCount === 1 ? 'error' : 'errors'}`);
+  }
+  if (warningCount > 0) {
+    labelParts.push(
+      `${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}`
+    );
+  }
+
+  const hasError = errorCount > 0;
+
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={isOpen}
+      title="Click to inspect diagnostics"
+      className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+        hasError
+          ? 'border-[#F5C2C2] bg-[#FDF2F2] text-[#D44C47] hover:bg-[#FCE8E8]'
+          : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+      }`}
+    >
+      {hasError ? (
+        <AlertCircle className="h-3 w-3" />
+      ) : (
+        <AlertTriangle className="h-3 w-3" />
+      )}
+      <span>{labelParts.join(', ')}</span>
+    </button>
+  );
+}
+
+function RecipesDropdown({
+  mode,
+  hasExistingCode,
+  onInsert,
+  onReplace,
+}: {
+  mode: 'client' | 'server';
+  hasExistingCode: boolean;
+  onInsert: (code: string) => void;
+  onReplace: (code: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  const recipes = useMemo(
+    () => SCRIPT_RECIPES.filter((r) => r.mode === mode),
+    [mode]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    function handleOutside(e: MouseEvent) {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(e.target as Node)
+      ) {
+        setOpen(false);
+      }
+    }
+    function handleEsc(e: KeyboardEvent) {
+      if (e.key === 'Escape') setOpen(false);
+    }
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [open]);
+
+  return (
+    <div ref={containerRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        aria-expanded={open}
+        className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#37352F] transition-colors hover:bg-[#F5F5F4]"
+      >
+        <Sparkles className="h-3 w-3 text-[#787774]" />
+        <span>Recipes</span>
+        <ChevronDown className="h-3 w-3 text-[#9B9A97]" />
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          aria-label={`${mode} script recipes`}
+          className="absolute right-0 top-full z-40 mt-1 w-72 overflow-hidden rounded-lg border border-[#DFDFDE] bg-white p-1.5 shadow-[0_8px_24px_rgba(15,15,15,0.1)]"
+        >
+          <div className="px-2 py-1 text-[10.5px] font-medium uppercase tracking-wide text-[#9B9A97]">
+            {mode === 'client' ? 'Client.js Recipes' : 'onSubmit.js Recipes'}
+          </div>
+          <div className="max-h-72 space-y-1 overflow-y-auto">
+            {recipes.map((recipe: ScriptRecipe) => (
+              <div
+                key={recipe.id}
+                className="rounded-md border border-transparent p-2 transition-colors hover:border-[#EBEBEA] hover:bg-[#FBFBFB]"
+              >
+                <div className="text-[12px] font-medium text-[#37352F]">
+                  {recipe.title}
+                </div>
+                <p className="mt-0.5 text-[11px] leading-snug text-[#787774]">
+                  {recipe.description}
+                </p>
+                <div className="mt-1.5 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onInsert(recipe.code);
+                      setOpen(false);
+                    }}
+                    className="rounded border border-[#DFDFDE] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#37352F] hover:bg-[#F5F5F4]"
+                  >
+                    {hasExistingCode ? 'Append' : 'Insert'}
+                  </button>
+                  {hasExistingCode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onReplace(recipe.code);
+                        setOpen(false);
+                      }}
+                      className="rounded border border-[#191919] bg-[#191919] px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-[#2F2F2E]"
+                    >
+                      Replace
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ScriptsDrawer({
+  formId,
   activeTab,
   onTabChange,
   draft,
+  submissions,
+  revisions,
+  codeJump,
+  onCycleJumpRef,
+  onInsertOnChangeStub,
+  onDismissCodeJump,
   onClientScriptChange,
   onServerScriptChange,
+  onFixturesChange,
+  onScriptConfigChange,
+  onRestoreRevision,
   onSyncFromJson,
   onClose,
 }: ScriptsDrawerProps) {
-  const [showApiRef, setShowApiRef] = useState(false);
-  const [copiedJson, setCopiedJson] = useState(false);
+  const [showClientApiRef, setShowClientApiRef] = useState(false);
+  const [showServerApiRef, setShowServerApiRef] = useState(false);
+  const [showClientLintPanel, setShowClientLintPanel] = useState(false);
+  const [showServerLintPanel, setShowServerLintPanel] = useState(false);
+  const [showSecretsPanel, setShowSecretsPanel] = useState(false);
 
-  const canonicalJson = useMemo(() => JSON.stringify(draft, null, 2), [draft]);
+  // Local highlight targets for diagnostic-click jumping
+  const [clientDiagHighlight, setClientDiagHighlight] =
+    useState<HighlightLineTarget | null>(null);
+  const [serverDiagHighlight, setServerDiagHighlight] =
+    useState<HighlightLineTarget | null>(null);
+
+  // Secrets & Domains panel inputs
+  const [newDomain, setNewDomain] = useState('');
+  const [newSecretKey, setNewSecretKey] = useState('');
+  const [newSecretVal, setNewSecretVal] = useState('');
+  const [showNewSecretVal, setShowNewSecretVal] = useState(false);
+  const [revealedSecrets, setRevealedSecrets] = useState<
+    Record<string, boolean>
+  >({});
+
+  // JSON & Types tab state
+  const [jsonSubTab, setJsonSubTab] = useState<JsonSubTab>('sync');
+  const [typedSection, setTypedSection] =
+    useState<TypedExportSection>('typescript');
+  const [copiedJson, setCopiedJson] = useState(false);
+  const [copiedTypedKey, setCopiedTypedKey] = useState<string | null>(null);
+
+  // Live lint diagnostics for client.js & onSubmit.js
+  const clientDiagnostics = useMemo(
+    () => lintFormScript(draft.clientScript, draft.blocks, 'client'),
+    [draft.clientScript, draft.blocks]
+  );
+
+  const serverDiagnostics = useMemo(
+    () => lintFormScript(draft.serverScript, draft.blocks, 'server'),
+    [draft.serverScript, draft.blocks]
+  );
+
+  // Compute active highlight line for client.js (prefer most recent token between Canvas Jump and Lint click)
+  const clientHighlightLine = useMemo<HighlightLineTarget | null>(() => {
+    const jumpTarget =
+      codeJump && codeJump.refs.length > 0
+        ? {
+            line: codeJump.refs[codeJump.activeIndex]?.line ?? 1,
+            from: codeJump.refs[codeJump.activeIndex]?.from,
+            to: codeJump.refs[codeJump.activeIndex]?.to,
+            token: codeJump.token,
+          }
+        : null;
+
+    if (jumpTarget && clientDiagHighlight) {
+      return jumpTarget.token >= clientDiagHighlight.token
+        ? jumpTarget
+        : clientDiagHighlight;
+    }
+    return jumpTarget ?? clientDiagHighlight;
+  }, [codeJump, clientDiagHighlight]);
+
+  // JSON Sync (strictly omitting scriptConfig.secrets!)
+  const canonicalJson = useMemo(
+    () => JSON.stringify(buildPublicJsonDraft(draft), null, 2),
+    [draft]
+  );
   const [jsonText, setJsonText] = useState(canonicalJson);
   const [jsonError, setJsonError] = useState<string | null>(null);
   const lastJsonSyncedCanonicalRef = useRef<string | null>(null);
@@ -99,6 +408,17 @@ export function ScriptsDrawer({
     setJsonText(canonicalJson);
     setJsonError(null);
   }, [canonicalJson]);
+
+  const typedExport = useMemo(
+    () =>
+      generateTypedExport({
+        id: formId,
+        slug: draft.slug,
+        title: draft.title,
+        blocks: draft.blocks,
+      }),
+    [formId, draft.slug, draft.title, draft.blocks]
+  );
 
   const handleJsonEditorChange = (nextText: string) => {
     setJsonText(nextText);
@@ -133,9 +453,21 @@ export function ScriptsDrawer({
       clientScript: validated.data.clientScript ?? draft.clientScript,
       serverScript: validated.data.serverScript ?? draft.serverScript,
       theme: validated.data.theme ?? draft.theme,
+      fixtures: validated.data.fixtures ?? draft.fixtures,
+      // Always preserve existing server-only secrets when syncing from JSON!
+      scriptConfig: {
+        allowedDomains:
+          validated.data.scriptConfig?.allowedDomains ??
+          draft.scriptConfig.allowedDomains,
+        secrets: draft.scriptConfig.secrets,
+      },
     };
 
-    lastJsonSyncedCanonicalRef.current = JSON.stringify(nextPayload, null, 2);
+    lastJsonSyncedCanonicalRef.current = JSON.stringify(
+      buildPublicJsonDraft(nextPayload),
+      null,
+      2
+    );
     setJsonError(null);
     onSyncFromJson(nextPayload);
   };
@@ -159,24 +491,107 @@ export function ScriptsDrawer({
     }
   };
 
+  const handleCopyTyped = async (key: TypedExportSection, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedTypedKey(key);
+      setTimeout(() => setCopiedTypedKey(null), 1600);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  const handleAppendScript = (
+    current: string,
+    snippet: string,
+    onChange: (next: string) => void
+  ) => {
+    const trimmed = current.trim();
+    if (!trimmed) {
+      onChange(snippet);
+    } else {
+      onChange(`${current.trimEnd()}\n\n${snippet}`);
+    }
+  };
+
+  // Secrets & Domains handlers
+  const handleAddDomain = () => {
+    const cleaned = newDomain
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/.*$/, '');
+    if (!cleaned) return;
+    if (draft.scriptConfig.allowedDomains.includes(cleaned)) {
+      setNewDomain('');
+      return;
+    }
+    onScriptConfigChange({
+      ...draft.scriptConfig,
+      allowedDomains: [...draft.scriptConfig.allowedDomains, cleaned],
+    });
+    setNewDomain('');
+  };
+
+  const handleRemoveDomain = (domain: string) => {
+    onScriptConfigChange({
+      ...draft.scriptConfig,
+      allowedDomains: draft.scriptConfig.allowedDomains.filter(
+        (d) => d !== domain
+      ),
+    });
+  };
+
+  const handleAddSecret = () => {
+    const k = newSecretKey.trim();
+    if (!k) return;
+    onScriptConfigChange({
+      ...draft.scriptConfig,
+      secrets: {
+        ...draft.scriptConfig.secrets,
+        [k]: newSecretVal,
+      },
+    });
+    setNewSecretKey('');
+    setNewSecretVal('');
+    setShowNewSecretVal(false);
+  };
+
+  const handleRemoveSecret = (key: string) => {
+    const nextSecrets = { ...draft.scriptConfig.secrets };
+    delete nextSecrets[key];
+    onScriptConfigChange({
+      ...draft.scriptConfig,
+      secrets: nextSecrets,
+    });
+  };
+
+  const secretEntries = Object.entries(draft.scriptConfig.secrets);
+  const secretsConfigCount =
+    draft.scriptConfig.allowedDomains.length + secretEntries.length;
+
+  const activeJumpRef =
+    codeJump && codeJump.refs.length > 0
+      ? codeJump.refs[codeJump.activeIndex] ?? codeJump.refs[0]
+      : null;
+
   return (
     <section
-      aria-label="Scripts and JSON schema drawer"
+      aria-label="Scripts and schema Mini-IDE"
       className="flex h-full w-full flex-col border-l border-[#EBEBEA] bg-white"
     >
-      {/* Monochrome Tally Header Tabs */}
-      <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#EBEBEA] bg-white px-3">
+      {/* Monochrome Tally 5-Tab Header */}
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[#EBEBEA] bg-white px-3">
         <div
           role="tablist"
-          aria-label="Script editor tabs"
-          className="flex h-full items-center gap-4"
+          aria-label="Mini-IDE tabs"
+          className="flex h-full min-w-0 items-center gap-3 overflow-x-auto"
         >
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === 'client'}
             onClick={() => onTabChange('client')}
-            className={`inline-flex h-full items-center gap-1.5 border-b-2 text-[12px] transition-colors ${
+            className={`inline-flex h-full shrink-0 items-center gap-1 border-b-2 text-[11.5px] transition-colors ${
               activeTab === 'client'
                 ? 'border-[#191919] font-medium text-[#37352F]'
                 : 'border-transparent text-[#787774] hover:text-[#37352F]'
@@ -191,7 +606,7 @@ export function ScriptsDrawer({
             role="tab"
             aria-selected={activeTab === 'server'}
             onClick={() => onTabChange('server')}
-            className={`inline-flex h-full items-center gap-1.5 border-b-2 text-[12px] transition-colors ${
+            className={`inline-flex h-full shrink-0 items-center gap-1 border-b-2 text-[11.5px] transition-colors ${
               activeTab === 'server'
                 ? 'border-[#191919] font-medium text-[#37352F]'
                 : 'border-transparent text-[#787774] hover:text-[#37352F]'
@@ -204,16 +619,51 @@ export function ScriptsDrawer({
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'test'}
+            onClick={() => onTabChange('test')}
+            className={`inline-flex h-full shrink-0 items-center gap-1 border-b-2 text-[11.5px] transition-colors ${
+              activeTab === 'test'
+                ? 'border-[#191919] font-medium text-[#37352F]'
+                : 'border-transparent text-[#787774] hover:text-[#37352F]'
+            }`}
+          >
+            <FlaskConical className="h-3.5 w-3.5" />
+            <span>Test Bench</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'history'}
+            onClick={() => onTabChange('history')}
+            className={`inline-flex h-full shrink-0 items-center gap-1 border-b-2 text-[11.5px] transition-colors ${
+              activeTab === 'history'
+                ? 'border-[#191919] font-medium text-[#37352F]'
+                : 'border-transparent text-[#787774] hover:text-[#37352F]'
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            <span>History</span>
+            {revisions.length > 0 && (
+              <span className="text-[10.5px] tabular-nums text-[#9B9A97]">
+                {revisions.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'json'}
             onClick={() => onTabChange('json')}
-            className={`inline-flex h-full items-center gap-1.5 border-b-2 text-[12px] transition-colors ${
+            className={`inline-flex h-full shrink-0 items-center gap-1 border-b-2 text-[11.5px] transition-colors ${
               activeTab === 'json'
                 ? 'border-[#191919] font-medium text-[#37352F]'
                 : 'border-transparent text-[#787774] hover:text-[#37352F]'
             }`}
           >
             <Braces className="h-3.5 w-3.5" />
-            <span>JSON Sync</span>
+            <span>JSON & Types</span>
             {jsonError && (
               <span
                 className="h-1.5 w-1.5 rounded-full bg-[#D44C47]"
@@ -228,200 +678,718 @@ export function ScriptsDrawer({
           onClick={onClose}
           title="Close scripts"
           aria-label="Close scripts drawer"
-          className="rounded-md p-1 text-[#9B9A97] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F]"
+          className="shrink-0 rounded-md p-1 text-[#9B9A97] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F]"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
-      {/* Sub-header toolbar */}
+      {/* TAB 1: client.js */}
       {activeTab === 'client' && (
-        <div className="border-b border-[#EBEBEA] bg-[#FBFBFB] px-3 py-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setShowApiRef((prev) => !prev)}
-              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#787774] hover:text-[#37352F]"
-            >
-              {showApiRef ? (
-                <ChevronDown className="h-3.5 w-3.5" />
+        <>
+          {/* Canvas -> Code Jump Inline Banner / Chip */}
+          {codeJump && (
+            <div className="flex items-center justify-between gap-2 border-b border-[#EBEBEA] bg-[#F5F8FC] px-3 py-1.5 text-[11.5px]">
+              {activeJumpRef ? (
+                <div className="flex min-w-0 items-center gap-2 text-[#37352F]">
+                  <span className="truncate font-mono">
+                    Jumped to line {activeJumpRef.line}
+                    {codeJump.refs.length > 1
+                      ? ` (${codeJump.activeIndex + 1}/${codeJump.refs.length} refs for ${codeJump.block.key})`
+                      : ` (${codeJump.block.key})`}
+                  </span>
+                  {codeJump.refs.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={onCycleJumpRef}
+                      className="shrink-0 rounded border border-[#C9DCF5] bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-[#0070D7] hover:bg-[#EDF4FC]"
+                    >
+                      Next ref
+                    </button>
+                  )}
+                </div>
               ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[#37352F]">
+                  <span className="truncate">
+                    <code className="font-mono font-medium">
+                      {codeJump.block.key}
+                    </code>{' '}
+                    not referenced in <code className="font-mono">client.js</code>
+                  </span>
+                  <span className="text-[#9B9A97]">·</span>
+                  <button
+                    type="button"
+                    onClick={() => onInsertOnChangeStub(codeJump.block)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-[#C9DCF5] bg-white px-2 py-0.5 text-[11px] font-medium text-[#0070D7] transition-colors hover:bg-[#EDF4FC]"
+                  >
+                    + Insert onChange stub
+                  </button>
+                </div>
               )}
-              <BookOpen className="h-3 w-3" />
-              API Reference
-            </button>
 
-            {draft.clientScript.trim().length === 0 && (
               <button
                 type="button"
-                onClick={() => onClientScriptChange(CLIENT_STARTER_TEMPLATE)}
-                className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#787774] hover:text-[#37352F]"
+                onClick={onDismissCodeJump}
+                aria-label="Dismiss jump notice"
+                className="shrink-0 rounded p-0.5 text-[#9B9A97] hover:bg-white hover:text-[#37352F]"
               >
-                <Sparkles className="h-3 w-3" />
-                Insert starter
+                <X className="h-3.5 w-3.5" />
               </button>
-            )}
-          </div>
-
-          {showApiRef && (
-            <div className="mt-2 space-y-1 border-t border-[#EBEBEA] pt-2 text-[11px] text-[#787774]">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="font-medium text-[#37352F]">Hooks:</span>
-                <code>onLoad(form)</code>
-                <code>onChange(key, value, form)</code>
-                <code>onBeforeSubmit(form)</code>
-              </div>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="font-medium text-[#37352F]">Form:</span>
-                <code>form.values</code>
-                <code>form.setValue(k, v)</code>
-                <code>form.setOptions(k, opts)</code>
-                <code>form.setError(k, msg)</code>
-              </div>
             </div>
           )}
-        </div>
-      )}
 
-      {activeTab === 'server' && (
-        <div className="border-b border-[#EBEBEA] bg-[#FBFBFB] px-3 py-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setShowApiRef((prev) => !prev)}
-              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#787774] hover:text-[#37352F]"
-            >
-              {showApiRef ? (
-                <ChevronDown className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronRight className="h-3.5 w-3.5" />
-              )}
-              <BookOpen className="h-3 w-3" />
-              API Reference
-            </button>
+          {/* client.js Action Strip */}
+          <div className="border-b border-[#EBEBEA] bg-[#FBFBFB] px-3 py-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <LintStatusPill
+                  diagnostics={clientDiagnostics}
+                  isOpen={showClientLintPanel}
+                  onToggle={() => setShowClientLintPanel((prev) => !prev)}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowClientApiRef((prev) => !prev)}
+                  className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#787774] hover:text-[#37352F]"
+                >
+                  {showClientApiRef ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                  <BookOpen className="h-3 w-3" />
+                  API
+                </button>
+              </div>
 
-            {draft.serverScript.trim().length === 0 && (
-              <button
-                type="button"
-                onClick={() => onServerScriptChange(SERVER_STARTER_TEMPLATE)}
-                className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#787774] hover:text-[#37352F]"
-              >
-                <Sparkles className="h-3 w-3" />
-                Insert starter
-              </button>
-            )}
-          </div>
-
-          {showApiRef && (
-            <div className="mt-2 space-y-1 border-t border-[#EBEBEA] pt-2 text-[11px] text-[#787774]">
-              <code className="block text-[#37352F]">
-                {'function onSubmit({ values, formMeta }) { return { ... }; }'}
-              </code>
-              <p className="text-[#9B9A97]">
-                Runs in an isolated Node VM (2000ms timeout). Returned JSON is
-                stored with the submission and rendered on the Thank You screen.
-              </p>
-            </div>
-          )}
-        </div>
-      )}
-
-      {activeTab === 'json' && (
-        <div className="border-b border-[#EBEBEA] bg-[#FBFBFB] px-3 py-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="text-[11.5px]">
-              {jsonError ? (
-                <span className="inline-flex items-center gap-1 font-medium text-[#D44C47]">
-                  <AlertCircle className="h-3 w-3" />
-                  Invalid JSON
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 text-[#787774]">
-                  <Check className="h-3 w-3 text-[#0F766E]" />
-                  Synced with canvas
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={handleFormatJson}
-                disabled={Boolean(jsonError)}
-                className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#787774] hover:text-[#37352F] disabled:opacity-40"
-              >
-                <Wand2 className="h-3 w-3" />
-                Format
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleCopyJson()}
-                className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#787774] hover:text-[#37352F]"
-              >
-                {copiedJson ? (
-                  <>
-                    <Check className="h-3 w-3 text-[#0F766E]" />
-                    Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3 w-3" />
-                    Copy
-                  </>
+              <div className="flex items-center gap-1.5">
+                {draft.clientScript.trim().length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onClientScriptChange(CLIENT_STARTER_TEMPLATE)
+                    }
+                    className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#787774] hover:text-[#37352F]"
+                  >
+                    Starter
+                  </button>
                 )}
-              </button>
+                <RecipesDropdown
+                  mode="client"
+                  hasExistingCode={draft.clientScript.trim().length > 0}
+                  onInsert={(code) =>
+                    handleAppendScript(
+                      draft.clientScript,
+                      code,
+                      onClientScriptChange
+                    )
+                  }
+                  onReplace={onClientScriptChange}
+                />
+              </div>
             </div>
+
+            {/* Clickable Lint Diagnostics Inspector */}
+            {showClientLintPanel && clientDiagnostics.length > 0 && (
+              <div className="mt-2 max-h-32 space-y-1 overflow-y-auto border-t border-[#EBEBEA] pt-2">
+                {clientDiagnostics.map((d, idx) => {
+                  const line = offsetToLine(draft.clientScript, d.from);
+                  return (
+                    <button
+                      key={`${d.from}:${d.to}:${idx}`}
+                      type="button"
+                      onClick={() =>
+                        setClientDiagHighlight({
+                          line,
+                          from: d.from,
+                          to: d.to,
+                          token: Date.now(),
+                        })
+                      }
+                      className="flex w-full items-start gap-2 rounded px-1.5 py-1 text-left text-[11px] transition-colors hover:bg-[#F5F5F4]"
+                    >
+                      <span
+                        className={`shrink-0 font-mono text-[10.5px] ${
+                          d.severity === 'error'
+                            ? 'text-[#D44C47]'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        L{line}
+                      </span>
+                      <span className="min-w-0 flex-1 text-[#37352F]">
+                        {d.message}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Collapsible Client API Cheat-Sheet */}
+            {showClientApiRef && (
+              <div className="mt-2 space-y-1 border-t border-[#EBEBEA] pt-2 text-[11px] text-[#787774]">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="font-medium text-[#37352F]">Hooks:</span>
+                  <code>onLoad(form)</code>
+                  <code>onChange(fieldKey, value, form)</code>
+                  <code>onBeforeSubmit(form)</code>
+                  <code>async + await sleep(ms)</code>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="font-medium text-[#37352F]">Data:</span>
+                  <code>form.values</code>
+                  <code>form.setValue(k, v)</code>
+                  <code>form.setOptions(k, opts)</code>
+                  <code>form.setError(k, msg | null)</code>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="font-medium text-[#37352F]">UI:</span>
+                  <code>form.setHidden(k, bool)</code>
+                  <code>form.setDisabled(k, bool)</code>
+                  <code>form.setRequired(k, bool)</code>
+                  <code>form.setLabel(k, str)</code>
+                  <code>form.setHint(k, str | null)</code>
+                  <code>form.setLoading(k, bool)</code>
+                  <code>form.toast(msg, tone?)</code>
+                </div>
+              </div>
+            )}
           </div>
 
-          {jsonError && (
-            <div
-              role="alert"
-              className="mt-2 flex items-start gap-1.5 rounded-md border border-[#F5C2C2] bg-[#FDF2F2] px-2.5 py-1.5 text-[11px] text-[#D44C47]"
-            >
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span className="whitespace-pre-wrap break-words font-mono">
-                {jsonError}
-              </span>
+          <div className="min-h-0 flex-1 bg-[#282c34]">
+            <CodeEditor
+              key="client-editor"
+              value={draft.clientScript}
+              onChange={onClientScriptChange}
+              language="javascript"
+              blocks={draft.blocks}
+              scriptMode="client"
+              highlightLine={clientHighlightLine}
+              ariaLabel="Client script editor"
+              placeholder="// Define onLoad(form), onChange(fieldKey, value, form), onBeforeSubmit(form)"
+            />
+          </div>
+        </>
+      )}
+
+      {/* TAB 2: onSubmit.js */}
+      {activeTab === 'server' && (
+        <>
+          <div className="border-b border-[#EBEBEA] bg-[#FBFBFB] px-3 py-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <LintStatusPill
+                  diagnostics={serverDiagnostics}
+                  isOpen={showServerLintPanel}
+                  onToggle={() => setShowServerLintPanel((prev) => !prev)}
+                />
+
+                <button
+                  type="button"
+                  onClick={() => setShowSecretsPanel((prev) => !prev)}
+                  aria-expanded={showSecretsPanel}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    showSecretsPanel
+                      ? 'border-[#191919] bg-[#F5F5F4] text-[#37352F]'
+                      : 'border-[#EBEBEA] bg-white text-[#37352F] hover:bg-[#F5F5F4]'
+                  }`}
+                >
+                  <KeyRound className="h-3 w-3 text-[#787774]" />
+                  <span>Secrets & Domains</span>
+                  {secretsConfigCount > 0 && (
+                    <span className="font-mono text-[10px] text-[#787774]">
+                      ({secretsConfigCount})
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowServerApiRef((prev) => !prev)}
+                  className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#787774] hover:text-[#37352F]"
+                >
+                  {showServerApiRef ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                  <BookOpen className="h-3 w-3" />
+                  API
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {draft.serverScript.trim().length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onServerScriptChange(SERVER_STARTER_TEMPLATE)
+                    }
+                    className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#787774] hover:text-[#37352F]"
+                  >
+                    Starter
+                  </button>
+                )}
+                <RecipesDropdown
+                  mode="server"
+                  hasExistingCode={draft.serverScript.trim().length > 0}
+                  onInsert={(code) =>
+                    handleAppendScript(
+                      draft.serverScript,
+                      code,
+                      onServerScriptChange
+                    )
+                  }
+                  onReplace={onServerScriptChange}
+                />
+              </div>
             </div>
-          )}
+
+            {/* Server Lint Inspector */}
+            {showServerLintPanel && serverDiagnostics.length > 0 && (
+              <div className="mt-2 max-h-32 space-y-1 overflow-y-auto border-t border-[#EBEBEA] pt-2">
+                {serverDiagnostics.map((d, idx) => {
+                  const line = offsetToLine(draft.serverScript, d.from);
+                  return (
+                    <button
+                      key={`${d.from}:${d.to}:${idx}`}
+                      type="button"
+                      onClick={() =>
+                        setServerDiagHighlight({
+                          line,
+                          from: d.from,
+                          to: d.to,
+                          token: Date.now(),
+                        })
+                      }
+                      className="flex w-full items-start gap-2 rounded px-1.5 py-1 text-left text-[11px] transition-colors hover:bg-[#F5F5F4]"
+                    >
+                      <span
+                        className={`shrink-0 font-mono text-[10.5px] ${
+                          d.severity === 'error'
+                            ? 'text-[#D44C47]'
+                            : 'text-amber-700'
+                        }`}
+                      >
+                        L{line}
+                      </span>
+                      <span className="min-w-0 flex-1 text-[#37352F]">
+                        {d.message}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Collapsible Secrets & Domains Panel */}
+            {showSecretsPanel && (
+              <div className="mt-2 space-y-3 border-t border-[#EBEBEA] pt-2.5 text-[11.5px]">
+                {/* Allowed Domains */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 font-medium text-[#37352F]">
+                    <Globe className="h-3.5 w-3.5 text-[#787774]" />
+                    <span>Allowed Outbound Domains (ctx.fetch)</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      aria-label="Allowed domain hostname"
+                      value={newDomain}
+                      onChange={(e) => setNewDomain(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddDomain();
+                        }
+                      }}
+                      placeholder="hooks.slack.com or *.example.com"
+                      className="h-7 min-w-0 flex-1 rounded border border-[#DFDFDE] bg-white px-2 font-mono text-[11.5px] text-[#37352F] placeholder:text-[#C4C3BF] focus:border-[#37352F] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddDomain}
+                      disabled={!newDomain.trim()}
+                      className="inline-flex h-7 items-center gap-1 rounded border border-[#DFDFDE] bg-white px-2 text-[11px] font-medium text-[#37352F] hover:bg-[#F5F5F4] disabled:opacity-40"
+                    >
+                      <Plus className="h-3 w-3" />
+                      Add
+                    </button>
+                  </div>
+                  {draft.scriptConfig.allowedDomains.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {draft.scriptConfig.allowedDomains.map((domain) => (
+                        <span
+                          key={domain}
+                          className="inline-flex items-center gap-1 rounded border border-[#DFDFDE] bg-white px-2 py-0.5 font-mono text-[11px] text-[#37352F]"
+                        >
+                          {domain}
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveDomain(domain)}
+                            aria-label={`Remove domain ${domain}`}
+                            className="text-[#9B9A97] hover:text-[#D44C47]"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Server Secrets */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-medium text-[#37352F]">
+                      <Lock className="h-3.5 w-3.5 text-[#787774]" />
+                      <span>Server Secrets (ctx.secrets)</span>
+                    </div>
+                    <span className="text-[10.5px] text-[#9B9A97]">
+                      Server-only · Never exposed to /f/[slug]
+                    </span>
+                  </div>
+
+                  {secretEntries.length > 0 && (
+                    <div className="divide-y divide-[#EBEBEA] rounded border border-[#EBEBEA] bg-white">
+                      {secretEntries.map(([key, val]) => {
+                        const revealed = Boolean(revealedSecrets[key]);
+                        return (
+                          <div
+                            key={key}
+                            className="flex items-center justify-between gap-2 px-2 py-1.5 font-mono text-[11px]"
+                          >
+                            <span className="shrink-0 font-medium text-[#37352F]">
+                              {key}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate text-right text-[#787774]">
+                              {revealed ? val : '••••••••••••'}
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRevealedSecrets((prev) => ({
+                                    ...prev,
+                                    [key]: !prev[key],
+                                  }))
+                                }
+                                title={revealed ? 'Hide secret' : 'Reveal secret'}
+                                aria-label={
+                                  revealed
+                                    ? `Hide secret ${key}`
+                                    : `Reveal secret ${key}`
+                                }
+                                className="rounded p-0.5 text-[#9B9A97] hover:text-[#37352F]"
+                              >
+                                {revealed ? (
+                                  <EyeOff className="h-3 w-3" />
+                                ) : (
+                                  <Eye className="h-3 w-3" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSecret(key)}
+                                title="Delete secret"
+                                aria-label={`Delete secret ${key}`}
+                                className="rounded p-0.5 text-[#9B9A97] hover:text-[#D44C47]"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      aria-label="Secret key name"
+                      value={newSecretKey}
+                      onChange={(e) => setNewSecretKey(e.target.value)}
+                      placeholder="KEY_NAME"
+                      className="h-7 w-32 shrink-0 rounded border border-[#DFDFDE] bg-white px-2 font-mono text-[11px] text-[#37352F] placeholder:text-[#C4C3BF] focus:border-[#37352F] focus:outline-none"
+                    />
+                    <div className="relative min-w-0 flex-1">
+                      <input
+                        type={showNewSecretVal ? 'text' : 'password'}
+                        aria-label="Secret value"
+                        value={newSecretVal}
+                        onChange={(e) => setNewSecretVal(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddSecret();
+                          }
+                        }}
+                        placeholder="Secret value"
+                        className="h-7 w-full rounded border border-[#DFDFDE] bg-white pl-2 pr-7 font-mono text-[11px] text-[#37352F] placeholder:text-[#C4C3BF] focus:border-[#37352F] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewSecretVal((prev) => !prev)}
+                        aria-label={
+                          showNewSecretVal
+                            ? 'Hide secret input'
+                            : 'Show secret input'
+                        }
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[#9B9A97] hover:text-[#37352F]"
+                      >
+                        {showNewSecretVal ? (
+                          <EyeOff className="h-3 w-3" />
+                        ) : (
+                          <Eye className="h-3 w-3" />
+                        )}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAddSecret}
+                      disabled={!newSecretKey.trim()}
+                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-[#DFDFDE] bg-white px-2 text-[11px] font-medium text-[#37352F] hover:bg-[#F5F5F4] disabled:opacity-40"
+                    >
+                      <Plus className="h-3 w-3" />
+                      Add
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Collapsible Server API Cheat-Sheet */}
+            {showServerApiRef && (
+              <div className="mt-2 space-y-1 border-t border-[#EBEBEA] pt-2 text-[11px] text-[#787774]">
+                <code className="block text-[#37352F]">
+                  {'async function onSubmit({ values, formMeta, ctx }) { return { ... }; }'}
+                </code>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="font-medium text-[#37352F]">Context:</span>
+                  <code>formMeta.slug</code>
+                  <code>ctx.secrets</code>
+                  <code>await ctx.fetch(url, init)</code>
+                </div>
+                <p className="text-[#9B9A97]">
+                  Runs in an isolated Node VM. Returned JSON is saved with the
+                  submission and rendered on the Thank You screen.
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div className="min-h-0 flex-1 bg-[#282c34]">
+            <CodeEditor
+              key="server-editor"
+              value={draft.serverScript}
+              onChange={onServerScriptChange}
+              language="javascript"
+              blocks={draft.blocks}
+              scriptMode="server"
+              highlightLine={serverDiagHighlight}
+              ariaLabel="Server script editor"
+              placeholder="// Define async function onSubmit({ values, formMeta, ctx }) { return { ... }; }"
+            />
+          </div>
+        </>
+      )}
+
+      {/* TAB 3: Test Bench */}
+      {activeTab === 'test' && (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <TestBenchTab
+            formId={formId}
+            blocks={draft.blocks}
+            clientScript={draft.clientScript}
+            serverScript={draft.serverScript}
+            scriptConfig={draft.scriptConfig}
+            fixtures={draft.fixtures}
+            submissions={submissions}
+            onFixturesChange={onFixturesChange}
+          />
         </div>
       )}
 
-      {/* CodeMirror Editor Body */}
-      <div className="min-h-0 flex-1 bg-[#282c34]">
-        {activeTab === 'client' && (
-          <CodeEditor
-            key="client-editor"
-            value={draft.clientScript}
-            onChange={onClientScriptChange}
-            language="javascript"
-            ariaLabel="Client script editor"
-            placeholder="// Define onLoad(form), onChange(fieldKey, value, form), onBeforeSubmit(form)"
+      {/* TAB 4: History */}
+      {activeTab === 'history' && (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <HistoryTab
+            revisions={revisions}
+            currentClientScript={draft.clientScript}
+            currentServerScript={draft.serverScript}
+            onRestoreRevision={onRestoreRevision}
           />
-        )}
+        </div>
+      )}
 
-        {activeTab === 'server' && (
-          <CodeEditor
-            key="server-editor"
-            value={draft.serverScript}
-            onChange={onServerScriptChange}
-            language="javascript"
-            ariaLabel="Server script editor"
-            placeholder="// Define function onSubmit({ values, formMeta }) { return { ... }; }"
-          />
-        )}
+      {/* TAB 5: JSON & Types */}
+      {activeTab === 'json' && (
+        <>
+          <div className="border-b border-[#EBEBEA] bg-[#FBFBFB] px-3 py-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {/* Segmented sub-toggle: JSON Sync | Typed Export */}
+              <div
+                role="tablist"
+                aria-label="JSON and Typed Export switcher"
+                className="inline-flex rounded-md border border-[#DFDFDE] bg-white p-0.5 text-[11px]"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={jsonSubTab === 'sync'}
+                  onClick={() => setJsonSubTab('sync')}
+                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                    jsonSubTab === 'sync'
+                      ? 'bg-[#191919] text-white'
+                      : 'text-[#787774] hover:text-[#37352F]'
+                  }`}
+                >
+                  JSON Sync
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={jsonSubTab === 'types'}
+                  onClick={() => setJsonSubTab('types')}
+                  className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                    jsonSubTab === 'types'
+                      ? 'bg-[#191919] text-white'
+                      : 'text-[#787774] hover:text-[#37352F]'
+                  }`}
+                >
+                  Typed Export
+                </button>
+              </div>
 
-        {activeTab === 'json' && (
-          <CodeEditor
-            key="json-editor"
-            value={jsonText}
-            onChange={handleJsonEditorChange}
-            language="json"
-            ariaLabel="Bidirectional JSON schema editor"
-          />
-        )}
-      </div>
+              {jsonSubTab === 'sync' && (
+                <div className="flex items-center gap-1.5">
+                  <div className="text-[11px]">
+                    {jsonError ? (
+                      <span className="inline-flex items-center gap-1 font-medium text-[#D44C47]">
+                        <AlertCircle className="h-3 w-3" />
+                        Invalid
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[#787774]">
+                        <Check className="h-3 w-3 text-[#0F766E]" />
+                        Synced
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleFormatJson}
+                    disabled={Boolean(jsonError)}
+                    className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#787774] hover:text-[#37352F] disabled:opacity-40"
+                  >
+                    <Wand2 className="h-3 w-3" />
+                    Format
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyJson()}
+                    className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#787774] hover:text-[#37352F]"
+                  >
+                    {copiedJson ? (
+                      <>
+                        <Check className="h-3 w-3 text-[#0F766E]" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        Copy
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {jsonSubTab === 'sync' && jsonError && (
+              <div
+                role="alert"
+                className="mt-2 flex items-start gap-1.5 rounded-md border border-[#F5C2C2] bg-[#FDF2F2] px-2.5 py-1.5 text-[11px] text-[#D44C47]"
+              >
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span className="whitespace-pre-wrap break-words font-mono">
+                  {jsonError}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {jsonSubTab === 'sync' ? (
+            <div className="min-h-0 flex-1 bg-[#282c34]">
+              <CodeEditor
+                key="json-editor"
+                value={jsonText}
+                onChange={handleJsonEditorChange}
+                language="json"
+                ariaLabel="Bidirectional JSON schema editor"
+              />
+            </div>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-white">
+              {/* Typed Export Section Selector */}
+              <div className="flex items-center justify-between gap-2 border-b border-[#EBEBEA] bg-white px-3 py-2">
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      { id: 'typescript', label: 'TypeScript' },
+                      { id: 'zod', label: 'Zod Schema' },
+                      { id: 'fetchSnippet', label: 'Typed fetch()' },
+                      { id: 'curlSnippet', label: 'curl' },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setTypedSection(item.id)}
+                      className={`rounded-md px-2 py-1 text-[11.5px] font-medium transition-colors ${
+                        typedSection === item.id
+                          ? 'bg-[#F5F5F4] text-[#37352F]'
+                          : 'text-[#787774] hover:bg-[#FBFBFB] hover:text-[#37352F]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopyTyped(typedSection, typedExport[typedSection])
+                  }
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[#DFDFDE] bg-white px-2 py-0.5 text-[11px] font-medium text-[#37352F] hover:bg-[#F5F5F4]"
+                >
+                  {copiedTypedKey === typedSection ? (
+                    <>
+                      <Check className="h-3 w-3 text-[#0F766E]" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3 text-[#787774]" />
+                      Copy
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-auto bg-[#282c34] p-3">
+                <pre className="whitespace-pre font-mono text-[12px] leading-relaxed text-[#ABB2BF]">
+                  <code>{typedExport[typedSection]}</code>
+                </pre>
+              </div>
+            </div>
+          )}
+        </>
+      )}
     </section>
   );
 }

@@ -7,12 +7,16 @@ import {
   Braces,
   Check,
   Copy,
+  Globe,
+  RotateCcw,
   Server,
   Terminal,
   Trash2,
   X,
 } from 'lucide-react';
 import type {
+  FieldUiOverride,
+  OutboundRequestLog,
   ScriptLogEntry,
   SelectOption,
   ServerScriptResult,
@@ -27,10 +31,12 @@ interface DevToolsDrawerProps {
   values: Record<string, unknown>;
   errors: Record<string, string | null>;
   optionsOverrides: Record<string, SelectOption[]>;
+  fieldOverrides?: Record<string, FieldUiOverride>;
   computedErrors: Record<string, string>;
   scriptRuns: ScriptRunRecord[];
   serverResult: ServerScriptResult | null;
   onClearLogs: () => void;
+  onRewind?: (snapshot: Record<string, unknown>) => void;
   activeTab?: DevToolsTab;
   onTabChange?: (tab: DevToolsTab) => void;
 }
@@ -74,6 +80,57 @@ function formatJson(data: unknown): string {
   } catch {
     return String(data);
   }
+}
+
+function formatCompactValue(value: unknown): string {
+  if (typeof value === 'number') {
+    return Number.isInteger(value) ? String(value) : value.toFixed(2);
+  }
+  if (typeof value === 'string') {
+    return value.length > 24 ? `${value.slice(0, 21)}…` : value;
+  }
+  if (typeof value === 'boolean' || value === null || value === undefined) {
+    return String(value);
+  }
+  try {
+    const raw = JSON.stringify(value);
+    return raw.length > 28 ? `${raw.slice(0, 25)}…` : raw;
+  } catch {
+    return String(value);
+  }
+}
+
+function getOutboundStatusBadge(req: OutboundRequestLog): {
+  label: string;
+  className: string;
+} {
+  if (req.ok && typeof req.status === 'number') {
+    return {
+      label: `${req.status} OK`,
+      className: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+    };
+  }
+  if (
+    req.error &&
+    /(block|allow|domain|ssrf|private|forbidden|disallowed|not allowed)/i.test(
+      req.error
+    )
+  ) {
+    return {
+      label: 'BLOCKED',
+      className: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+    };
+  }
+  if (typeof req.status === 'number') {
+    return {
+      label: `${req.status} ERR`,
+      className: 'bg-red-500/15 text-red-300 border-red-500/30',
+    };
+  }
+  return {
+    label: 'ERR',
+    className: 'bg-red-500/15 text-red-300 border-red-500/30',
+  };
 }
 
 function hookBadgeStyle(hook: ScriptRunRecord['hook']): string {
@@ -128,15 +185,18 @@ export function DevToolsDrawer({
   values,
   errors,
   optionsOverrides,
+  fieldOverrides = {},
   computedErrors,
   scriptRuns,
   serverResult,
   onClearLogs,
+  onRewind,
   activeTab: controlledTab,
   onTabChange,
 }: DevToolsDrawerProps) {
   const [internalTab, setInternalTab] = useState<DevToolsTab>('state');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [rewoundRunId, setRewoundRunId] = useState<string | null>(null);
 
   const tab = controlledTab ?? internalTab;
   const setTab = (next: DevToolsTab) => {
@@ -151,9 +211,17 @@ export function DevToolsDrawer({
       ([, message]) => typeof message === 'string' && message.trim().length > 0
     )
   );
+  const activeFieldOverrides = Object.fromEntries(
+    Object.entries(fieldOverrides).filter(([, override]) => {
+      if (!override || typeof override !== 'object') return false;
+      return Object.values(override).some((v) => v !== undefined);
+    })
+  );
   const activeErrorCount = Object.keys(activeErrors).length;
   const overrideCount = Object.keys(optionsOverrides).length;
+  const fieldOverrideCount = Object.keys(activeFieldOverrides).length;
   const computedErrorCount = Object.keys(computedErrors).length;
+  const outboundRequests = serverResult?.outboundRequests ?? [];
 
   const totalLogCount = scriptRuns.reduce(
     (acc, run) => acc + run.logs.length + (run.error ? 1 : 0),
@@ -169,6 +237,18 @@ export function DevToolsDrawer({
     } catch {
       // Ignore clipboard failure
     }
+  };
+
+  const handleRewindClick = (
+    runId: string,
+    snapshot: Record<string, unknown>
+  ) => {
+    if (!onRewind) return;
+    onRewind(snapshot);
+    setRewoundRunId(runId);
+    window.setTimeout(() => {
+      setRewoundRunId((prev) => (prev === runId ? null : prev));
+    }, 1500);
   };
 
   return (
@@ -336,6 +416,39 @@ export function DevToolsDrawer({
               </pre>
             </section>
 
+            {/* Active Field UI Overrides */}
+            {fieldOverrideCount > 0 && (
+              <section className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                    fieldOverrides ({fieldOverrideCount})
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyPayload('fieldOverrides', activeFieldOverrides)
+                    }
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
+                  >
+                    {copiedKey === 'fieldOverrides' ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-400" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        Copy
+                      </>
+                    )}
+                  </button>
+                </div>
+                <pre className="whitespace-pre-wrap break-words rounded-md border border-zinc-800 bg-[#1a1a18] p-3 font-mono text-[11.5px] leading-relaxed text-violet-200/90">
+                  {formatJson(activeFieldOverrides)}
+                </pre>
+              </section>
+            )}
+
             {/* Options Overrides */}
             {overrideCount > 0 && (
               <section className="space-y-1.5">
@@ -375,89 +488,206 @@ export function DevToolsDrawer({
               </div>
             ) : (
               <div className="space-y-2.5">
-                {scriptRuns.map((run) => (
-                  <div
-                    key={run.id}
-                    className={`rounded-md border p-2.5 ${
-                      run.error
-                        ? 'border-red-500/40 bg-red-950/20'
-                        : 'border-zinc-800 bg-[#1a1a18]'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${hookBadgeStyle(run.hook)}`}
-                        >
-                          {run.hook}
-                        </span>
-                        {run.fieldKey && (
-                          <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-300">
-                            {run.fieldKey}
+                {scriptRuns.map((run) => {
+                  const hasTraceChips = Boolean(
+                    run.trigger ||
+                      (run.revealedKeys && run.revealedKeys.length > 0) ||
+                      (run.hiddenKeys && run.hiddenKeys.length > 0) ||
+                      (run.computedChanges && run.computedChanges.length > 0) ||
+                      (run.overrideChanges && run.overrideChanges.length > 0)
+                  );
+                  const traceItems: Array<{
+                    key: string;
+                    label: string;
+                    className: string;
+                  }> = [];
+
+                  if (run.trigger) {
+                    traceItems.push({
+                      key: 'trigger',
+                      label: run.trigger,
+                      className:
+                        'border-zinc-700/80 bg-zinc-800/90 text-zinc-200',
+                    });
+                  }
+                  if (run.revealedKeys && run.revealedKeys.length > 0) {
+                    traceItems.push({
+                      key: 'revealed',
+                      label: `revealed: ${run.revealedKeys.join(', ')}`,
+                      className:
+                        'border-emerald-500/25 bg-emerald-500/10 text-emerald-300',
+                    });
+                  }
+                  if (run.hiddenKeys && run.hiddenKeys.length > 0) {
+                    traceItems.push({
+                      key: 'hidden',
+                      label: `hidden: ${run.hiddenKeys.join(', ')}`,
+                      className:
+                        'border-zinc-700/80 bg-zinc-800/70 text-zinc-400',
+                    });
+                  }
+                  if (run.computedChanges && run.computedChanges.length > 0) {
+                    for (const change of run.computedChanges) {
+                      traceItems.push({
+                        key: `computed-${change.key}`,
+                        label: `computed: ${change.key}=${formatCompactValue(change.value)}`,
+                        className:
+                          'border-sky-500/25 bg-sky-500/10 text-sky-300',
+                      });
+                    }
+                  }
+                  if (run.overrideChanges && run.overrideChanges.length > 0) {
+                    for (const ov of run.overrideChanges) {
+                      const isErrChip = ov.startsWith('error(');
+                      traceItems.push({
+                        key: `override-${ov}`,
+                        label: isErrChip
+                          ? `error: ${ov.slice(6, -1)}`
+                          : ov,
+                        className: isErrChip
+                          ? 'border-red-500/30 bg-red-500/10 text-red-300'
+                          : 'border-violet-500/25 bg-violet-500/10 text-violet-300',
+                      });
+                    }
+                  }
+
+                  const isJustRewound = rewoundRunId === run.id;
+
+                  return (
+                    <div
+                      key={run.id}
+                      className={`rounded-md border p-2.5 ${
+                        run.error
+                          ? 'border-red-500/40 bg-red-950/20'
+                          : 'border-zinc-800 bg-[#1a1a18]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${hookBadgeStyle(run.hook)}`}
+                          >
+                            {run.hook}
                           </span>
-                        )}
-                        {run.blocked && (
-                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-300">
-                            blocked
+                          {run.fieldKey && (
+                            <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-300">
+                              {run.fieldKey}
+                            </span>
+                          )}
+                          {run.blocked && (
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-300">
+                              blocked
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 font-mono text-[10.5px] text-zinc-500">
+                          {run.valuesSnapshot && onRewind && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleRewindClick(run.id, run.valuesSnapshot!)
+                              }
+                              title="Rewind form state to this snapshot"
+                              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-sans text-[10.5px] font-medium transition-colors ${
+                                isJustRewound
+                                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                  : 'border-zinc-700/80 bg-zinc-800/70 text-zinc-300 hover:border-zinc-600 hover:bg-zinc-800 hover:text-white'
+                              }`}
+                            >
+                              {isJustRewound ? (
+                                <>
+                                  <Check className="h-2.5 w-2.5" />
+                                  Rewound
+                                </>
+                              ) : (
+                                <>
+                                  <RotateCcw className="h-2.5 w-2.5" />
+                                  Rewind
+                                </>
+                              )}
+                            </button>
+                          )}
+                          <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 text-zinc-300 tabular-nums">
+                            {formatDuration(run.durationMs)}
                           </span>
-                        )}
+                          <span className="tabular-nums">
+                            {formatTime(run.timestamp)}
+                          </span>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2 font-mono text-[10.5px] text-zinc-500">
-                        <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 text-zinc-300 tabular-nums">
-                          {formatDuration(run.durationMs)}
-                        </span>
-                        <span className="tabular-nums">
-                          {formatTime(run.timestamp)}
-                        </span>
-                      </div>
+
+                      {hasTraceChips && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1 font-mono text-[10.5px]">
+                          {traceItems.map((chip, chipIdx) => (
+                            <span
+                              key={`${run.id}-${chip.key}-${chipIdx}`}
+                              className="inline-flex max-w-full items-center gap-1"
+                            >
+                              {chipIdx > 0 && (
+                                <span
+                                  className="text-zinc-600 select-none"
+                                  aria-hidden="true"
+                                >
+                                  →
+                                </span>
+                              )}
+                              <span
+                                className={`inline-flex max-w-full items-center break-words rounded border px-1.5 py-0.5 leading-tight ${chip.className}`}
+                              >
+                                {chip.label}
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {run.error && (
+                        <div className="mt-2 flex items-start gap-2 rounded border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 font-mono text-[11.5px] text-red-300">
+                          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
+                          <span className="min-w-0 break-words whitespace-pre-wrap">
+                            {run.error}
+                          </span>
+                        </div>
+                      )}
+
+                      {(() => {
+                        const visibleLogs = run.error
+                          ? run.logs.filter(
+                              (entry) =>
+                                !(
+                                  entry.level === 'error' &&
+                                  entry.args.length === 1 &&
+                                  String(entry.args[0]) === run.error
+                                )
+                            )
+                          : run.logs;
+
+                        if (visibleLogs.length > 0) {
+                          return (
+                            <div className="mt-2 space-y-1 border-t border-zinc-800/80 pt-2">
+                              {visibleLogs.map((entry, idx) => (
+                                <LogLine
+                                  key={`${run.id}-log-${idx}`}
+                                  entry={entry}
+                                />
+                              ))}
+                            </div>
+                          );
+                        }
+
+                        if (!run.error && !hasTraceChips) {
+                          return (
+                            <div className="mt-1.5 font-mono text-[11px] text-zinc-500">
+                              No console output
+                            </div>
+                          );
+                        }
+
+                        return null;
+                      })()}
                     </div>
-
-                    {run.error && (
-                      <div className="mt-2 flex items-start gap-2 rounded border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 font-mono text-[11.5px] text-red-300">
-                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
-                        <span className="min-w-0 break-words whitespace-pre-wrap">
-                          {run.error}
-                        </span>
-                      </div>
-                    )}
-
-                    {(() => {
-                      const visibleLogs = run.error
-                        ? run.logs.filter(
-                            (entry) =>
-                              !(
-                                entry.level === 'error' &&
-                                entry.args.length === 1 &&
-                                String(entry.args[0]) === run.error
-                              )
-                          )
-                        : run.logs;
-
-                      if (visibleLogs.length > 0) {
-                        return (
-                          <div className="mt-2 space-y-1 border-t border-zinc-800/80 pt-2">
-                            {visibleLogs.map((entry, idx) => (
-                              <LogLine
-                                key={`${run.id}-log-${idx}`}
-                                entry={entry}
-                              />
-                            ))}
-                          </div>
-                        );
-                      }
-
-                      if (!run.error) {
-                        return (
-                          <div className="mt-1.5 font-mono text-[11px] text-zinc-500">
-                            No console output
-                          </div>
-                        );
-                      }
-
-                      return null;
-                    })()}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -535,6 +765,54 @@ export function DevToolsDrawer({
                     {formatJson(serverResult.output)}
                   </pre>
                 </section>
+
+                {outboundRequests.length > 0 && (
+                  <section className="space-y-2">
+                    <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                      <Globe className="h-3.5 w-3.5 text-zinc-400" />
+                      Outbound Requests (ctx.fetch) ({outboundRequests.length})
+                    </h3>
+                    <div className="space-y-2">
+                      {outboundRequests.map((req, idx) => {
+                        const badge = getOutboundStatusBadge(req);
+                        return (
+                          <div
+                            key={`outbound-${idx}-${req.url}`}
+                            className="space-y-1.5 rounded-md border border-zinc-800 bg-[#1a1a18] p-2.5 font-mono text-[11.5px]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-zinc-200">
+                                  {req.method}
+                                </span>
+                                <span
+                                  className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${badge.className}`}
+                                >
+                                  {badge.label}
+                                </span>
+                              </div>
+                              <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 text-[10.5px] text-zinc-300 tabular-nums">
+                                {formatDuration(req.durationMs)}
+                              </span>
+                            </div>
+                            <div className="break-all text-[11px] text-zinc-300">
+                              {req.url}
+                            </div>
+                            {req.error ? (
+                              <div className="rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-[11px] text-red-300 whitespace-pre-wrap break-words">
+                                {req.error}
+                              </div>
+                            ) : req.responsePreview ? (
+                              <pre className="max-h-32 overflow-y-auto rounded border border-zinc-800/90 bg-[#141413] px-2 py-1.5 text-[11px] leading-relaxed text-zinc-400 whitespace-pre-wrap break-words">
+                                {req.responsePreview}
+                              </pre>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
 
                 <section className="space-y-1.5">
                   <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">

@@ -12,13 +12,16 @@ import {
   duplicateForm,
   getFormById,
   getFormBySlug,
+  getPublicFormBySlug,
   listFormsWithCounts,
+  listScriptRevisions,
   listSubmissionsByFormId,
   updateForm,
 } from '@/db/queries';
 import * as schema from '@/db/schema';
 import {
   SHOWCASE_BLOCKS,
+  SHOWCASE_FIXTURES,
   SHOWCASE_FORM_SLUG,
   SHOWCASE_THEME,
   seedShowcaseFormIfEmpty,
@@ -58,6 +61,13 @@ describe('Database seeding, schemas, migrations, and queries', () => {
         .prepare('PRAGMA table_info(forms)')
         .all() as Array<{ name: string }>;
       expect(cols.some((c) => c.name === 'theme_json')).toBe(true);
+      expect(cols.some((c) => c.name === 'fixtures_json')).toBe(true);
+      expect(cols.some((c) => c.name === 'script_config_json')).toBe(true);
+
+      const tables = mem
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all() as Array<{ name: string }>;
+      expect(tables.some((t) => t.name === 'script_revisions')).toBe(true);
 
       const memDb = drizzle(mem, { schema });
       expect(seedShowcaseFormIfEmpty(memDb)).toBe(true);
@@ -74,6 +84,10 @@ describe('Database seeding, schemas, migrations, and queries', () => {
         defaultValue: 'direct',
       });
       expect(JSON.parse(seededRow!.themeJson)).toEqual(SHOWCASE_THEME);
+      expect(JSON.parse(seededRow!.fixturesJson)).toEqual(SHOWCASE_FIXTURES);
+      expect(SHOWCASE_FIXTURES).toHaveLength(2);
+      const revRows = memDb.select().from(schema.scriptRevisions).all();
+      expect(revRows).toHaveLength(1);
     } finally {
       mem.close();
     }
@@ -248,6 +262,74 @@ describe('Database seeding, schemas, migrations, and queries', () => {
       }
       expect(getFormById(created.id)).toBeNull();
       expect(listSubmissionsByFormId(created.id)).toHaveLength(0);
+    }
+  });
+
+  it('persists fixtures and scriptConfig, strips secrets in getPublicFormBySlug & formJsonSchema, and snapshots script revisions', () => {
+    const created = createForm({
+      title: 'Revision & Secrets Form',
+      description: '',
+      blocks: [],
+      clientScript: 'function onLoad() { console.log("v1"); }',
+      serverScript: 'function onSubmit() { return { v: 1 }; }',
+      fixtures: [
+        {
+          id: 'f1',
+          name: 'Happy path',
+          values: { name: 'Ada' },
+          expectBlocked: false,
+        },
+      ],
+      scriptConfig: {
+        allowedDomains: ['api.example.com'],
+        secrets: { WEBHOOK_KEY: 'super-secret-value' },
+      },
+    });
+
+    try {
+      expect(created.fixtures).toHaveLength(1);
+      expect(created.scriptConfig).toEqual({
+        allowedDomains: ['api.example.com'],
+        secrets: { WEBHOOK_KEY: 'super-secret-value' },
+      });
+
+      // Public lookup strips secrets & allowedDomains
+      const pub = getPublicFormBySlug(created.slug);
+      expect(pub).not.toBeNull();
+      expect(pub?.scriptConfig).toEqual({ allowedDomains: [], secrets: {} });
+
+      // formJsonSchema strips raw secrets
+      const exported = formJsonSchema.parse(created);
+      expect(exported.scriptConfig).toEqual({ allowedDomains: ['api.example.com'] });
+      expect('secrets' in (exported.scriptConfig ?? {})).toBe(false);
+
+      // Initial revision was created on createForm
+      expect(listScriptRevisions(created.id)).toHaveLength(1);
+
+      // Non-script update does NOT create a new revision
+      updateForm(created.id, { title: 'Renamed Only' });
+      expect(listScriptRevisions(created.id)).toHaveLength(1);
+
+      // Client script edit creates revision #2
+      updateForm(created.id, {
+        clientScript: 'function onLoad() { console.log("v2"); }',
+      });
+      const revsAfterClient = listScriptRevisions(created.id);
+      expect(revsAfterClient).toHaveLength(2);
+      expect(revsAfterClient[0]?.clientScript).toContain('v2');
+      expect(revsAfterClient[0]?.note).toContain('client.js');
+
+      // Server script edit creates revision #3
+      updateForm(created.id, {
+        serverScript: 'function onSubmit() { return { v: 2 }; }',
+      });
+      const revsAfterServer = listScriptRevisions(created.id);
+      expect(revsAfterServer).toHaveLength(3);
+      expect(revsAfterServer[0]?.serverScript).toContain('v: 2');
+      expect(revsAfterServer[0]?.note).toContain('server.js');
+    } finally {
+      deleteForm(created.id);
+      expect(listScriptRevisions(created.id)).toHaveLength(0);
     }
   });
 });

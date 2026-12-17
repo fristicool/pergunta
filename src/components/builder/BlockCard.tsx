@@ -44,6 +44,7 @@ interface BlockCardProps {
   onSelectForFocus: (selection: SelectionState) => void;
   onToggleSettings: (selection: SelectionState) => void;
   onOpenChildSettings: (repeaterId: string, childId: string) => void;
+  onJumpToCode?: (block: Block) => void;
   onUpdate: (blockId: string, updater: (prev: Block) => Block) => void;
   onUpdateRepeaterChild: (
     repeaterId: string,
@@ -79,6 +80,7 @@ export function BlockCard({
   onSelectForFocus,
   onToggleSettings,
   onOpenChildSettings,
+  onJumpToCode,
   onUpdate,
   onUpdateRepeaterChild,
   onInsertBelow,
@@ -263,27 +265,25 @@ export function BlockCard({
   };
 
   // Build whisper-quiet single-line metadata hint
-  const metaParts: string[] = [];
-  if (
+  const showKeyHint =
     block.type !== 'heading' &&
     block.type !== 'paragraph' &&
     block.type !== 'divider' &&
     block.type !== 'hidden' &&
-    block.key
-  ) {
-    metaParts.push(`key: ${block.key}`);
-  }
+    Boolean(block.key);
+
+  const logicParts: string[] = [];
   if (block.visibleIf && block.visibleIf.trim().length > 0) {
-    metaParts.push(`if: ${block.visibleIf.trim()}`);
+    logicParts.push(`if: ${block.visibleIf.trim()}`);
   }
   if (
     block.type === 'computed' &&
     block.expression &&
     block.expression.trim().length > 0
   ) {
-    metaParts.push(`fx: ${block.expression.trim()}`);
+    logicParts.push(`fx: ${block.expression.trim()}`);
   }
-  const metaHint = metaParts.join(' · ');
+  const logicHint = logicParts.join(' · ');
 
   const gutterVisible =
     isSettingsActive || insertMenuOpen || gripMenuOpen;
@@ -821,14 +821,20 @@ export function BlockCard({
             placeholder="Computed summary label..."
             className="w-full bg-transparent text-[15px] font-medium text-[#37352F] placeholder:text-[#C4C3BF] focus:outline-none"
           />
-          <div className="flex items-baseline justify-between gap-4 border-y border-[#EBEBEA] py-2.5">
-            <span className="inline-flex items-center gap-1.5 font-mono text-[12px] text-[#9B9A97]">
-              <span className="italic">fx</span>
-              <span className="truncate">
+          <div className="flex min-w-0 items-baseline justify-between gap-4 border-y border-[#EBEBEA] py-2.5">
+            <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[12px] text-[#9B9A97]">
+              <span className="shrink-0 italic">fx</span>
+              <span
+                className="max-w-full truncate"
+                title={block.expression || '0'}
+              >
                 {block.expression || '0'}
               </span>
             </span>
-            <span className="shrink-0 font-mono text-[14px] font-medium tabular-nums text-[#37352F]">
+            <span
+              className="max-w-[45%] shrink-0 truncate font-mono text-[14px] font-medium tabular-nums text-[#37352F]"
+              title={block.placeholder?.trim() || `= ${block.expression || '0'}`}
+            >
               {block.placeholder?.trim() || `= ${block.expression || '0'}`}
             </span>
           </div>
@@ -1044,18 +1050,44 @@ export function BlockCard({
       )}
 
       {/* Whisper-quiet inline script metadata (NO colorful stacked pill boxes) */}
-      {metaHint && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleSettings({ blockId: block.id });
-          }}
-          title="Edit block key & logic"
-          className="mt-1 block max-w-full truncate text-left font-mono text-[11px] text-[#9B9A97] transition-colors hover:text-[#787774]"
-        >
-          {metaHint}
-        </button>
+      {(showKeyHint || logicHint) && (
+        <div className="mt-1 flex max-w-full items-center gap-1.5 overflow-hidden font-mono text-[11px] text-[#9B9A97]">
+          {showKeyHint && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (onJumpToCode) {
+                  onJumpToCode(block);
+                } else {
+                  onToggleSettings({ blockId: block.id });
+                }
+              }}
+              title="Jump to references in client.js"
+              className="shrink-0 cursor-pointer text-left transition-colors hover:text-[#0070D7] hover:underline"
+            >
+              key: {block.key}
+            </button>
+          )}
+          {showKeyHint && logicHint && (
+            <span aria-hidden="true" className="shrink-0 text-[#DFDFDE]">
+              ·
+            </span>
+          )}
+          {logicHint && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSettings({ blockId: block.id });
+              }}
+              title={logicHint}
+              className="min-w-0 max-w-full truncate text-left transition-colors hover:text-[#787774]"
+            >
+              {logicHint}
+            </button>
+          )}
+        </div>
       )}
 
       {/* Insert-below Slash Menu opened from gutter '+' */}

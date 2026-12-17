@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createSubmission, getFormById } from '@/db/queries';
-import { runServerScript } from '@/lib/engine/server-runner';
+import { runServerScriptAsync } from '@/lib/engine/server-runner';
 import { submissionInputSchema, type ServerScriptResult } from '@/lib/types';
 import { parseJsonBody, validationErrorResponse } from '../../../_lib';
 
@@ -41,7 +41,7 @@ export async function POST(request: Request, context: RouteContext) {
 
   let serverResult: ServerScriptResult;
   try {
-    serverResult = runServerScript(form.serverScript, {
+    serverResult = await runServerScriptAsync(form.serverScript, {
       values: validated.data.values,
       formMeta: {
         id: form.id,
@@ -49,6 +49,7 @@ export async function POST(request: Request, context: RouteContext) {
         title: form.title,
         description: form.description,
       },
+      scriptConfig: form.scriptConfig,
     });
   } catch (err) {
     const message =
@@ -64,6 +65,7 @@ export async function POST(request: Request, context: RouteContext) {
           hook: 'onSubmit',
         },
       ],
+      outboundRequests: [],
       durationMs: 0,
       error: message,
     };

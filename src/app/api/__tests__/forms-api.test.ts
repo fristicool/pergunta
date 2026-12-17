@@ -7,6 +7,8 @@ import {
   PUT as putFormRoute,
 } from '@/app/api/forms/[id]/route';
 import { POST as duplicateFormRoute } from '@/app/api/forms/[id]/duplicate/route';
+import { POST as dryRunRoute } from '@/app/api/forms/[id]/dry-run/route';
+import { GET as listRevisionsRoute } from '@/app/api/forms/[id]/revisions/route';
 import { DELETE as deleteSubmissionRoute } from '@/app/api/forms/[id]/submissions/[submissionId]/route';
 import { GET as getBySlugRoute } from '@/app/api/forms/by-slug/[slug]/route';
 import { POST as submitFormRoute } from '@/app/api/forms/[id]/submit/route';
@@ -335,6 +337,148 @@ describe('REST API routes (/api/forms/**)', () => {
         { params: Promise.resolve({ id: 'missing-id' }) }
       );
       expect(missingDup.status).toBe(404);
+    } finally {
+      for (const id of createdIds) {
+        await deleteFormRoute(
+          new Request(`http://localhost/api/forms/${id}`, { method: 'DELETE' }),
+          { params: Promise.resolve({ id }) }
+        );
+      }
+    }
+  });
+
+  it('supports dry-run (zero DB writes), revisions API, async submit with ctx.secrets, and secret stripping on by-slug', async () => {
+    const createdIds: string[] = [];
+
+    try {
+      const createRes = await createFormRoute(
+        makeJsonRequest('http://localhost/api/forms', 'POST', {
+          title: 'IDE Dry-Run Test Form',
+          fixtures: [
+            {
+              id: 'fix-1',
+              name: 'Default fixture',
+              values: { name: 'Ada' },
+              expectOutputKeys: ['greeting'],
+            },
+          ],
+          scriptConfig: {
+            allowedDomains: ['api.example.com'],
+            secrets: { SIGNING_KEY: 'top-secret-key' },
+          },
+          serverScript: `async function onSubmit({ values, ctx }) {
+            return {
+              greeting: 'Hello ' + values.name,
+              hasSecret: ctx.secrets.SIGNING_KEY === 'top-secret-key',
+            };
+          }`,
+        })
+      );
+      expect(createRes.status).toBe(201);
+      const created = (await createRes.json()).form;
+      createdIds.push(created.id);
+      expect(created.fixtures).toHaveLength(1);
+      expect(created.scriptConfig.secrets.SIGNING_KEY).toBe('top-secret-key');
+
+      // by-slug strips secrets
+      const pubRes = await getBySlugRoute(
+        new Request(`http://localhost/api/forms/by-slug/${created.slug}`),
+        { params: Promise.resolve({ slug: created.slug }) }
+      );
+      expect(pubRes.status).toBe(200);
+      const pubData = await pubRes.json();
+      expect(pubData.form.scriptConfig).toEqual({
+        allowedDomains: [],
+        secrets: {},
+      });
+
+      // Dry-run executes server script without writing any submission to DB
+      const dryRes = await dryRunRoute(
+        makeJsonRequest(`http://localhost/api/forms/${created.id}/dry-run`, 'POST', {
+          values: { name: 'Grace' },
+        }),
+        { params: Promise.resolve({ id: created.id }) }
+      );
+      expect(dryRes.status).toBe(200);
+      const dryData = await dryRes.json();
+      expect(dryData.serverResult.ok).toBe(true);
+      expect(dryData.serverResult.output).toEqual({
+        greeting: 'Hello Grace',
+        hasSecret: true,
+      });
+
+      // Dry-run with unsaved draft serverScript override
+      const draftDryRes = await dryRunRoute(
+        makeJsonRequest(`http://localhost/api/forms/${created.id}/dry-run`, 'POST', {
+          values: { name: 'Alan' },
+          serverScript: `function onSubmit({ values }) { return { draft: true, who: values.name }; }`,
+        }),
+        { params: Promise.resolve({ id: created.id }) }
+      );
+      expect(draftDryRes.status).toBe(200);
+      const draftDryData = await draftDryRes.json();
+      expect(draftDryData.serverResult.output).toEqual({ draft: true, who: 'Alan' });
+
+      // Confirm ZERO submissions were written by dry-runs
+      const afterDryGet = await getFormRoute(
+        new Request(`http://localhost/api/forms/${created.id}`),
+        { params: Promise.resolve({ id: created.id }) }
+      );
+      const afterDryData = await afterDryGet.json();
+      expect(afterDryData.submissions).toHaveLength(0);
+      expect(afterDryData.revisions).toHaveLength(1);
+
+      // Update serverScript -> revision count increments via GET /revisions
+      await patchFormRoute(
+        makeJsonRequest(`http://localhost/api/forms/${created.id}`, 'PATCH', {
+          serverScript: `async function onSubmit({ values, ctx }) {
+            return {
+              greeting: 'Updated ' + values.name,
+              hasSecret: ctx.secrets.SIGNING_KEY === 'top-secret-key',
+            };
+          }`,
+        }),
+        { params: Promise.resolve({ id: created.id }) }
+      );
+
+      const revsRes = await listRevisionsRoute(
+        new Request(`http://localhost/api/forms/${created.id}/revisions`),
+        { params: Promise.resolve({ id: created.id }) }
+      );
+      expect(revsRes.status).toBe(200);
+      const revsData = await revsRes.json();
+      expect(revsData.revisions).toHaveLength(2);
+      expect(revsData.revisions[0].serverScript).toContain('Updated ');
+
+      // Async submit persists submission using stored scriptConfig secrets
+      const submitRes = await submitFormRoute(
+        makeJsonRequest(`http://localhost/api/forms/${created.id}/submit`, 'POST', {
+          values: { name: 'Katherine' },
+        }),
+        { params: Promise.resolve({ id: created.id }) }
+      );
+      expect(submitRes.status).toBe(201);
+      const submitData = await submitRes.json();
+      expect(submitData.serverResult.ok).toBe(true);
+      expect(submitData.serverResult.output).toEqual({
+        greeting: 'Updated Katherine',
+        hasSecret: true,
+      });
+
+      // Missing form returns 404 on dry-run and revisions
+      const missingDry = await dryRunRoute(
+        makeJsonRequest('http://localhost/api/forms/missing-id/dry-run', 'POST', {
+          values: {},
+        }),
+        { params: Promise.resolve({ id: 'missing-id' }) }
+      );
+      expect(missingDry.status).toBe(404);
+
+      const missingRevs = await listRevisionsRoute(
+        new Request('http://localhost/api/forms/missing-id/revisions'),
+        { params: Promise.resolve({ id: 'missing-id' }) }
+      );
+      expect(missingRevs.status).toBe(404);
     } finally {
       for (const id of createdIds) {
         await deleteFormRoute(

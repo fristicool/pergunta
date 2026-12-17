@@ -11,17 +11,21 @@ import {
 import Link from 'next/link';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
+  CheckCircle2,
+  Info,
   Loader2,
   Pencil,
   Star,
   Terminal,
+  X,
 } from 'lucide-react';
 import {
   computeDerivedValues,
   evaluateVisibility,
   interpolateText,
-  runClientHook,
+  runClientHookAsync,
 } from '@/lib/engine';
 import { applyUrlPrefill } from '@/lib/prefill';
 import {
@@ -30,7 +34,10 @@ import {
   normalizeOptions,
   resolveCoverPreset,
   type Block,
+  type FieldUiOverride,
   type FormRecord,
+  type ScriptToast,
+  type ScriptToastTone,
   type SelectOption,
   type ServerScriptResult,
   type SubmissionRecord,
@@ -38,7 +45,7 @@ import {
 import { DevToolsDrawer } from './DevToolsDrawer';
 import { RepeaterField } from './RepeaterField';
 import { ThankYouView } from './ThankYouView';
-import type { ScriptRunRecord } from './types';
+import type { ComputedChangeEntry, ScriptRunRecord } from './types';
 
 interface FormRunnerProps {
   form: FormRecord;
@@ -51,10 +58,13 @@ interface RunnerMutableState {
   values: Record<string, unknown>;
   errors: Record<string, string | null>;
   optionsOverrides: Record<string, SelectOption[]>;
+  fieldOverrides: Record<string, FieldUiOverride>;
 }
 
 const BASIC_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DRAFT_DEBOUNCE_MS = 300;
+const TOAST_AUTO_DISMISS_MS = 4000;
+const MAX_VISIBLE_TOASTS = 5;
 const EMPTY_URL_PARAMS: Record<string, string | string[] | undefined> = {};
 
 function getDraftStorageKey(slug: string): string {
@@ -153,8 +163,203 @@ function hasNonEmptyError(msg: string | null | undefined): msg is string {
   return typeof msg === 'string' && msg.trim().length > 0;
 }
 
+function cloneValuesSnapshot(
+  values: Record<string, unknown>
+): Record<string, unknown> {
+  try {
+    return JSON.parse(JSON.stringify(values)) as Record<string, unknown>;
+  } catch {
+    return { ...values };
+  }
+}
+
+function formatTriggerLabel(fieldKey: string, value: unknown): string {
+  if (Array.isArray(value)) {
+    return `${fieldKey} (${value.length} ${value.length === 1 ? 'item' : 'items'})`;
+  }
+  if (typeof value === 'boolean' || typeof value === 'number') {
+    return `${fieldKey} = ${String(value)}`;
+  }
+  if (typeof value === 'string') {
+    const compact =
+      value.length > 26 ? `${value.slice(0, 23)}…` : value;
+    return `${fieldKey} = "${compact}"`;
+  }
+  if (value === null || value === undefined) {
+    return `${fieldKey} = ${String(value)}`;
+  }
+  return `${fieldKey} = {…}`;
+}
+
+function valuesAreEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (
+    typeof a !== 'object' ||
+    typeof b !== 'object' ||
+    a === null ||
+    b === null
+  ) {
+    return false;
+  }
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
+function computeVisibleKeySet(
+  blocks: Block[],
+  vals: Record<string, unknown>,
+  overrides: Record<string, FieldUiOverride>
+): Set<string> {
+  const visible = new Set<string>();
+  for (const block of blocks) {
+    if (block.type === 'hidden' || !block.key) continue;
+    if (overrides[block.key]?.hidden === true) continue;
+    if (evaluateVisibility(block.visibleIf, vals).visible) {
+      visible.add(block.key);
+    }
+  }
+  return visible;
+}
+
+function buildCausalTrace(params: {
+  blocks: Block[];
+  prevVisible: Set<string>;
+  nextVisible: Set<string>;
+  prevValues: Record<string, unknown>;
+  nextValues: Record<string, unknown>;
+  prevErrors: Record<string, string | null>;
+  nextErrors: Record<string, string | null>;
+  prevOverrides: Record<string, FieldUiOverride>;
+  nextOverrides: Record<string, FieldUiOverride>;
+  prevOptions: Record<string, SelectOption[]>;
+  nextOptions: Record<string, SelectOption[]>;
+}): {
+  revealedKeys?: string[];
+  hiddenKeys?: string[];
+  computedChanges?: ComputedChangeEntry[];
+  overrideChanges?: string[];
+} {
+  const revealedKeys: string[] = [];
+  const hiddenKeys: string[] = [];
+
+  for (const key of params.nextVisible) {
+    if (!params.prevVisible.has(key)) {
+      revealedKeys.push(key);
+    }
+  }
+  for (const key of params.prevVisible) {
+    if (!params.nextVisible.has(key)) {
+      hiddenKeys.push(key);
+    }
+  }
+
+  const computedChanges: ComputedChangeEntry[] = [];
+  for (const block of params.blocks) {
+    if (block.type !== 'computed' || !block.key) continue;
+    const before = params.prevValues[block.key];
+    const after = params.nextValues[block.key];
+    if (!valuesAreEqual(before, after) && after !== undefined) {
+      computedChanges.push({ key: block.key, value: after });
+    }
+  }
+
+  const overrideChanges: string[] = [];
+  const overrideKeys = new Set<string>([
+    ...Object.keys(params.prevOverrides),
+    ...Object.keys(params.nextOverrides),
+  ]);
+  for (const key of overrideKeys) {
+    const prev = params.prevOverrides[key];
+    const next = params.nextOverrides[key];
+    if (prev?.hidden !== next?.hidden && next?.hidden !== undefined) {
+      overrideChanges.push(next.hidden ? `hidden(${key})` : `shown(${key})`);
+    }
+    if (prev?.disabled !== next?.disabled && next?.disabled !== undefined) {
+      overrideChanges.push(
+        next.disabled ? `disabled(${key})` : `enabled(${key})`
+      );
+    }
+    if (prev?.required !== next?.required && next?.required !== undefined) {
+      overrideChanges.push(
+        next.required ? `required(${key})` : `optional(${key})`
+      );
+    }
+    if (prev?.label !== next?.label && next?.label !== undefined) {
+      overrideChanges.push(`label(${key})`);
+    }
+    if (prev?.hint !== next?.hint) {
+      if (typeof next?.hint === 'string' && next.hint.trim().length > 0) {
+        overrideChanges.push(`hint(${key})`);
+      } else if (typeof prev?.hint === 'string' && prev.hint.trim().length > 0) {
+        overrideChanges.push(`clearHint(${key})`);
+      }
+    }
+    if (prev?.loading !== next?.loading && next?.loading === true) {
+      overrideChanges.push(`loading(${key})`);
+    }
+  }
+
+  const optionKeys = new Set<string>([
+    ...Object.keys(params.prevOptions),
+    ...Object.keys(params.nextOptions),
+  ]);
+  for (const key of optionKeys) {
+    if (!valuesAreEqual(params.prevOptions[key], params.nextOptions[key])) {
+      overrideChanges.push(`options(${key})`);
+    }
+  }
+
+  const errorKeys = new Set<string>([
+    ...Object.keys(params.prevErrors),
+    ...Object.keys(params.nextErrors),
+  ]);
+  for (const key of errorKeys) {
+    const prevMsg = params.prevErrors[key];
+    const nextMsg = params.nextErrors[key];
+    if (hasNonEmptyError(nextMsg) && prevMsg !== nextMsg) {
+      overrideChanges.push(`error(${key})`);
+    }
+  }
+
+  return {
+    ...(revealedKeys.length > 0 ? { revealedKeys } : {}),
+    ...(hiddenKeys.length > 0 ? { hiddenKeys } : {}),
+    ...(computedChanges.length > 0 ? { computedChanges } : {}),
+    ...(overrideChanges.length > 0 ? { overrideChanges } : {}),
+  };
+}
+
+function getToastToneClasses(tone: ScriptToastTone): string {
+  switch (tone) {
+    case 'success':
+      return 'border-[#B7E1CD] bg-[#F3FAF6]/95 text-[#14532D]';
+    case 'warning':
+      return 'border-[#F4D9A0] bg-[#FFFBEB]/95 text-[#78350F]';
+    case 'error':
+      return 'border-[#F5C2C2] bg-[#FDF2F2]/95 text-[#991B1B]';
+    default:
+      return 'border-[#EBEBEA] bg-white/95 text-[#37352F]';
+  }
+}
+
+function ToastToneIcon({ tone }: { tone: ScriptToastTone }) {
+  switch (tone) {
+    case 'success':
+      return <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#0F766E]" />;
+    case 'warning':
+      return <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]" />;
+    case 'error':
+      return <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#D44C47]" />;
+    default:
+      return <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#787774]" />;
+  }
+}
+
 const INPUT_BASE_CLASS =
-  'w-full rounded-md border bg-white px-3 text-[15px] text-[#37352F] placeholder:text-[#B4B4B0] shadow-[0_1px_1px_rgba(0,0,0,0.02)] transition-[border-color,box-shadow] focus:outline-none';
+  'w-full rounded-md border bg-white px-3 text-[15px] text-[#37352F] placeholder:text-[#B4B4B0] shadow-[0_1px_1px_rgba(0,0,0,0.02)] transition-[border-color,box-shadow] focus:outline-none disabled:cursor-not-allowed disabled:bg-[#F7F7F5] disabled:opacity-60';
 
 function getInputBorderClass(hasError: boolean): string {
   return hasError
@@ -193,6 +398,10 @@ export function FormRunner({
   const [optionsOverrides, setOptionsOverrides] = useState<
     Record<string, SelectOption[]>
   >({});
+  const [fieldOverrides, setFieldOverrides] = useState<
+    Record<string, FieldUiOverride>
+  >({});
+  const [toasts, setToasts] = useState<ScriptToast[]>([]);
   const [computedErrors, setComputedErrors] = useState<Record<string, string>>(
     () => initialSeedValues.errors
   );
@@ -213,10 +422,13 @@ export function FormRunner({
     values: initialSeedValues.values,
     errors: {},
     optionsOverrides: {},
+    fieldOverrides: {},
   });
 
+  const runIdRef = useRef<number>(0);
   const initializedFormIdRef = useRef<string | null>(null);
   const draftTimerRef = useRef<number | null>(null);
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
 
   const cancelPendingDraftSave = useCallback(() => {
     if (draftTimerRef.current !== null) {
@@ -225,9 +437,56 @@ export function FormRunner({
     }
   }, []);
 
+  const dismissToast = useCallback((toastId: string) => {
+    const timer = toastTimersRef.current.get(toastId);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(toastId);
+    }
+    setToasts((prev) => prev.filter((item) => item.id !== toastId));
+  }, []);
+
+  const pushToasts = useCallback(
+    (incoming: ScriptToast[]) => {
+      if (!incoming || incoming.length === 0) return;
+      setToasts((prev) => {
+        const existingIds = new Set(prev.map((item) => item.id));
+        const deduped = incoming.filter((item) => !existingIds.has(item.id));
+        if (deduped.length === 0) return prev;
+        const next = [...prev, ...deduped];
+        if (next.length > MAX_VISIBLE_TOASTS) {
+          const evicted = next.slice(0, next.length - MAX_VISIBLE_TOASTS);
+          for (const item of evicted) {
+            const timer = toastTimersRef.current.get(item.id);
+            if (timer !== undefined) {
+              window.clearTimeout(timer);
+              toastTimersRef.current.delete(item.id);
+            }
+          }
+          return next.slice(next.length - MAX_VISIBLE_TOASTS);
+        }
+        return next;
+      });
+      for (const toast of incoming) {
+        if (toastTimersRef.current.has(toast.id)) continue;
+        const handle = window.setTimeout(() => {
+          toastTimersRef.current.delete(toast.id);
+          setToasts((prev) => prev.filter((item) => item.id !== toast.id));
+        }, TOAST_AUTO_DISMISS_MS);
+        toastTimersRef.current.set(toast.id, handle);
+      }
+    },
+    []
+  );
+
   useEffect(() => {
+    const timersMap = toastTimersRef.current;
     return () => {
       cancelPendingDraftSave();
+      for (const handle of timersMap.values()) {
+        window.clearTimeout(handle);
+      }
+      timersMap.clear();
     };
   }, [cancelPendingDraftSave]);
 
@@ -245,7 +504,9 @@ export function FormRunner({
   );
 
   const runInitialLifecycle = useCallback(
-    (clearPreviousRuns: boolean, options?: { skipDraft?: boolean }) => {
+    async (clearPreviousRuns: boolean, options?: { skipDraft?: boolean }) => {
+      const myRunId = ++runIdRef.current;
+
       const baseValues = buildInitialValues(form.blocks);
       const storedDraft = options?.skipDraft
         ? null
@@ -260,26 +521,74 @@ export function FormRunner({
         form.blocks,
         prefillRes.values
       );
+      const preDerived = computeDerivedValues(form.blocks, readyValues);
+      const prevVisible = computeVisibleKeySet(
+        form.blocks,
+        preDerived.values,
+        {}
+      );
 
-      // Run onLoad hook and recompute derived values
-      const onLoadRes = runClientHook(form.clientScript, 'onLoad', {
-        values: readyValues,
+      // Reflect prefilled/draft state immediately before any async onLoad settles
+      stateRef.current = {
+        values: preDerived.values,
         errors: {},
         optionsOverrides: {},
+        fieldOverrides: {},
+      };
+      setValues(preDerived.values);
+      setErrors({});
+      setOptionsOverrides({});
+      setFieldOverrides({});
+      setComputedErrors(preDerived.errors);
+      setHasSavedDraft(Boolean(storedDraft));
+
+      // Run async onLoad hook and recompute derived values
+      const onLoadRes = await runClientHookAsync(form.clientScript, 'onLoad', {
+        values: preDerived.values,
+        errors: {},
+        optionsOverrides: {},
+        fieldOverrides: {},
       });
+
+      if (runIdRef.current !== myRunId) {
+        return;
+      }
+
       const derived = computeDerivedValues(form.blocks, onLoadRes.values);
+      const nextVisible = computeVisibleKeySet(
+        form.blocks,
+        derived.values,
+        onLoadRes.fieldOverrides
+      );
+
+      const trace = buildCausalTrace({
+        blocks: form.blocks,
+        prevVisible,
+        nextVisible,
+        prevValues: preDerived.values,
+        nextValues: derived.values,
+        prevErrors: {},
+        nextErrors: onLoadRes.errors,
+        prevOverrides: {},
+        nextOverrides: onLoadRes.fieldOverrides,
+        prevOptions: {},
+        nextOptions: onLoadRes.optionsOverrides,
+      });
 
       stateRef.current = {
         values: derived.values,
         errors: onLoadRes.errors,
         optionsOverrides: onLoadRes.optionsOverrides,
+        fieldOverrides: onLoadRes.fieldOverrides,
       };
 
       setValues(derived.values);
       setErrors(onLoadRes.errors);
       setOptionsOverrides(onLoadRes.optionsOverrides);
+      setFieldOverrides(onLoadRes.fieldOverrides);
       setComputedErrors(derived.errors);
       setHasSavedDraft(Boolean(storedDraft));
+      pushToasts(onLoadRes.toasts);
 
       const nextRuns: ScriptRunRecord[] = [];
       const now = Date.now();
@@ -293,6 +602,8 @@ export function FormRunner({
           hook: 'prefill',
           timestamp: now,
           durationMs: 0,
+          trigger: 'prefill',
+          valuesSnapshot: cloneValuesSnapshot(preDerived.values),
           logs: [
             {
               level: 'log',
@@ -314,6 +625,9 @@ export function FormRunner({
           hook: 'onLoad',
           timestamp: Date.now(),
           durationMs: onLoadRes.durationMs,
+          trigger: 'onLoad',
+          ...trace,
+          valuesSnapshot: cloneValuesSnapshot(derived.values),
           logs: onLoadRes.logs,
           error: onLoadRes.error,
         });
@@ -327,7 +641,7 @@ export function FormRunner({
         setScriptRuns([]);
       }
     },
-    [form.blocks, form.clientScript, form.slug, urlParams]
+    [form.blocks, form.clientScript, form.slug, pushToasts, urlParams]
   );
 
   useEffect(() => {
@@ -335,23 +649,35 @@ export function FormRunner({
       return;
     }
     initializedFormIdRef.current = form.id;
-    runInitialLifecycle(true);
+    void runInitialLifecycle(true);
   }, [form.id, runInitialLifecycle]);
 
   const handleFieldChange = useCallback(
-    (
+    async (
       fieldKey: string,
       fieldValue: unknown,
       clearedErrorKeys?: string[]
     ) => {
+      const myRunId = ++runIdRef.current;
+
       const current = stateRef.current;
+      const prevValues = current.values;
+      const prevErrors = current.errors;
+      const prevOptions = current.optionsOverrides;
+      const prevOverrides = current.fieldOverrides;
+      const prevVisible = computeVisibleKeySet(
+        form.blocks,
+        prevValues,
+        prevOverrides
+      );
+
       const nextRawValues: Record<string, unknown> = {
-        ...current.values,
+        ...prevValues,
         [fieldKey]: fieldValue,
       };
 
       const clearedErrors: Record<string, string | null> = {
-        ...current.errors,
+        ...prevErrors,
       };
       delete clearedErrors[fieldKey];
       if (clearedErrorKeys) {
@@ -360,38 +686,88 @@ export function FormRunner({
         }
       }
 
-      // Compute derived values BEFORE onChange so hook sees up-to-date computed fields
+      // Compute derived values BEFORE onChange so UI stays instant and hook sees up-to-date computed fields
       const beforeDerived = computeDerivedValues(form.blocks, nextRawValues);
 
-      // Run client onChange hook
-      const hookResult = runClientHook(form.clientScript, 'onChange', {
+      stateRef.current = {
         values: beforeDerived.values,
         errors: clearedErrors,
-        optionsOverrides: current.optionsOverrides,
-        fieldKey,
-        fieldValue,
-      });
+        optionsOverrides: prevOptions,
+        fieldOverrides: prevOverrides,
+      };
+      setValues(beforeDerived.values);
+      setErrors(clearedErrors);
+      setComputedErrors(beforeDerived.errors);
+      setSubmitBannerError(null);
+
+      // Run async client onChange hook
+      const hookResult = await runClientHookAsync(
+        form.clientScript,
+        'onChange',
+        {
+          values: beforeDerived.values,
+          errors: clearedErrors,
+          optionsOverrides: prevOptions,
+          fieldOverrides: prevOverrides,
+          fieldKey,
+          fieldValue,
+        }
+      );
+
+      // Drop stale async results if a newer change, submit, reset, or rewind occurred
+      if (runIdRef.current !== myRunId) {
+        return;
+      }
 
       // Compute derived values AFTER onChange so any setValue mutations recalculate derived fields
       const afterDerived = computeDerivedValues(form.blocks, hookResult.values);
+      const nextVisible = computeVisibleKeySet(
+        form.blocks,
+        afterDerived.values,
+        hookResult.fieldOverrides
+      );
+
+      const trace = buildCausalTrace({
+        blocks: form.blocks,
+        prevVisible,
+        nextVisible,
+        prevValues,
+        nextValues: afterDerived.values,
+        prevErrors: clearedErrors,
+        nextErrors: hookResult.errors,
+        prevOverrides,
+        nextOverrides: hookResult.fieldOverrides,
+        prevOptions,
+        nextOptions: hookResult.optionsOverrides,
+      });
 
       stateRef.current = {
         values: afterDerived.values,
         errors: hookResult.errors,
         optionsOverrides: hookResult.optionsOverrides,
+        fieldOverrides: hookResult.fieldOverrides,
       };
 
       setValues(afterDerived.values);
       setErrors(hookResult.errors);
       setOptionsOverrides(hookResult.optionsOverrides);
+      setFieldOverrides(hookResult.fieldOverrides);
       setComputedErrors(afterDerived.errors);
-      setSubmitBannerError(null);
+      pushToasts(hookResult.toasts);
       scheduleDraftSave(afterDerived.values);
+
+      const hasTraceChanges = Boolean(
+        trace.revealedKeys?.length ||
+          trace.hiddenKeys?.length ||
+          trace.computedChanges?.length ||
+          trace.overrideChanges?.length
+      );
 
       if (
         form.clientScript.trim().length > 0 ||
         hookResult.logs.length > 0 ||
-        hookResult.error
+        hookResult.error ||
+        hasTraceChanges
       ) {
         const changeRun: ScriptRunRecord = {
           id: makeRunId('onChange'),
@@ -399,13 +775,40 @@ export function FormRunner({
           timestamp: Date.now(),
           durationMs: hookResult.durationMs,
           fieldKey,
+          trigger: formatTriggerLabel(fieldKey, fieldValue),
+          ...trace,
+          valuesSnapshot: cloneValuesSnapshot(afterDerived.values),
           logs: hookResult.logs,
           error: hookResult.error,
         };
         setScriptRuns((prev) => [...prev, changeRun]);
       }
     },
-    [form.blocks, form.clientScript, scheduleDraftSave]
+    [form.blocks, form.clientScript, pushToasts, scheduleDraftSave]
+  );
+
+  const handleRewind = useCallback(
+    (snapshot: Record<string, unknown>) => {
+      runIdRef.current += 1;
+      const cloned = cloneValuesSnapshot(snapshot);
+      const derived = computeDerivedValues(form.blocks, cloned);
+
+      stateRef.current = {
+        values: derived.values,
+        errors: {},
+        optionsOverrides: stateRef.current.optionsOverrides,
+        fieldOverrides: {},
+      };
+
+      setValues(derived.values);
+      setErrors({});
+      setFieldOverrides({});
+      setComputedErrors(derived.errors);
+      setSubmitBannerError(null);
+      setSubmission(null);
+      scheduleDraftSave(derived.values);
+    },
+    [form.blocks, scheduleDraftSave]
   );
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -414,14 +817,19 @@ export function FormRunner({
 
     setSubmitBannerError(null);
 
+    const myRunId = ++runIdRef.current;
+
     const current = stateRef.current;
     const preDerived = computeDerivedValues(form.blocks, current.values);
     const workingValues = preDerived.values;
 
-    // Determine visible blocks for validation
+    // Determine visible blocks for validation (combining visibleIf + fieldOverrides.hidden)
     const visibleBlocks: Block[] = [];
     const visibleKeySet = new Set<string>();
     for (const block of form.blocks) {
+      if (block.key && current.fieldOverrides[block.key]?.hidden === true) {
+        continue;
+      }
       const vis = evaluateVisibility(block.visibleIf, workingValues);
       if (vis.visible) {
         visibleBlocks.push(block);
@@ -453,15 +861,23 @@ export function FormRunner({
         continue;
       }
 
+      const override = current.fieldOverrides[block.key];
+      const isRequired =
+        typeof override?.required === 'boolean'
+          ? override.required
+          : Boolean(block.required);
+      const rawLabel =
+        typeof override?.label === 'string' ? override.label : block.label;
+
       const val = workingValues[block.key];
       const fieldLabel =
-        interpolateText(block.label, workingValues).text.trim() || block.key;
+        interpolateText(rawLabel, workingValues).text.trim() || block.key;
 
       if (block.type === 'repeater') {
         const rows = Array.isArray(val)
           ? (val as Record<string, unknown>[])
           : [];
-        if (block.required && rows.length === 0) {
+        if (isRequired && rows.length === 0) {
           if (!hasNonEmptyError(validationErrors[block.key])) {
             validationErrors[block.key] =
               `Please add at least one item to ${fieldLabel}.`;
@@ -522,14 +938,14 @@ export function FormRunner({
           }
         });
       } else if (block.type === 'checkbox') {
-        if (block.required && val !== true) {
+        if (isRequired && val !== true) {
           if (!hasNonEmptyError(validationErrors[block.key])) {
             validationErrors[block.key] = 'This field is required.';
           }
         }
       } else if (block.type === 'number') {
         if (
-          block.required &&
+          isRequired &&
           (val === '' ||
             val === null ||
             val === undefined ||
@@ -541,14 +957,14 @@ export function FormRunner({
         }
       } else if (block.type === 'rating') {
         const num = Number(val);
-        if (block.required && (!Number.isFinite(num) || num < 1 || num > 5)) {
+        if (isRequired && (!Number.isFinite(num) || num < 1 || num > 5)) {
           if (!hasNonEmptyError(validationErrors[block.key])) {
             validationErrors[block.key] = `${fieldLabel} is required.`;
           }
         }
       } else {
         const strVal = String(val ?? '').trim();
-        if (block.required && strVal.length === 0) {
+        if (isRequired && strVal.length === 0) {
           if (!hasNonEmptyError(validationErrors[block.key])) {
             validationErrors[block.key] = `${fieldLabel} is required.`;
           }
@@ -565,12 +981,21 @@ export function FormRunner({
       }
     }
 
-    // Run client onBeforeSubmit hook
-    const beforeSubmitRes = runClientHook(form.clientScript, 'onBeforeSubmit', {
-      values: workingValues,
-      errors: validationErrors,
-      optionsOverrides: current.optionsOverrides,
-    });
+    // Run async client onBeforeSubmit hook
+    const beforeSubmitRes = await runClientHookAsync(
+      form.clientScript,
+      'onBeforeSubmit',
+      {
+        values: workingValues,
+        errors: validationErrors,
+        optionsOverrides: current.optionsOverrides,
+        fieldOverrides: current.fieldOverrides,
+      }
+    );
+
+    if (runIdRef.current !== myRunId) {
+      return;
+    }
 
     const postDerived = computeDerivedValues(
       form.blocks,
@@ -581,6 +1006,26 @@ export function FormRunner({
       ...validationErrors,
       ...beforeSubmitRes.errors,
     };
+
+    const postVisibleKeys = computeVisibleKeySet(
+      form.blocks,
+      postDerived.values,
+      beforeSubmitRes.fieldOverrides
+    );
+
+    const beforeSubmitTrace = buildCausalTrace({
+      blocks: form.blocks,
+      prevVisible: visibleKeySet,
+      nextVisible: postVisibleKeys,
+      prevValues: workingValues,
+      nextValues: postDerived.values,
+      prevErrors: current.errors,
+      nextErrors: finalErrors,
+      prevOverrides: current.fieldOverrides,
+      nextOverrides: beforeSubmitRes.fieldOverrides,
+      prevOptions: current.optionsOverrides,
+      nextOptions: beforeSubmitRes.optionsOverrides,
+    });
 
     if (
       form.clientScript.trim().length > 0 ||
@@ -593,6 +1038,9 @@ export function FormRunner({
         hook: 'onBeforeSubmit',
         timestamp: Date.now(),
         durationMs: beforeSubmitRes.durationMs,
+        trigger: 'onBeforeSubmit',
+        ...beforeSubmitTrace,
+        valuesSnapshot: cloneValuesSnapshot(postDerived.values),
         logs: beforeSubmitRes.logs,
         error: beforeSubmitRes.error,
         blocked: beforeSubmitRes.blocked,
@@ -604,19 +1052,14 @@ export function FormRunner({
       values: postDerived.values,
       errors: finalErrors,
       optionsOverrides: beforeSubmitRes.optionsOverrides,
+      fieldOverrides: beforeSubmitRes.fieldOverrides,
     };
     setValues(postDerived.values);
     setErrors(finalErrors);
     setOptionsOverrides(beforeSubmitRes.optionsOverrides);
+    setFieldOverrides(beforeSubmitRes.fieldOverrides);
     setComputedErrors(postDerived.errors);
-
-    // Recompute visible keys after onBeforeSubmit in case values changed
-    const postVisibleKeys = new Set<string>();
-    for (const block of form.blocks) {
-      if (evaluateVisibility(block.visibleIf, postDerived.values).visible) {
-        if (block.key) postVisibleKeys.add(block.key);
-      }
-    }
+    pushToasts(beforeSubmitRes.toasts);
 
     const visibleActiveErrors = Object.entries(finalErrors).filter(
       ([key, msg]) => {
@@ -674,6 +1117,8 @@ export function FormRunner({
           hook: 'onSubmit',
           timestamp: Date.now(),
           durationMs: payload.serverResult.durationMs,
+          trigger: 'onSubmit',
+          valuesSnapshot: cloneValuesSnapshot(postDerived.values),
           logs: payload.serverResult.logs,
           error: payload.serverResult.error,
         };
@@ -712,19 +1157,26 @@ export function FormRunner({
     setSubmission(null);
     setServerResult(null);
     setSubmitBannerError(null);
-    runInitialLifecycle(true, { skipDraft: true });
+    void runInitialLifecycle(true, { skipDraft: true });
   };
 
-  // Evaluate visibility & collect any visibility/interpolation expression errors for DevTools
+  // Evaluate visibility, overrides & collect expression errors for DevTools
   const allExpressionErrors: Record<string, string> = { ...computedErrors };
   const visibleBlocksWithEval: Array<{
     block: Block;
     interpolatedLabel: string;
+    effectiveRequired: boolean;
+    effectiveDisabled: boolean;
+    effectiveLoading: boolean;
+    effectiveHint: string | null;
   }> = [];
 
   for (const block of form.blocks) {
     // Hidden fields are never rendered in the form UI
     if (block.type === 'hidden') continue;
+
+    const override = block.key ? fieldOverrides[block.key] : undefined;
+    if (override?.hidden === true) continue;
 
     const vis = evaluateVisibility(block.visibleIf, values);
     if (vis.error) {
@@ -732,14 +1184,32 @@ export function FormRunner({
     }
     if (!vis.visible) continue;
 
-    const labelRes = interpolateText(block.label, values);
+    const rawLabel =
+      typeof override?.label === 'string' ? override.label : block.label;
+    const labelRes = interpolateText(rawLabel, values);
     if (labelRes.errors.length > 0) {
       allExpressionErrors[`${block.key || block.id}.label`] =
         labelRes.errors.join('; ');
     }
+
+    const effectiveRequired =
+      typeof override?.required === 'boolean'
+        ? override.required
+        : Boolean(block.required);
+    const effectiveDisabled = override?.disabled === true;
+    const effectiveLoading = override?.loading === true;
+    const effectiveHint =
+      typeof override?.hint === 'string' && override.hint.trim().length > 0
+        ? override.hint.trim()
+        : null;
+
     visibleBlocksWithEval.push({
       block,
       interpolatedLabel: labelRes.text,
+      effectiveRequired,
+      effectiveDisabled,
+      effectiveLoading,
+      effectiveHint,
     });
   }
 
@@ -841,7 +1311,17 @@ export function FormRunner({
 
             <form onSubmit={handleSubmit} noValidate className="space-y-6">
               {visibleBlocksWithEval.map(
-                ({ block, interpolatedLabel }, index) => {
+                (
+                  {
+                    block,
+                    interpolatedLabel,
+                    effectiveRequired,
+                    effectiveDisabled,
+                    effectiveLoading,
+                    effectiveHint,
+                  },
+                  index
+                ) => {
                   // Avoid printing duplicate <h1>/<h2> when first heading matches form.title
                   if (index === 0 && firstHeadingMatchesTitle) {
                     return null;
@@ -904,7 +1384,7 @@ export function FormRunner({
                         className="border-y border-[#EBEBEA] py-3.5"
                       >
                         <div className="flex items-baseline justify-between gap-4">
-                          <div className="flex items-baseline gap-2">
+                          <div className="flex items-center gap-2">
                             <span className="text-[15px] font-medium text-[#37352F]">
                               {interpolatedLabel}
                             </span>
@@ -914,6 +1394,12 @@ export function FormRunner({
                             >
                               fx
                             </span>
+                            {effectiveLoading && (
+                              <Loader2
+                                className="h-3.5 w-3.5 shrink-0 animate-spin text-[#787774]"
+                                aria-label="Loading"
+                              />
+                            )}
                           </div>
                           <div
                             className="font-mono text-[16px] font-semibold tracking-tight text-[#37352F] tabular-nums"
@@ -922,6 +1408,11 @@ export function FormRunner({
                             {rawComputed}
                           </div>
                         </div>
+                        {effectiveHint && (
+                          <p className="mt-1.5 text-[12px] text-[#787774]">
+                            {effectiveHint}
+                          </p>
+                        )}
                         {exprError && (
                           <p className="mt-1.5 font-mono text-[12px] text-amber-700">
                             Expression error: {exprError}
@@ -944,8 +1435,12 @@ export function FormRunner({
                         error={fieldError}
                         errors={errors}
                         accentColor={accentColor}
+                        required={effectiveRequired}
+                        disabled={effectiveDisabled}
+                        loading={effectiveLoading}
+                        hint={effectiveHint}
                         onChangeRows={(nextRows, clearedKeys) =>
-                          handleFieldChange(block.key, nextRows, clearedKeys)
+                          void handleFieldChange(block.key, nextRows, clearedKeys)
                         }
                       />
                     );
@@ -961,29 +1456,50 @@ export function FormRunner({
                       >
                         <label
                           htmlFor={inputId}
-                          className="inline-flex cursor-pointer items-start gap-2.5 text-[15px] text-[#37352F] select-none"
+                          className={`inline-flex items-start gap-2.5 text-[15px] text-[#37352F] select-none ${
+                            effectiveDisabled
+                              ? 'cursor-not-allowed opacity-60'
+                              : 'cursor-pointer'
+                          }`}
                         >
                           <input
                             id={inputId}
                             type="checkbox"
+                            disabled={effectiveDisabled}
                             checked={checked}
                             onChange={(e) =>
-                              handleFieldChange(block.key, e.target.checked)
+                              void handleFieldChange(
+                                block.key,
+                                e.target.checked
+                              )
                             }
-                            className="mt-1 h-4 w-4 rounded border-[#DFDFDE] accent-[var(--form-accent)]"
+                            className="mt-1 h-4 w-4 rounded border-[#DFDFDE] accent-[var(--form-accent)] disabled:cursor-not-allowed"
                           />
-                          <span className="leading-snug">
-                            {interpolatedLabel}
-                            {block.required && (
-                              <span
-                                className="ml-1 text-[#D44C47]"
-                                aria-hidden="true"
-                              >
-                                *
-                              </span>
+                          <span className="inline-flex items-center gap-1.5 leading-snug">
+                            <span>
+                              {interpolatedLabel}
+                              {effectiveRequired && (
+                                <span
+                                  className="ml-1 text-[#D44C47]"
+                                  aria-hidden="true"
+                                >
+                                  *
+                                </span>
+                              )}
+                            </span>
+                            {effectiveLoading && (
+                              <Loader2
+                                className="h-3.5 w-3.5 shrink-0 animate-spin text-[#787774]"
+                                aria-label="Loading"
+                              />
                             )}
                           </span>
                         </label>
+                        {effectiveHint && (
+                          <p className="mt-1.5 text-[12px] text-[#787774]">
+                            {effectiveHint}
+                          </p>
+                        )}
                         {hasError && (
                           <p className="text-[13px] text-[#D44C47]" role="alert">
                             {fieldError}
@@ -999,7 +1515,9 @@ export function FormRunner({
                       Number.isFinite(numeric) && numeric >= 1 && numeric <= 5
                         ? Math.round(numeric)
                         : 0;
-                    const hovered = ratingHover[block.key] ?? 0;
+                    const hovered = effectiveDisabled
+                      ? 0
+                      : (ratingHover[block.key] ?? 0);
                     const displayRating = hovered || currentRating;
 
                     return (
@@ -1008,18 +1526,30 @@ export function FormRunner({
                         data-block-key={block.key}
                         className="space-y-2"
                       >
-                        <span className="block text-[15px] font-medium text-[#37352F]">
-                          {interpolatedLabel}
-                          {block.required && (
-                            <span
-                              className="ml-1 text-[#D44C47]"
-                              aria-hidden="true"
-                            >
-                              *
-                            </span>
+                        <span className="inline-flex items-center gap-1.5 text-[15px] font-medium text-[#37352F]">
+                          <span>
+                            {interpolatedLabel}
+                            {effectiveRequired && (
+                              <span
+                                className="ml-1 text-[#D44C47]"
+                                aria-hidden="true"
+                              >
+                                *
+                              </span>
+                            )}
+                          </span>
+                          {effectiveLoading && (
+                            <Loader2
+                              className="h-3.5 w-3.5 shrink-0 animate-spin text-[#787774]"
+                              aria-label="Loading"
+                            />
                           )}
                         </span>
-                        <div className="flex items-center gap-3">
+                        <div
+                          className={`flex items-center gap-3 ${
+                            effectiveDisabled ? 'opacity-60' : ''
+                          }`}
+                        >
                           <div
                             className="inline-flex items-center gap-1"
                             role="radiogroup"
@@ -1037,30 +1567,38 @@ export function FormRunner({
                                 <button
                                   key={star}
                                   type="button"
+                                  disabled={effectiveDisabled}
                                   aria-label={`Rate ${star} out of 5`}
                                   aria-pressed={currentRating === star}
-                                  onMouseEnter={() =>
+                                  onMouseEnter={() => {
+                                    if (effectiveDisabled) return;
                                     setRatingHover((prev) => ({
                                       ...prev,
                                       [block.key]: star,
-                                    }))
-                                  }
-                                  onFocus={() =>
+                                    }));
+                                  }}
+                                  onFocus={() => {
+                                    if (effectiveDisabled) return;
                                     setRatingHover((prev) => ({
                                       ...prev,
                                       [block.key]: star,
-                                    }))
-                                  }
+                                    }));
+                                  }}
                                   onBlur={() =>
                                     setRatingHover((prev) => ({
                                       ...prev,
                                       [block.key]: 0,
                                     }))
                                   }
-                                  onClick={() =>
-                                    handleFieldChange(block.key, star)
-                                  }
-                                  className="rounded-md p-1 transition-transform hover:scale-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--form-focus)]"
+                                  onClick={() => {
+                                    if (effectiveDisabled) return;
+                                    void handleFieldChange(block.key, star);
+                                  }}
+                                  className={`rounded-md p-1 transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--form-focus)] ${
+                                    effectiveDisabled
+                                      ? 'cursor-not-allowed'
+                                      : 'hover:scale-110'
+                                  }`}
                                 >
                                   <Star
                                     className="h-6 w-6 transition-colors"
@@ -1080,6 +1618,11 @@ export function FormRunner({
                               : '— / 5'}
                           </span>
                         </div>
+                        {effectiveHint && (
+                          <p className="mt-1.5 text-[12px] text-[#787774]">
+                            {effectiveHint}
+                          </p>
+                        )}
                         {hasError && (
                           <p className="text-[13px] text-[#D44C47]" role="alert">
                             {fieldError}
@@ -1103,29 +1646,43 @@ export function FormRunner({
                       >
                         <label
                           htmlFor={inputId}
-                          className="block text-[15px] font-medium text-[#37352F]"
+                          className="inline-flex items-center gap-1.5 text-[15px] font-medium text-[#37352F]"
                         >
-                          {interpolatedLabel}
-                          {block.required && (
-                            <span
-                              className="ml-1 text-[#D44C47]"
-                              aria-hidden="true"
-                            >
-                              *
-                            </span>
+                          <span>
+                            {interpolatedLabel}
+                            {effectiveRequired && (
+                              <span
+                                className="ml-1 text-[#D44C47]"
+                                aria-hidden="true"
+                              >
+                                *
+                              </span>
+                            )}
+                          </span>
+                          {effectiveLoading && (
+                            <Loader2
+                              className="h-3.5 w-3.5 shrink-0 animate-spin text-[#787774]"
+                              aria-label="Loading"
+                            />
                           )}
                         </label>
                         <textarea
                           id={inputId}
                           value={strValue}
+                          disabled={effectiveDisabled}
                           placeholder={block.placeholder}
                           aria-invalid={hasError}
                           rows={4}
                           onChange={(e) =>
-                            handleFieldChange(block.key, e.target.value)
+                            void handleFieldChange(block.key, e.target.value)
                           }
                           className={`${INPUT_BASE_CLASS} min-h-[96px] resize-y py-2.5 ${getInputBorderClass(hasError)}`}
                         />
+                        {effectiveHint && (
+                          <p className="mt-1.5 text-[12px] text-[#787774]">
+                            {effectiveHint}
+                          </p>
+                        )}
                         {hasError && (
                           <p className="text-[13px] text-[#D44C47]" role="alert">
                             {fieldError}
@@ -1153,23 +1710,32 @@ export function FormRunner({
                       >
                         <label
                           htmlFor={inputId}
-                          className="block text-[15px] font-medium text-[#37352F]"
+                          className="inline-flex items-center gap-1.5 text-[15px] font-medium text-[#37352F]"
                         >
-                          {interpolatedLabel}
-                          {block.required && (
-                            <span
-                              className="ml-1 text-[#D44C47]"
-                              aria-hidden="true"
-                            >
-                              *
-                            </span>
+                          <span>
+                            {interpolatedLabel}
+                            {effectiveRequired && (
+                              <span
+                                className="ml-1 text-[#D44C47]"
+                                aria-hidden="true"
+                              >
+                                *
+                              </span>
+                            )}
+                          </span>
+                          {effectiveLoading && (
+                            <Loader2
+                              className="h-3.5 w-3.5 shrink-0 animate-spin text-[#787774]"
+                              aria-label="Loading"
+                            />
                           )}
                         </label>
                         <select
                           id={inputId}
                           value={selectValue}
+                          disabled={effectiveDisabled}
                           onChange={(e) =>
-                            handleFieldChange(block.key, e.target.value)
+                            void handleFieldChange(block.key, e.target.value)
                           }
                           aria-invalid={hasError}
                           className={`${INPUT_BASE_CLASS} h-10 ${getInputBorderClass(hasError)}`}
@@ -1183,6 +1749,11 @@ export function FormRunner({
                             </option>
                           ))}
                         </select>
+                        {effectiveHint && (
+                          <p className="mt-1.5 text-[12px] text-[#787774]">
+                            {effectiveHint}
+                          </p>
+                        )}
                         {hasError && (
                           <p className="text-[13px] text-[#D44C47]" role="alert">
                             {fieldError}
@@ -1214,22 +1785,31 @@ export function FormRunner({
                     >
                       <label
                         htmlFor={inputId}
-                        className="block text-[15px] font-medium text-[#37352F]"
+                        className="inline-flex items-center gap-1.5 text-[15px] font-medium text-[#37352F]"
                       >
-                        {interpolatedLabel}
-                        {block.required && (
-                          <span
-                            className="ml-1 text-[#D44C47]"
-                            aria-hidden="true"
-                          >
-                            *
-                          </span>
+                        <span>
+                          {interpolatedLabel}
+                          {effectiveRequired && (
+                            <span
+                              className="ml-1 text-[#D44C47]"
+                              aria-hidden="true"
+                            >
+                              *
+                            </span>
+                          )}
+                        </span>
+                        {effectiveLoading && (
+                          <Loader2
+                            className="h-3.5 w-3.5 shrink-0 animate-spin text-[#787774]"
+                            aria-label="Loading"
+                          />
                         )}
                       </label>
                       <input
                         id={inputId}
                         type={inputType}
                         value={strValue}
+                        disabled={effectiveDisabled}
                         placeholder={block.placeholder}
                         aria-invalid={hasError}
                         onChange={(e) => {
@@ -1241,13 +1821,18 @@ export function FormRunner({
                                 : Number.isNaN(Number(raw))
                                   ? raw
                                   : Number(raw);
-                            handleFieldChange(block.key, parsed);
+                            void handleFieldChange(block.key, parsed);
                           } else {
-                            handleFieldChange(block.key, e.target.value);
+                            void handleFieldChange(block.key, e.target.value);
                           }
                         }}
                         className={`${INPUT_BASE_CLASS} h-10 ${getInputBorderClass(hasError)}`}
                       />
+                      {effectiveHint && (
+                        <p className="mt-1.5 text-[12px] text-[#787774]">
+                          {effectiveHint}
+                        </p>
+                      )}
                       {hasError && (
                         <p className="text-[13px] text-[#D44C47]" role="alert">
                           {fieldError}
@@ -1309,6 +1894,38 @@ export function FormRunner({
         )}
       </main>
 
+      {/* Floating Tally-Style Toast Stack */}
+      {toasts.length > 0 && (
+        <div
+          aria-label="Notifications"
+          className={`pointer-events-none fixed top-4 z-50 flex w-[min(360px,calc(100vw-2rem))] flex-col gap-2 transition-[right] ${
+            devToolsOpen
+              ? 'right-4 lg:right-[436px] xl:right-[476px]'
+              : 'right-4'
+          }`}
+        >
+          {toasts.map((toast) => (
+            <div
+              key={toast.id}
+              role={toast.tone === 'error' ? 'alert' : 'status'}
+              aria-live={toast.tone === 'error' ? 'assertive' : 'polite'}
+              className={`pointer-events-auto flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-[13px] leading-snug shadow-[0_4px_16px_rgba(0,0,0,0.08)] backdrop-blur-sm ${getToastToneClasses(toast.tone)}`}
+            >
+              <ToastToneIcon tone={toast.tone} />
+              <span className="min-w-0 flex-1 break-words">{toast.message}</span>
+              <button
+                type="button"
+                onClick={() => dismissToast(toast.id)}
+                aria-label="Dismiss notification"
+                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-current/60 transition-colors hover:bg-black/5 hover:text-current"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Discreet Floating Corner Pill (replaces heavy top chrome) */}
       {showCornerPill && (
         <div
@@ -1356,10 +1973,12 @@ export function FormRunner({
         values={values}
         errors={errors}
         optionsOverrides={optionsOverrides}
+        fieldOverrides={fieldOverrides}
         computedErrors={allExpressionErrors}
         scriptRuns={scriptRuns}
         serverResult={serverResult}
         onClearLogs={() => setScriptRuns([])}
+        onRewind={handleRewind}
       />
     </div>
   );

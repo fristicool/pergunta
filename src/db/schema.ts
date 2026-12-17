@@ -9,6 +9,8 @@ export const forms = sqliteTable('forms', {
   clientScript: text('client_script').notNull().default(''),
   serverScript: text('server_script').notNull().default(''),
   themeJson: text('theme_json').notNull().default('{}'),
+  fixturesJson: text('fixtures_json').notNull().default('[]'),
+  scriptConfigJson: text('script_config_json').notNull().default('{}'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 });
@@ -23,7 +25,20 @@ export const submissions = sqliteTable('submissions', {
   createdAt: text('created_at').notNull(),
 });
 
+export const scriptRevisions = sqliteTable('script_revisions', {
+  id: text('id').primaryKey(),
+  formId: text('form_id')
+    .notNull()
+    .references(() => forms.id, { onDelete: 'cascade' }),
+  clientScript: text('client_script').notNull().default(''),
+  serverScript: text('server_script').notNull().default(''),
+  note: text('note').notNull().default(''),
+  createdAt: text('created_at').notNull(),
+});
+
 export type FormRow = typeof forms.$inferSelect;
 export type NewFormRow = typeof forms.$inferInsert;
 export type SubmissionRow = typeof submissions.$inferSelect;
 export type NewSubmissionRow = typeof submissions.$inferInsert;
+export type ScriptRevisionRow = typeof scriptRevisions.$inferSelect;
+export type NewScriptRevisionRow = typeof scriptRevisions.$inferInsert;

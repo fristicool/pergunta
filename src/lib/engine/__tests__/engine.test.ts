@@ -12,8 +12,12 @@ import {
   evaluateVisibility,
   interpolateText,
   runClientHook,
+  runClientHookAsync,
 } from '@/lib/engine';
-import { runServerScript } from '@/lib/engine/server-runner';
+import {
+  runServerScript,
+  runServerScriptAsync,
+} from '@/lib/engine/server-runner';
 
 const SHOWCASE_META: FormMeta = {
   id: 'form-showcase-1',
@@ -248,6 +252,8 @@ describe('client hook runner', () => {
       values: { name: 'Ada' },
       errors: { name: null },
       optionsOverrides: { role: ['Admin'] },
+      fieldOverrides: {},
+      toasts: [],
       logs: [],
       durationMs: 0,
       blocked: false,
@@ -456,6 +462,94 @@ describe('client hook runner', () => {
     expect(runtimeRes.error).toBe('boom in onChange');
     expect(runtimeRes.logs.some((l) => l.level === 'error')).toBe(true);
   });
+
+  it('supports setHidden, setDisabled, setRequired, setLabel, setHint, setLoading, and toast', () => {
+    const script = `
+      function onChange(fieldKey, value, form) {
+        form.setHidden('vatNumber', false);
+        form.setDisabled('email', true);
+        form.setRequired('vatNumber', true);
+        form.setLabel('vatNumber', 'EU VAT ID');
+        form.setHint('vatNumber', 'Format: BE0123456789');
+        form.setLoading('vatNumber', true);
+        form.toast('VAT field unlocked', 'success');
+        form.toast('Default info toast');
+      }
+    `;
+
+    const res = runClientHook(script, 'onChange', {
+      values: { needInvoice: true },
+      fieldOverrides: {
+        vatNumber: { hidden: true },
+      },
+      fieldKey: 'needInvoice',
+      fieldValue: true,
+    });
+
+    expect(res.error).toBeUndefined();
+    expect(res.fieldOverrides.vatNumber).toEqual({
+      hidden: false,
+      required: true,
+      label: 'EU VAT ID',
+      hint: 'Format: BE0123456789',
+      loading: true,
+    });
+    expect(res.fieldOverrides.email).toEqual({ disabled: true });
+    expect(res.toasts).toHaveLength(2);
+    expect(res.toasts[0]).toMatchObject({
+      message: 'VAT field unlocked',
+      tone: 'success',
+    });
+    expect(res.toasts[1]).toMatchObject({
+      message: 'Default info toast',
+      tone: 'info',
+    });
+  });
+
+  it('supports async client hooks with sleep(), loading states, rejections, and timeout enforcement', async () => {
+    const asyncScript = `
+      async function onChange(fieldKey, value, form) {
+        form.setLoading(fieldKey, true);
+        await sleep(15);
+        form.setValue('verified', true);
+        form.setHint(fieldKey, 'Verified asynchronously');
+        form.setLoading(fieldKey, false);
+        form.toast('Done!', 'success');
+        console.log('async done', fieldKey);
+      }
+    `;
+
+    const okRes = await runClientHookAsync(asyncScript, 'onChange', {
+      values: { vatNumber: 'BE0123456789' },
+      fieldKey: 'vatNumber',
+      fieldValue: 'BE0123456789',
+    });
+    expect(okRes.error).toBeUndefined();
+    expect(okRes.values.verified).toBe(true);
+    expect(okRes.fieldOverrides.vatNumber).toEqual({
+      loading: false,
+      hint: 'Verified asynchronously',
+    });
+    expect(okRes.toasts[0]).toMatchObject({ message: 'Done!', tone: 'success' });
+    expect(okRes.logs[0]).toMatchObject({ level: 'log', args: ['async done', 'vatNumber'] });
+
+    const rejectedRes = await runClientHookAsync(
+      `async function onBeforeSubmit() { await sleep(5); throw new Error('async rejection'); }`,
+      'onBeforeSubmit',
+      { values: {} }
+    );
+    expect(rejectedRes.error).toBe('async rejection');
+    expect(rejectedRes.blocked).toBe(true);
+
+    const timedOutRes = await runClientHookAsync(
+      `async function onLoad(form) { await sleep(500); form.setValue('tooLate', true); }`,
+      'onLoad',
+      { values: {} },
+      { timeoutMs: 40 }
+    );
+    expect(timedOutRes.error).toMatch(/timed out/i);
+    expect(timedOutRes.values.tooLate).toBeUndefined();
+  });
 });
 
 describe('server script runner (node:vm)', () => {
@@ -623,5 +717,143 @@ describe('server script runner (node:vm)', () => {
     );
     expect(arrayRes.ok).toBe(true);
     expect(arrayRes.output).toEqual({ result: [1, 2, 3] });
+  });
+
+  it('runServerScriptAsync exposes frozen ctx.secrets and allowlisted ctx.fetch with outbound request logs', async () => {
+    const calls: Array<{ url: string; method?: string; auth?: string }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      calls.push({ url, method: init?.method, auth: headers.Authorization });
+      return new Response(JSON.stringify({ accepted: true, remoteId: 'rmt-42' }), {
+        status: 201,
+        statusText: 'Created',
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const script = `
+      async function onSubmit({ values, formMeta, ctx }) {
+        let frozen = false;
+        try {
+          ctx.secrets.API_KEY = 'hacked';
+        } catch {
+          frozen = true;
+        }
+        const res = await ctx.fetch('https://hooks.acme.example/events', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer ' + ctx.secrets.API_KEY,
+          },
+          body: JSON.stringify({ slug: formMeta.slug, email: values.email }),
+        });
+        const data = await res.json();
+        return { frozen, status: res.status, ok: res.ok, remoteId: data.remoteId };
+      }
+    `;
+
+    const res = await runServerScriptAsync(
+      script,
+      {
+        values: { email: 'ada@scriptform.dev' },
+        formMeta: SHOWCASE_META,
+        scriptConfig: {
+          allowedDomains: ['*.acme.example'],
+          secrets: { API_KEY: 'secret-token-123' },
+        },
+      },
+      { fetchImpl: mockFetch }
+    );
+
+    expect(res.ok).toBe(true);
+    expect(res.output).toEqual({
+      frozen: true,
+      status: 201,
+      ok: true,
+      remoteId: 'rmt-42',
+    });
+    expect(calls).toEqual([
+      {
+        url: 'https://hooks.acme.example/events',
+        method: 'POST',
+        auth: 'Bearer secret-token-123',
+      },
+    ]);
+    expect(res.outboundRequests).toHaveLength(1);
+    expect(res.outboundRequests?.[0]).toMatchObject({
+      method: 'POST',
+      url: 'https://hooks.acme.example/events',
+      status: 201,
+      ok: true,
+    });
+  });
+
+  it('runServerScriptAsync blocks non-allowlisted domains, private/loopback IPs, and enforces async timeout', async () => {
+    const mockFetch: typeof fetch = async () =>
+      new Response('{"ok":true}', { status: 200 });
+
+    // Non-allowlisted domain
+    const blockedDomain = await runServerScriptAsync(
+      `async function onSubmit({ ctx }) { return await ctx.fetch('https://evil.example/steal'); }`,
+      {
+        values: {},
+        formMeta: SHOWCASE_META,
+        scriptConfig: { allowedDomains: ['api.good.example'], secrets: {} },
+      },
+      { fetchImpl: mockFetch }
+    );
+    expect(blockedDomain.ok).toBe(false);
+    expect(blockedDomain.error).toMatch(/not in allowedDomains/i);
+    expect(blockedDomain.outboundRequests).toHaveLength(1);
+    expect(blockedDomain.outboundRequests?.[0]?.ok).toBe(false);
+
+    // Private/loopback/metadata IPs blocked even with wildcard, unless explicitly listed
+    const privateUrls = [
+      'http://127.0.0.1:8080/admin',
+      'http://10.0.0.5/internal',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://192.168.1.10/router',
+      'http://[::1]:3000/secret',
+      'http://localhost:3000/api',
+    ];
+    for (const url of privateUrls) {
+      const blockedIp = await runServerScriptAsync(
+        `async function onSubmit({ ctx }) { return await ctx.fetch('${url}'); }`,
+        {
+          values: {},
+          formMeta: SHOWCASE_META,
+          scriptConfig: { allowedDomains: ['*.local', 'api.example.com'], secrets: {} },
+        },
+        { fetchImpl: mockFetch }
+      );
+      expect(blockedIp.ok, `expected ${url} to be blocked`).toBe(false);
+      expect(blockedIp.error).toMatch(/private or loopback/i);
+    }
+
+    // Explicitly allowing localhost permits the fetch
+    const explicitLocalhost = await runServerScriptAsync(
+      `async function onSubmit({ ctx }) {
+        const res = await ctx.fetch('http://localhost:3000/ping');
+        return await res.json();
+      }`,
+      {
+        values: {},
+        formMeta: SHOWCASE_META,
+        scriptConfig: { allowedDomains: ['localhost'], secrets: {} },
+      },
+      { fetchImpl: mockFetch }
+    );
+    expect(explicitLocalhost.ok).toBe(true);
+    expect(explicitLocalhost.output).toEqual({ ok: true });
+
+    // Async hanging promise times out cleanly
+    const timedOut = await runServerScriptAsync(
+      `async function onSubmit() { return await new Promise(() => {}); }`,
+      { values: {}, formMeta: SHOWCASE_META },
+      { timeoutMs: 50 }
+    );
+    expect(timedOut.ok).toBe(false);
+    expect(timedOut.error).toMatch(/timed out/i);
   });
 });

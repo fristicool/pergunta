@@ -12,6 +12,10 @@ import {
   Plus,
 } from 'lucide-react';
 import {
+  buildOnChangeStub,
+  findKeyReferences,
+} from '@/lib/script-intellisense';
+import {
   DEFAULT_ACCENT_COLOR,
   DEFAULT_SUBMIT_LABEL,
   SLUG_REGEX,
@@ -19,6 +23,9 @@ import {
   type BlockType,
   type FormRecord,
   type FormTheme,
+  type ScriptConfig,
+  type ScriptFixture,
+  type ScriptRevision,
   type SubmissionRecord,
 } from '@/lib/types';
 import {
@@ -37,6 +44,7 @@ import {
 import { ResponsesTab } from './ResponsesTab';
 import {
   ScriptsDrawer,
+  type CodeJumpState,
   type FormDraftPayload,
   type ScriptTab,
 } from './ScriptsDrawer';
@@ -48,6 +56,7 @@ export type BuilderTab = 'build' | 'responses' | 'share';
 interface FormBuilderProps {
   initialForm: FormRecord;
   initialSubmissions: SubmissionRecord[];
+  initialRevisions?: ScriptRevision[];
   initialTab?: BuilderTab;
 }
 
@@ -61,6 +70,36 @@ function normalizeTheme(theme?: FormTheme): FormTheme {
   return out;
 }
 
+function normalizeScriptConfig(config?: ScriptConfig): ScriptConfig {
+  if (!config || typeof config !== 'object') {
+    return { allowedDomains: [], secrets: {} };
+  }
+  return {
+    allowedDomains: Array.isArray(config.allowedDomains)
+      ? config.allowedDomains.map((d) => String(d).trim()).filter(Boolean)
+      : [],
+    secrets:
+      config.secrets && typeof config.secrets === 'object'
+        ? { ...config.secrets }
+        : {},
+  };
+}
+
+function insertOnChangeStubIntoScript(current: string, stub: string): string {
+  const onChangeHeader = /(async\s+)?function\s+onChange\s*\([^)]*\)\s*\{/;
+  const match = onChangeHeader.exec(current);
+  if (match) {
+    const insertAt = match.index + match[0].length;
+    return `${current.slice(0, insertAt)}\n${stub}${current.slice(insertAt)}`;
+  }
+
+  const wrapped = `function onChange(fieldKey, value, form) {\n${stub}\n}\n`;
+  if (current.trim().length === 0) {
+    return wrapped;
+  }
+  return `${current.trimEnd()}\n\n${wrapped}`;
+}
+
 function serializeDraft(draft: FormDraftPayload): string {
   return JSON.stringify({
     title: draft.title,
@@ -70,12 +109,15 @@ function serializeDraft(draft: FormDraftPayload): string {
     clientScript: draft.clientScript,
     serverScript: draft.serverScript,
     theme: normalizeTheme(draft.theme),
+    fixtures: draft.fixtures,
+    scriptConfig: normalizeScriptConfig(draft.scriptConfig),
   });
 }
 
 export function FormBuilder({
   initialForm,
   initialSubmissions,
+  initialRevisions = [],
   initialTab = 'build',
 }: FormBuilderProps) {
   const router = useRouter();
@@ -83,6 +125,8 @@ export function FormBuilder({
   const [activeTab, setActiveTab] = useState<BuilderTab>(initialTab);
   const [submissions, setSubmissions] =
     useState<SubmissionRecord[]>(initialSubmissions);
+  const [revisions, setRevisions] =
+    useState<ScriptRevision[]>(initialRevisions);
 
   // Core editable form state
   const [title, setTitle] = useState(initialForm.title);
@@ -93,6 +137,12 @@ export function FormBuilder({
   const [serverScript, setServerScript] = useState(initialForm.serverScript);
   const [theme, setTheme] = useState<FormTheme>(() =>
     normalizeTheme(initialForm.theme)
+  );
+  const [fixtures, setFixtures] = useState<ScriptFixture[]>(
+    () => initialForm.fixtures ?? []
+  );
+  const [scriptConfig, setScriptConfig] = useState<ScriptConfig>(() =>
+    normalizeScriptConfig(initialForm.scriptConfig)
   );
   const [savedSlug, setSavedSlug] = useState(initialForm.slug);
 
@@ -106,6 +156,8 @@ export function FormBuilder({
         clientScript: initialForm.clientScript,
         serverScript: initialForm.serverScript,
         theme: normalizeTheme(initialForm.theme),
+        fixtures: initialForm.fixtures ?? [],
+        scriptConfig: normalizeScriptConfig(initialForm.scriptConfig),
       }),
     [initialForm]
   );
@@ -122,6 +174,7 @@ export function FormBuilder({
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
   const [isScriptsOpen, setIsScriptsOpen] = useState(false);
   const [activeScriptTab, setActiveScriptTab] = useState<ScriptTab>('client');
+  const [codeJump, setCodeJump] = useState<CodeJumpState | null>(null);
   const [headerPopover, setHeaderPopover] = useState<HeaderPopover>(null);
 
   // HTML5 Drag-and-Drop state
@@ -147,8 +200,20 @@ export function FormBuilder({
       clientScript,
       serverScript,
       theme: normalizeTheme(theme),
+      fixtures,
+      scriptConfig: normalizeScriptConfig(scriptConfig),
     }),
-    [title, slug, description, blocks, clientScript, serverScript, theme]
+    [
+      title,
+      slug,
+      description,
+      blocks,
+      clientScript,
+      serverScript,
+      theme,
+      fixtures,
+      scriptConfig,
+    ]
   );
 
   const currentSnapshot = useMemo(() => serializeDraft(draft), [draft]);
@@ -210,6 +275,8 @@ export function FormBuilder({
           clientScript,
           serverScript,
           theme: cleanedTheme,
+          fixtures,
+          scriptConfig: normalizeScriptConfig(scriptConfig),
         }),
       });
 
@@ -226,6 +293,8 @@ export function FormBuilder({
 
       const saved = data.form;
       const savedTheme = normalizeTheme(saved.theme);
+      const savedFixtures = saved.fixtures ?? [];
+      const savedConfig = normalizeScriptConfig(saved.scriptConfig);
       setTitle(saved.title);
       setSlug(saved.slug);
       setSavedSlug(saved.slug);
@@ -234,6 +303,8 @@ export function FormBuilder({
       setClientScript(saved.clientScript);
       setServerScript(saved.serverScript);
       setTheme(savedTheme);
+      setFixtures(savedFixtures);
+      setScriptConfig(savedConfig);
 
       setSavedSnapshot(
         serializeDraft({
@@ -244,10 +315,25 @@ export function FormBuilder({
           clientScript: saved.clientScript,
           serverScript: saved.serverScript,
           theme: savedTheme,
+          fixtures: savedFixtures,
+          scriptConfig: savedConfig,
         })
       );
       setSaveState('idle');
       setSaveError(null);
+
+      // Refresh script revisions history after saving
+      void fetch(`/api/forms/${initialForm.id}/revisions`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((revData: { revisions?: ScriptRevision[] } | null) => {
+          if (revData && Array.isArray(revData.revisions)) {
+            setRevisions(revData.revisions);
+          }
+        })
+        .catch(() => {
+          // Non-fatal if revisions refresh fails
+        });
+
       return saved;
     } catch (err) {
       setSaveState('error');
@@ -265,6 +351,8 @@ export function FormBuilder({
     clientScript,
     serverScript,
     theme,
+    fixtures,
+    scriptConfig,
   ]);
 
   // Cmd/Ctrl+S keyboard shortcut
@@ -546,6 +634,55 @@ export function FormBuilder({
     []
   );
 
+  // Canvas <-> Code Jump handlers
+  const handleJumpToCode = useCallback(
+    (block: Block) => {
+      setIsInspectorOpen(false);
+      setIsScriptsOpen(true);
+      setActiveScriptTab('client');
+      const refs = findKeyReferences(clientScript, block.key);
+      setCodeJump({
+        block,
+        refs,
+        activeIndex: 0,
+        token: Date.now(),
+      });
+    },
+    [clientScript]
+  );
+
+  const handleCycleJumpRef = useCallback(() => {
+    setCodeJump((prev) => {
+      if (!prev || prev.refs.length <= 1) return prev;
+      return {
+        ...prev,
+        activeIndex: (prev.activeIndex + 1) % prev.refs.length,
+        token: Date.now(),
+      };
+    });
+  }, []);
+
+  const handleInsertOnChangeStub = useCallback(
+    (block: Block) => {
+      const stub = buildOnChangeStub(block);
+      const nextScript = insertOnChangeStubIntoScript(clientScript, stub);
+      setClientScript(nextScript);
+      const refs = findKeyReferences(nextScript, block.key);
+      setCodeJump({
+        block,
+        refs,
+        activeIndex: 0,
+        token: Date.now(),
+      });
+    },
+    [clientScript]
+  );
+
+  const handleRestoreRevision = useCallback((revision: ScriptRevision) => {
+    setClientScript(revision.clientScript);
+    setServerScript(revision.serverScript);
+  }, []);
+
   // Sync from JSON editor back to visual state
   const handleSyncFromJson = useCallback((next: FormDraftPayload) => {
     setTitle(next.title);
@@ -555,6 +692,8 @@ export function FormBuilder({
     setClientScript(next.clientScript);
     setServerScript(next.serverScript);
     setTheme(normalizeTheme(next.theme));
+    setFixtures(next.fixtures);
+    setScriptConfig(normalizeScriptConfig(next.scriptConfig));
   }, []);
 
   // Resolve active inspector target
@@ -931,6 +1070,7 @@ export function FormBuilder({
                       onSelectForFocus={handleSelectForFocus}
                       onToggleSettings={handleToggleSettings}
                       onOpenChildSettings={handleOpenChildSettings}
+                      onJumpToCode={handleJumpToCode}
                       onUpdate={handleUpdateBlock}
                       onUpdateRepeaterChild={handleUpdateRepeaterChild}
                       onInsertBelow={handleInsertBelow}
@@ -1017,13 +1157,23 @@ export function FormBuilder({
 
             {/* Right Pane: Scripts Split Drawer OR Contextual Block Settings */}
             {isScriptsOpen ? (
-              <div className="fixed inset-0 top-12 z-30 flex md:static md:w-[48%] md:min-w-[380px] md:max-w-[660px] md:shrink-0">
+              <div className="fixed inset-0 top-12 z-30 flex md:static md:w-[50%] md:min-w-[440px] md:max-w-[720px] md:shrink-0">
                 <ScriptsDrawer
+                  formId={initialForm.id}
                   activeTab={activeScriptTab}
                   onTabChange={setActiveScriptTab}
                   draft={draft}
+                  submissions={submissions}
+                  revisions={revisions}
+                  codeJump={codeJump}
+                  onCycleJumpRef={handleCycleJumpRef}
+                  onInsertOnChangeStub={handleInsertOnChangeStub}
+                  onDismissCodeJump={() => setCodeJump(null)}
                   onClientScriptChange={setClientScript}
                   onServerScriptChange={setServerScript}
+                  onFixturesChange={setFixtures}
+                  onScriptConfigChange={setScriptConfig}
+                  onRestoreRevision={handleRestoreRevision}
                   onSyncFromJson={handleSyncFromJson}
                   onClose={() => setIsScriptsOpen(false)}
                 />

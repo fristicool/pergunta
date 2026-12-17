@@ -11,6 +11,9 @@ export {
 
 export {
   runClientHook,
+  runClientHookAsync,
   type ClientHookName,
   type ClientHookContext,
+  type ClientHookOptions,
+  type ClientFormApi,
 } from './client-runner';

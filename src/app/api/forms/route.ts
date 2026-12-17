@@ -146,6 +146,10 @@ export async function POST(request: Request) {
             ? { ...template.form.theme }
             : {}
           : raw.theme,
+      ...(raw.fixtures !== undefined ? { fixtures: raw.fixtures } : {}),
+      ...(raw.scriptConfig !== undefined
+        ? { scriptConfig: raw.scriptConfig }
+        : {}),
     };
   } else {
     const isDefaultTitle = raw.title === undefined;
@@ -174,6 +178,10 @@ export async function POST(request: Request) {
       serverScript:
         raw.serverScript === undefined ? STARTER_SERVER_SCRIPT : raw.serverScript,
       ...(raw.theme !== undefined ? { theme: raw.theme } : {}),
+      ...(raw.fixtures !== undefined ? { fixtures: raw.fixtures } : {}),
+      ...(raw.scriptConfig !== undefined
+        ? { scriptConfig: raw.scriptConfig }
+        : {}),
     };
   }
 

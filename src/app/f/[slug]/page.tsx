@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { getFormBySlug } from '@/db/queries';
+import { getPublicFormBySlug } from '@/db/queries';
 import { FormRunner } from '@/components/runner/FormRunner';
 
 export const dynamic = 'force-dynamic';
@@ -30,7 +30,7 @@ export async function generateMetadata({
   params,
 }: LiveFormPageProps): Promise<Metadata> {
   const { slug } = await params;
-  const form = getFormBySlug(slug);
+  const form = getPublicFormBySlug(slug);
   if (!form) {
     return {
       title: 'Form Not Found — ScriptForm',
@@ -49,7 +49,7 @@ export default async function LiveFormPage({
   const { slug } = await params;
   const resolvedSearchParams = await searchParams;
 
-  const form = getFormBySlug(slug);
+  const form = getPublicFormBySlug(slug);
   if (!form) {
     notFound();
   }
