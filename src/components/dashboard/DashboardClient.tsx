@@ -1,43 +1,68 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
-  Code2,
-  ExternalLink,
   FileText,
-  Inbox,
-  Layers,
+  Home,
+  LayoutTemplate,
   Loader2,
-  Pencil,
+  Menu,
   Plus,
-  Terminal,
-  Trash2,
+  Search,
+  X,
 } from 'lucide-react';
+import { FORM_TEMPLATES } from '@/lib/templates';
 import type { FormWithCount } from '@/lib/types';
+import { FormRow } from './FormRow';
 import { SubmissionsDrawer } from './SubmissionsDrawer';
+import { TemplatesGallery } from './TemplatesGallery';
+
+export type DashboardView = 'forms' | 'templates';
 
 interface DashboardClientProps {
   initialForms: FormWithCount[];
+  initialView?: DashboardView;
 }
 
-function formatDate(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    timeZone: 'UTC',
-  }).format(date);
+function BrandMark() {
+  return (
+    <span
+      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] bg-[#191919] text-white"
+      aria-hidden="true"
+    >
+      <svg
+        viewBox="0 0 16 16"
+        fill="none"
+        className="h-3 w-3"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M11 4.5C11 3.67 9.88 3 8.2 3C6.43 3 5.25 3.74 5.25 4.85C5.25 6.08 6.42 6.55 8.15 7.02C9.88 7.49 11 8.05 11 9.4C11 10.67 9.75 11.5 7.9 11.5C6.15 11.5 5 10.72 5 9.8" />
+      </svg>
+    </span>
+  );
 }
 
-export function DashboardClient({ initialForms }: DashboardClientProps) {
+export function DashboardClient({
+  initialForms,
+  initialView = 'forms',
+}: DashboardClientProps) {
   const router = useRouter();
   const [forms, setForms] = useState<FormWithCount[]>(initialForms);
+  const [activeView, setActiveView] = useState<DashboardView>(initialView);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
   const [creating, setCreating] = useState(false);
+  const [creatingTemplateId, setCreatingTemplateId] = useState<string | null>(
+    null
+  );
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [activeDrawerFormId, setActiveDrawerFormId] = useState<string | null>(
@@ -48,8 +73,19 @@ export function DashboardClient({ initialForms }: DashboardClientProps) {
   const activeDrawerForm =
     forms.find((f) => f.id === activeDrawerFormId) ?? null;
 
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+
+  const filteredForms = useMemo(() => {
+    if (!trimmedQuery) return forms;
+    return forms.filter(
+      (form) =>
+        form.title.toLowerCase().includes(trimmedQuery) ||
+        form.slug.toLowerCase().includes(trimmedQuery)
+    );
+  }, [forms, trimmedQuery]);
+
   const handleCreateForm = async () => {
-    if (creating) return;
+    if (creating || creatingTemplateId) return;
     setCreating(true);
     setError(null);
     try {
@@ -66,6 +102,55 @@ export function DashboardClient({ initialForms }: DashboardClientProps) {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create form');
       setCreating(false);
+    }
+  };
+
+  const handleUseTemplate = async (templateId: string) => {
+    if (creating || creatingTemplateId) return;
+    setCreatingTemplateId(templateId);
+    setError(null);
+    try {
+      const res = await fetch('/api/forms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ templateId }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.form?.id) {
+        throw new Error(data?.error || 'Failed to create form from template');
+      }
+      router.push(`/builder/${data.form.id}`);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to create form from template'
+      );
+      setCreatingTemplateId(null);
+    }
+  };
+
+  const handleDuplicateForm = async (formId: string) => {
+    if (duplicatingId) return;
+    setDuplicatingId(formId);
+    setError(null);
+    try {
+      const res = await fetch(`/api/forms/${formId}/duplicate`, {
+        method: 'POST',
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.form?.id) {
+        throw new Error(data?.error || 'Failed to duplicate form');
+      }
+      const duplicated: FormWithCount = {
+        ...data.form,
+        submissionCount: 0,
+      };
+      setForms((prev) => [duplicated, ...prev]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to duplicate form');
+    } finally {
+      setDuplicatingId(null);
     }
   };
 
@@ -108,288 +193,376 @@ export function DashboardClient({ initialForms }: DashboardClientProps) {
     []
   );
 
-  const totalSubmissions = forms.reduce((acc, f) => acc + f.submissionCount, 0);
+  const handleSearchChange = (value: string) => {
+    setSearchQuery(value);
+    if (value.trim().length > 0 && activeView !== 'forms') {
+      setActiveView('forms');
+    }
+  };
 
-  return (
-    <div className="min-h-screen bg-[var(--bg-page)]">
-      {/* Top Header */}
-      <header className="border-b border-[var(--border-subtle)] bg-[var(--bg-page)]">
-        <div className="mx-auto flex max-w-5xl flex-col gap-4 px-6 py-7 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-3.5">
-            {/* Minimal ScriptForm Logo Mark */}
-            <div
-              className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs"
-              aria-hidden="true"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                className="h-5 w-5"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <polyline points="8 8 4 12 8 16" />
-                <line x1="12" y1="9" x2="19" y2="9" />
-                <line x1="12" y1="15" x2="16" y2="15" />
-              </svg>
-            </div>
-            <div>
-              <h1 className="text-xl font-semibold tracking-tight text-[var(--fg-primary)]">
-                ScriptForm
-              </h1>
-              <p className="mt-0.5 text-sm text-[var(--fg-secondary)]">
-                Tally-style visual forms with reactive JS scripting
-              </p>
-            </div>
-          </div>
+  const selectView = (view: DashboardView) => {
+    setActiveView(view);
+    setMobileMenuOpen(false);
+  };
 
-          <button
-            type="button"
-            onClick={handleCreateForm}
-            disabled={creating}
-            className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-lg bg-[var(--accent)] px-4 text-sm font-medium text-[var(--accent-fg)] shadow-xs transition-colors hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {creating ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Creating…</span>
-              </>
-            ) : (
-              <>
-                <Plus className="h-4 w-4" />
-                <span>New Form</span>
-              </>
-            )}
-          </button>
-        </div>
-      </header>
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileMenuOpen]);
 
-      {/* Main Content */}
-      <main className="mx-auto max-w-5xl px-6 py-9">
-        {error && (
-          <div className="mb-6 flex items-center justify-between gap-3 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-bg)] px-4 py-3 text-sm text-[var(--danger)]">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>{error}</span>
-            </div>
+  const sidebarContent = (
+    <div className="flex h-full flex-col">
+      {/* Compact Workspace Header */}
+      <div className="flex h-12 shrink-0 items-center justify-between px-3.5">
+        <button
+          type="button"
+          onClick={() => selectView('forms')}
+          className="flex cursor-pointer items-center gap-2 rounded-md py-1 text-left transition-opacity hover:opacity-85"
+        >
+          <BrandMark />
+          <span className="text-sm font-semibold tracking-[-0.01em] text-[#37352F]">
+            ScriptForm
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(false)}
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#787774] hover:bg-[#EFEFEE] hover:text-[#37352F] md:hidden"
+          aria-label="Close sidebar"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Primary Action & Search */}
+      <div className="space-y-2 px-3 pb-3 pt-1">
+        <button
+          type="button"
+          onClick={handleCreateForm}
+          disabled={creating || creatingTemplateId !== null}
+          className="flex h-8 w-full cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[#191919] px-3 text-[13px] font-medium text-white transition-colors hover:bg-[#2F2F2F] disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {creating ? (
+            <>
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span>Creating…</span>
+            </>
+          ) : (
+            <>
+              <Plus className="h-3.5 w-3.5 stroke-[2.25]" />
+              <span>Create form</span>
+            </>
+          )}
+        </button>
+
+        <div className="relative">
+          <Search
+            className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#9B9A97]"
+            aria-hidden="true"
+          />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => handleSearchChange(e.target.value)}
+            placeholder="Search forms..."
+            aria-label="Search forms"
+            className="h-8 w-full rounded-md bg-[#F3F3F1] pl-8 pr-7 text-[13px] text-[#37352F] placeholder:text-[#9B9A97] transition-colors focus:bg-[#EFEFEE] focus:outline-none"
+          />
+          {searchQuery && (
             <button
               type="button"
-              onClick={() => setError(null)}
-              className="text-xs font-medium underline underline-offset-2 hover:opacity-80"
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear search"
+              className="absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-[#9B9A97] hover:text-[#37352F]"
             >
-              Dismiss
+              <X className="h-3 w-3" />
             </button>
+          )}
+        </div>
+      </div>
+
+      {/* Primary Navigation */}
+      <nav aria-label="Workspace navigation" className="space-y-0.5 px-2">
+        <button
+          type="button"
+          onClick={() => selectView('forms')}
+          className={`flex h-8 w-full cursor-pointer items-center justify-between rounded-md px-2 text-[13px] transition-colors ${
+            activeView === 'forms'
+              ? 'bg-[#EFEFEE] font-medium text-[#37352F]'
+              : 'text-[#787774] hover:bg-[#F3F3F1] hover:text-[#37352F]'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <Home className="h-3.5 w-3.5 shrink-0" />
+            <span>My Forms</span>
+          </span>
+          <span className="text-[12px] tabular-nums text-[#9B9A97]">
+            {forms.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => selectView('templates')}
+          className={`flex h-8 w-full cursor-pointer items-center justify-between rounded-md px-2 text-[13px] transition-colors ${
+            activeView === 'templates'
+              ? 'bg-[#EFEFEE] font-medium text-[#37352F]'
+              : 'text-[#787774] hover:bg-[#F3F3F1] hover:text-[#37352F]'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <LayoutTemplate className="h-3.5 w-3.5 shrink-0" />
+            <span>Templates</span>
+          </span>
+          <span className="text-[12px] tabular-nums text-[#9B9A97]">
+            {FORM_TEMPLATES.length}
+          </span>
+        </button>
+      </nav>
+
+      {/* Hairline Divider + Quiet FORMS Quick-Nav */}
+      <div className="mx-3 my-3 border-t border-[#EBEBEA]" />
+
+      <div className="flex min-h-0 flex-1 flex-col px-2 pb-4">
+        <div className="mb-1.5 px-2 text-[11px] font-medium uppercase tracking-wider text-[#9B9A97]">
+          Forms
+        </div>
+
+        <div className="flex-1 space-y-0.5 overflow-y-auto">
+          {forms.length === 0 ? (
+            <p className="px-2 py-1 text-[12px] text-[#9B9A97]">No forms yet</p>
+          ) : (
+            forms.map((form) => {
+              const icon = form.theme?.icon?.trim();
+              return (
+                <Link
+                  key={form.id}
+                  href={`/builder/${form.id}`}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="flex h-7 items-center gap-2 rounded-md px-2 text-[13px] text-[#37352F] transition-colors hover:bg-[#EFEFEE]"
+                  title={form.title}
+                >
+                  {icon ? (
+                    <span
+                      className="w-4 shrink-0 text-center text-[13px] leading-none"
+                      aria-hidden="true"
+                    >
+                      {icon}
+                    </span>
+                  ) : (
+                    <FileText
+                      className="h-3.5 w-3.5 shrink-0 text-[#9B9A97]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="truncate">{form.title}</span>
+                </Link>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-screen flex-col bg-white md:flex-row">
+      {/* Mobile Header Bar */}
+      <div className="flex h-12 shrink-0 items-center justify-between border-b border-[#EBEBEA] bg-[#FBFBFB] px-4 md:hidden">
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#37352F] hover:bg-[#EFEFEE]"
+            aria-label="Open workspace sidebar"
+          >
+            <Menu className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => selectView('forms')}
+            className="flex items-center gap-2"
+          >
+            <BrandMark />
+            <span className="text-sm font-semibold text-[#37352F]">
+              ScriptForm
+            </span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleCreateForm}
+          disabled={creating || creatingTemplateId !== null}
+          className="inline-flex h-7 items-center gap-1 rounded-md bg-[#191919] px-2.5 text-[12px] font-medium text-white hover:bg-[#2F2F2F] disabled:opacity-60"
+        >
+          {creating ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Plus className="h-3.5 w-3.5" />
+          )}
+          <span>Create</span>
+        </button>
+      </div>
+
+      {/* Mobile Collapsible Sidebar Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-40 flex md:hidden">
+          <div
+            className="fixed inset-0 bg-black/20"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative z-10 h-full w-[240px] shrink-0 border-r border-[#EBEBEA] bg-[#FBFBFB]">
+            {sidebarContent}
+          </aside>
+        </div>
+      )}
+
+      {/* Desktop Fixed Left Sidebar */}
+      <aside className="sticky top-0 hidden h-screen w-[240px] shrink-0 border-r border-[#EBEBEA] bg-[#FBFBFB] md:block">
+        {sidebarContent}
+      </aside>
+
+      {/* Main Content Area */}
+      <main className="min-w-0 flex-1 bg-white pb-24">
+        {error && (
+          <div className="mx-auto max-w-[880px] px-6 pt-6 sm:px-8">
+            <div className="flex items-center justify-between gap-3 rounded-md border border-[#F5C2C2] bg-[#FDF2F2] px-3.5 py-2.5 text-[13px] text-[#D44C47]">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setError(null)}
+                className="cursor-pointer text-[12px] font-medium underline underline-offset-2 hover:opacity-80"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 
-        {/* Section Header */}
-        <div className="mb-5 flex items-center justify-between">
-          <div className="flex items-baseline gap-2.5">
-            <h2 className="text-sm font-semibold tracking-tight text-[var(--fg-primary)]">
-              Your Forms
-            </h2>
-            <span className="text-xs text-[var(--fg-muted)]">
-              {forms.length} {forms.length === 1 ? 'form' : 'forms'} ·{' '}
-              {totalSubmissions}{' '}
-              {totalSubmissions === 1 ? 'submission' : 'submissions'}
-            </span>
-          </div>
-        </div>
-
-        {/* Empty State */}
-        {forms.length === 0 ? (
-          <section className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] px-6 py-20 text-center">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-page)]">
-              <FileText className="h-5 w-5 text-[var(--fg-muted)]" />
-            </div>
-            <h3 className="mt-4 text-base font-semibold tracking-tight text-[var(--fg-primary)]">
-              No forms yet
-            </h3>
-            <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-[var(--fg-secondary)]">
-              Create a form with visual blocks, live expressions, client hooks,
-              and sandboxed server submission scripts.
-            </p>
-            <button
-              type="button"
-              onClick={handleCreateForm}
-              disabled={creating}
-              className="mt-6 inline-flex h-10 cursor-pointer items-center gap-2 rounded-lg bg-[var(--accent)] px-4 text-sm font-medium text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-60"
-            >
-              {creating ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Creating…</span>
-                </>
-              ) : (
-                <>
-                  <Plus className="h-4 w-4" />
-                  <span>Create a new form</span>
-                </>
-              )}
-            </button>
-          </section>
+        {activeView === 'templates' ? (
+          <TemplatesGallery
+            creatingTemplateId={creatingTemplateId}
+            onUseTemplate={handleUseTemplate}
+          />
         ) : (
-          /* Forms List */
-          <div className="space-y-3.5">
-            {forms.map((form) => {
-              const isConfirmingDelete = confirmDeleteId === form.id;
-              const isDeleting = deletingId === form.id;
-              const hasClientScript = form.clientScript.trim().length > 0;
-              const hasServerScript = form.serverScript.trim().length > 0;
+          <div className="mx-auto max-w-[880px] px-6 py-10 sm:px-8">
+            {/* Clean Page Header */}
+            <header className="flex flex-wrap items-baseline justify-between gap-4 border-b border-[#EFEFEE] pb-5">
+              <div className="flex items-baseline gap-3">
+                <h1 className="text-[24px] font-bold leading-tight tracking-[-0.025em] text-[#37352F]">
+                  My Forms
+                </h1>
+                {trimmedQuery && (
+                  <span className="text-[13px] text-[#9B9A97]">
+                    {filteredForms.length}{' '}
+                    {filteredForms.length === 1 ? 'result' : 'results'}
+                  </span>
+                )}
+              </div>
 
-              return (
-                <article
-                  key={form.id}
-                  className="group rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-page)] p-5 transition-colors hover:border-[var(--border-strong)]"
+              <div className="flex items-center gap-4 text-[13px]">
+                <button
+                  type="button"
+                  onClick={handleCreateForm}
+                  disabled={creating || creatingTemplateId !== null}
+                  className="inline-flex cursor-pointer items-center gap-1 font-medium text-[#37352F] transition-colors hover:text-[#191919] disabled:opacity-50"
                 >
-                  <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                    {/* Left: Title, Slug, Description */}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <Link
-                          href={`/builder/${form.id}`}
-                          className="truncate text-base font-semibold tracking-tight text-[var(--fg-primary)] hover:underline hover:underline-offset-4"
-                        >
-                          {form.title}
-                        </Link>
-                        <Link
-                          href={`/f/${form.slug}`}
-                          className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-xs text-[var(--fg-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--fg-primary)]"
-                          title={`Open /f/${form.slug}`}
-                        >
-                          /f/{form.slug}
-                        </Link>
-                      </div>
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>New form</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('templates')}
+                  className="cursor-pointer text-[#787774] transition-colors hover:text-[#37352F]"
+                >
+                  Browse templates
+                </button>
+              </div>
+            </header>
 
-                      {form.description ? (
-                        <p className="mt-1.5 line-clamp-2 text-sm leading-relaxed text-[var(--fg-secondary)]">
-                          {form.description}
-                        </p>
-                      ) : (
-                        <p className="mt-1.5 text-sm italic text-[var(--fg-muted)]">
-                          No description
-                        </p>
-                      )}
-
-                      {/* Metadata Badges */}
-                      <div className="mt-3.5 flex flex-wrap items-center gap-2 text-xs text-[var(--fg-secondary)]">
-                        <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--bg-subtle)] px-2 py-1 text-[var(--fg-secondary)]">
-                          <Layers className="h-3.5 w-3.5 text-[var(--fg-muted)]" />
-                          <span>
-                            {form.blocks.length}{' '}
-                            {form.blocks.length === 1 ? 'block' : 'blocks'}
-                          </span>
-                        </span>
-
-                        <button
-                          type="button"
-                          onClick={() => setActiveDrawerFormId(form.id)}
-                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-page)] px-2.5 py-1 font-medium text-[var(--fg-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
-                          title="Inspect submissions"
-                        >
-                          <Inbox className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-                          <span>
-                            {form.submissionCount}{' '}
-                            {form.submissionCount === 1
-                              ? 'submission'
-                              : 'submissions'}
-                          </span>
-                        </button>
-
-                        {(hasClientScript || hasServerScript) && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-subtle)] px-2 py-1 font-mono text-[11px] text-[var(--fg-muted)]">
-                            <Code2 className="h-3 w-3" />
-                            <span>
-                              {[
-                                hasClientScript ? 'client' : null,
-                                hasServerScript ? 'server' : null,
-                              ]
-                                .filter(Boolean)
-                                .join(' + ')}
-                            </span>
-                          </span>
-                        )}
-
-                        <span className="ml-auto hidden text-[11px] text-[var(--fg-muted)] sm:inline">
-                          Updated {formatDate(form.updatedAt)}
-                        </span>
-                      </div>
-                    </div>
+            {/* Empty States vs Borderless Rows */}
+            {forms.length === 0 ? (
+              <section className="flex flex-col items-center justify-center py-24 text-center">
+                <FileText className="h-6 w-6 stroke-[1.5] text-[#9B9A97]" />
+                <h2 className="mt-3.5 text-[15px] font-semibold text-[#37352F]">
+                  No forms yet
+                </h2>
+                <p className="mt-1 max-w-sm text-[13px] leading-relaxed text-[#787774]">
+                  Create a blank form or start from a scriptable template with
+                  live formulas and server hooks.
+                </p>
+                <div className="mt-6 flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleCreateForm}
+                    disabled={creating || creatingTemplateId !== null}
+                    className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-[#191919] px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-[#2F2F2F] disabled:opacity-60"
+                  >
+                    {creating ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>Creating…</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Create form</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('templates')}
+                    className="inline-flex h-8 cursor-pointer items-center rounded-md border border-[#EBEBEA] bg-white px-3.5 text-[13px] font-medium text-[#37352F] transition-colors hover:bg-[#F7F7F5]"
+                  >
+                    Browse templates
+                  </button>
+                </div>
+              </section>
+            ) : filteredForms.length === 0 ? (
+              <section className="flex flex-col items-center justify-center py-20 text-center">
+                <Search className="h-5 w-5 text-[#9B9A97]" />
+                <h2 className="mt-3 text-[14px] font-medium text-[#37352F]">
+                  No forms matching &ldquo;{searchQuery.trim()}&rdquo;
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="mt-3 cursor-pointer text-[13px] text-[#787774] underline underline-offset-4 transition-colors hover:text-[#37352F]"
+                >
+                  Clear search
+                </button>
+              </section>
+            ) : (
+              <div role="list" aria-label="Forms list">
+                {filteredForms.map((form) => (
+                  <div key={form.id} role="listitem">
+                    <FormRow
+                      form={form}
+                      isConfirmingDelete={confirmDeleteId === form.id}
+                      isDeleting={deletingId === form.id}
+                      isDuplicating={duplicatingId === form.id}
+                      onOpenResponses={(id) => setActiveDrawerFormId(id)}
+                      onDuplicate={handleDuplicateForm}
+                      onRequestDelete={(id) => setConfirmDeleteId(id)}
+                      onConfirmDelete={handleDeleteForm}
+                      onCancelDelete={() => setConfirmDeleteId(null)}
+                    />
                   </div>
-
-                  {/* Action Bar */}
-                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Link
-                        href={`/builder/${form.id}`}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)]"
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                        <span>Edit</span>
-                      </Link>
-
-                      <Link
-                        href={`/f/${form.slug}`}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3 text-xs font-medium text-[var(--fg-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-                        <span>Open</span>
-                      </Link>
-
-                      <Link
-                        href={`/f/${form.slug}?debug=1`}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3 text-xs font-medium text-[var(--fg-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
-                      >
-                        <Terminal className="h-3.5 w-3.5 text-[var(--fg-secondary)]" />
-                        <span>DevTools Preview</span>
-                      </Link>
-                    </div>
-
-                    {/* Inline Delete Confirmation */}
-                    <div className="flex items-center gap-1.5">
-                      {isConfirmingDelete ? (
-                        <div className="flex items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-2.5 py-1">
-                          <span className="text-xs font-medium text-[var(--danger)]">
-                            Delete form?
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteForm(form.id)}
-                            disabled={isDeleting}
-                            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md bg-[var(--danger)] px-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-60"
-                          >
-                            {isDeleting ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              'Confirm'
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            disabled={isDeleting}
-                            className="inline-flex h-6 cursor-pointer items-center rounded-md px-2 text-xs font-medium text-[var(--fg-secondary)] transition-colors hover:bg-[var(--bg-page)] hover:text-[var(--fg-primary)]"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(form.id)}
-                          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[var(--fg-muted)] transition-colors hover:bg-[var(--danger-bg)] hover:text-[var(--danger)]"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>Delete</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
+                ))}
+              </div>
+            )}
           </div>
         )}
       </main>

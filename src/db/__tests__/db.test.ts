@@ -1,27 +1,84 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { describe, expect, it } from 'vitest';
-import { ensureSeeded } from '@/db';
+import { ensureSeeded, initSchema } from '@/db';
 import {
   createForm,
   createSubmission,
   deleteForm,
+  deleteSubmission,
+  duplicateForm,
   getFormById,
   getFormBySlug,
   listFormsWithCounts,
   listSubmissionsByFormId,
   updateForm,
 } from '@/db/queries';
-import { SHOWCASE_FORM_SLUG } from '@/db/seed';
+import * as schema from '@/db/schema';
+import {
+  SHOWCASE_BLOCKS,
+  SHOWCASE_FORM_SLUG,
+  SHOWCASE_THEME,
+  seedShowcaseFormIfEmpty,
+} from '@/db/seed';
 import {
   blockSchema,
   formInputSchema,
   formJsonSchema,
+  formThemeSchema,
   formUpdateSchema,
   normalizeOptions,
 } from '@/lib/types';
 
-describe('Database seeding, schemas, and queries', () => {
+describe('Database seeding, schemas, migrations, and queries', () => {
+  it('migrates legacy databases missing theme_json idempotently and seeds fresh showcase with utm_source + theme', () => {
+    const mem = new Database(':memory:');
+    try {
+      // Simulate pre-upgrade database without theme_json column
+      mem.exec(`
+        CREATE TABLE forms (
+          id TEXT PRIMARY KEY NOT NULL,
+          slug TEXT NOT NULL UNIQUE,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          blocks_json TEXT NOT NULL,
+          client_script TEXT NOT NULL DEFAULT '',
+          server_script TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
+
+      initSchema(mem);
+      initSchema(mem); // idempotent second run
+
+      const cols = mem
+        .prepare('PRAGMA table_info(forms)')
+        .all() as Array<{ name: string }>;
+      expect(cols.some((c) => c.name === 'theme_json')).toBe(true);
+
+      const memDb = drizzle(mem, { schema });
+      expect(seedShowcaseFormIfEmpty(memDb)).toBe(true);
+      expect(seedShowcaseFormIfEmpty(memDb)).toBe(false);
+
+      const seededRow = memDb.select().from(schema.forms).get();
+      expect(seededRow).toBeDefined();
+      const blocks = JSON.parse(seededRow!.blocksJson);
+      expect(blocks).toHaveLength(SHOWCASE_BLOCKS.length);
+      expect(blocks).toHaveLength(9);
+      const utm = blocks.find((b: { key: string }) => b.key === 'utm_source');
+      expect(utm).toMatchObject({
+        type: 'hidden',
+        defaultValue: 'direct',
+      });
+      expect(JSON.parse(seededRow!.themeJson)).toEqual(SHOWCASE_THEME);
+    } finally {
+      mem.close();
+    }
+  });
+
   it('creates data/scriptform.db and idempotently seeds the showcase form', () => {
     ensureSeeded();
     ensureSeeded();
@@ -33,11 +90,12 @@ describe('Database seeding, schemas, and queries', () => {
     expect(showcase).not.toBeNull();
     expect(showcase?.title).toBe('Event Ticket & VAT Checkout');
     expect(showcase?.slug).toBe('event-ticket-vat-checkout');
-    expect(showcase?.blocks).toHaveLength(8);
+    expect(showcase?.blocks.length).toBeGreaterThanOrEqual(8);
     expect(showcase?.clientScript).toContain('function onLoad');
     expect(showcase?.clientScript).toContain('function onChange');
     expect(showcase?.clientScript).toContain('function onBeforeSubmit');
     expect(showcase?.serverScript).toContain('function onSubmit');
+    expect(showcase?.theme).toBeDefined();
 
     const parsedJson = formJsonSchema.safeParse(showcase);
     expect(parsedJson.success).toBe(true);
@@ -54,10 +112,22 @@ describe('Database seeding, schemas, and queries', () => {
     ]);
   });
 
-  it('validates Zod schemas and supports full CRUD + submission cascade', () => {
+  it('validates Zod schemas (new block types & theme) and supports CRUD, duplicateForm, and deleteSubmission', () => {
+    const validTheme = formThemeSchema.parse({
+      cover: 'preset:sage',
+      icon: '🧪',
+      accentColor: '#0F766E',
+      submitLabel: 'Send response',
+    });
+
+    expect(
+      formThemeSchema.safeParse({ cover: 'javascript:alert(1)' }).success
+    ).toBe(false);
+
     const validInput = formInputSchema.parse({
       title: 'Smoke Test Form',
       description: 'Temporary verification form',
+      theme: validTheme,
       blocks: [
         blockSchema.parse({
           id: 'blk-1',
@@ -66,41 +136,116 @@ describe('Database seeding, schemas, and queries', () => {
           label: 'Name',
           required: true,
         }),
+        blockSchema.parse({
+          id: 'blk-2',
+          key: 'sep',
+          type: 'divider',
+          label: '',
+        }),
+        blockSchema.parse({
+          id: 'blk-3',
+          key: 'bio',
+          type: 'textarea',
+          label: 'Bio',
+          placeholder: 'Tell us more',
+        }),
+        blockSchema.parse({
+          id: 'blk-4',
+          key: 'eventDate',
+          type: 'date',
+          label: 'Event Date',
+        }),
+        blockSchema.parse({
+          id: 'blk-5',
+          key: 'score',
+          type: 'rating',
+          label: 'Score',
+        }),
+        blockSchema.parse({
+          id: 'blk-6',
+          key: 'campaign',
+          type: 'hidden',
+          label: 'Campaign',
+          defaultValue: 'launch',
+        }),
       ],
     });
 
     const created = createForm(validInput);
+    const idsToClean = [created.id];
+
     try {
       expect(created.id).toBeTruthy();
       expect(created.slug).toBe('smoke-test-form');
+      expect(created.theme).toEqual(validTheme);
+      expect(created.blocks).toHaveLength(6);
 
       const fetched = getFormById(created.id);
       expect(fetched?.title).toBe('Smoke Test Form');
+      expect(fetched?.theme).toEqual(validTheme);
 
       const updatePayload = formUpdateSchema.parse({
         title: 'Smoke Test Form Updated',
+        theme: { ...validTheme, accentColor: '#0070D7', submitLabel: 'Save' },
       });
       const updated = updateForm(created.id, updatePayload);
       expect(updated?.title).toBe('Smoke Test Form Updated');
+      expect(updated?.theme.accentColor).toBe('#0070D7');
+      expect(updated?.theme.submitLabel).toBe('Save');
 
-      const sub = createSubmission({
+      // Duplicate form clones title, blocks, scripts, theme, and unique slug
+      const copy1 = duplicateForm(created.id);
+      expect(copy1).not.toBeNull();
+      idsToClean.push(copy1!.id);
+      expect(copy1?.id).not.toBe(created.id);
+      expect(copy1?.title).toBe('Smoke Test Form Updated (Copy)');
+      expect(copy1?.slug).not.toBe(created.slug);
+      expect(copy1?.blocks).toEqual(updated?.blocks);
+      expect(copy1?.theme).toEqual(updated?.theme);
+
+      const copy2 = duplicateForm(created.id);
+      expect(copy2).not.toBeNull();
+      idsToClean.push(copy2!.id);
+      expect(copy2?.slug).not.toBe(copy1?.slug);
+
+      expect(duplicateForm('non-existent-form-id')).toBeNull();
+
+      // Submissions & deleteSubmission
+      const sub1 = createSubmission({
         formId: created.id,
-        values: { name: 'Grace Hopper' },
+        values: { name: 'Grace Hopper', score: 5, campaign: 'launch' },
         serverOutput: { ok: true, greeting: 'Hello Grace' },
       });
-      expect(sub.formId).toBe(created.id);
-      expect(sub.serverOutput).toEqual({ ok: true, greeting: 'Hello Grace' });
+      const sub2 = createSubmission({
+        formId: created.id,
+        values: { name: 'Ada Lovelace', score: 4 },
+        serverOutput: { ok: true },
+      });
+      expect(sub1.formId).toBe(created.id);
+      expect(sub1.serverOutput).toEqual({ ok: true, greeting: 'Hello Grace' });
 
-      const subs = listSubmissionsByFormId(created.id);
-      expect(subs).toHaveLength(1);
-      expect(subs[0]?.id).toBe(sub.id);
+      expect(listSubmissionsByFormId(created.id)).toHaveLength(2);
+
+      // Cannot delete submission under a mismatched formId
+      expect(deleteSubmission(copy1!.id, sub1.id)).toBe(false);
+      expect(listSubmissionsByFormId(created.id)).toHaveLength(2);
+
+      // Deleting under the owning formId succeeds
+      expect(deleteSubmission(created.id, sub1.id)).toBe(true);
+      expect(deleteSubmission(created.id, sub1.id)).toBe(false);
+
+      const remainingSubs = listSubmissionsByFormId(created.id);
+      expect(remainingSubs).toHaveLength(1);
+      expect(remainingSubs[0]?.id).toBe(sub2.id);
 
       const allForms = listFormsWithCounts();
       const entry = allForms.find((f) => f.id === created.id);
       expect(entry?.submissionCount).toBe(1);
+      expect(entry?.theme.icon).toBe('🧪');
     } finally {
-      const deleted = deleteForm(created.id);
-      expect(deleted).toBe(true);
+      for (const id of idsToClean) {
+        deleteForm(id);
+      }
       expect(getFormById(created.id)).toBeNull();
       expect(listSubmissionsByFormId(created.id)).toHaveLength(0);
     }

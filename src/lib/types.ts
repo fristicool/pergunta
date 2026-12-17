@@ -3,16 +3,92 @@ import { z } from 'zod';
 export const BLOCK_TYPES = [
   'heading',
   'paragraph',
+  'divider',
   'text',
+  'textarea',
   'number',
   'email',
   'select',
   'checkbox',
+  'date',
+  'rating',
   'repeater',
   'computed',
+  'hidden',
 ] as const;
 
 export type BlockType = (typeof BLOCK_TYPES)[number];
+
+export const COVER_PRESETS = [
+  {
+    id: 'preset:sand',
+    label: 'Warm Sand',
+    background: 'linear-gradient(135deg, #f6f1e7 0%, #ebe2d2 55%, #e5d8c3 100%)',
+  },
+  {
+    id: 'preset:mist',
+    label: 'Cool Mist',
+    background: 'linear-gradient(135deg, #f3f5f8 0%, #e4e9f0 55%, #d9e1ec 100%)',
+  },
+  {
+    id: 'preset:rose',
+    label: 'Soft Rose',
+    background: 'linear-gradient(135deg, #faf0f3 0%, #f3dfe6 55%, #ecd0da 100%)',
+  },
+  {
+    id: 'preset:sage',
+    label: 'Quiet Sage',
+    background: 'linear-gradient(135deg, #eef4f0 0%, #ddeae2 55%, #cfe0d5 100%)',
+  },
+  {
+    id: 'preset:ink',
+    label: 'Editorial Ink',
+    background: 'linear-gradient(135deg, #272726 0%, #1d1d1c 55%, #141413 100%)',
+  },
+  {
+    id: 'preset:sky',
+    label: 'Pale Sky',
+    background: 'linear-gradient(135deg, #eef5fc 0%, #dceaf9 55%, #cde0f5 100%)',
+  },
+] as const;
+
+export type CoverPreset = (typeof COVER_PRESETS)[number];
+export type CoverPresetId = CoverPreset['id'];
+
+export const ACCENT_PRESETS = [
+  { id: 'ink', label: 'Ink', value: '#191919' },
+  { id: 'blue', label: 'Tally Blue', value: '#0070D7' },
+  { id: 'forest', label: 'Forest', value: '#0F766E' },
+  { id: 'berry', label: 'Berry', value: '#BE185D' },
+  { id: 'indigo', label: 'Indigo', value: '#4F46E5' },
+] as const;
+
+export type AccentPreset = (typeof ACCENT_PRESETS)[number];
+
+export const DEFAULT_ACCENT_COLOR = '#191919';
+export const DEFAULT_SUBMIT_LABEL = 'Submit';
+
+export interface FormTheme {
+  cover?: string;
+  icon?: string;
+  accentColor?: string;
+  submitLabel?: string;
+}
+
+const COVER_PRESET_MAP = new Map<string, CoverPreset>(
+  COVER_PRESETS.map((preset) => [preset.id, preset])
+);
+
+export function resolveCoverPreset(cover?: string): CoverPreset | undefined {
+  if (!cover) return undefined;
+  return COVER_PRESET_MAP.get(cover);
+}
+
+export function isValidCoverValue(value: string): boolean {
+  if (value === '') return true;
+  if (COVER_PRESET_MAP.has(value)) return true;
+  return /^(https?:\/\/|data:)/i.test(value);
+}
 
 export type SelectOption = string | { label: string; value: string };
 
@@ -40,6 +116,7 @@ export interface Block {
   type: BlockType;
   label: string;
   placeholder?: string;
+  defaultValue?: string;
   required?: boolean;
   options?: SelectOption[];
   visibleIf?: string;
@@ -55,6 +132,7 @@ export interface FormRecord {
   blocks: Block[];
   clientScript: string;
   serverScript: string;
+  theme: FormTheme;
   createdAt: string;
   updatedAt: string;
 }
@@ -129,6 +207,19 @@ export const selectOptionSchema: z.ZodType<SelectOption> = z.union([
   }),
 ]);
 
+export const formThemeSchema: z.ZodType<FormTheme> = z.object({
+  cover: z
+    .string()
+    .max(200_000)
+    .refine(isValidCoverValue, {
+      message: 'Cover must be a preset token or an http(s)/data URL',
+    })
+    .optional(),
+  icon: z.string().max(32).optional(),
+  accentColor: z.string().max(32).optional(),
+  submitLabel: z.string().max(80).optional(),
+});
+
 export const blockSchema: z.ZodType<Block> = z.lazy(() =>
   z.object({
     id: z.string().min(1, 'Block id is required'),
@@ -136,6 +227,7 @@ export const blockSchema: z.ZodType<Block> = z.lazy(() =>
     type: blockTypeSchema,
     label: z.string(),
     placeholder: z.string().optional(),
+    defaultValue: z.string().optional(),
     required: z.boolean().optional(),
     options: z.array(selectOptionSchema).optional(),
     visibleIf: z.string().optional(),
@@ -157,6 +249,7 @@ export const formInputSchema = z.object({
   blocks: z.array(blockSchema).optional().default([]),
   clientScript: z.string().optional().default(''),
   serverScript: z.string().optional().default(''),
+  theme: formThemeSchema.optional(),
 });
 
 export type FormInput = z.infer<typeof formInputSchema>;
@@ -174,6 +267,7 @@ export const formUpdateSchema = z.object({
   blocks: z.array(blockSchema).optional(),
   clientScript: z.string().optional(),
   serverScript: z.string().optional(),
+  theme: formThemeSchema.optional(),
 });
 
 export type FormUpdateInput = z.infer<typeof formUpdateSchema>;
@@ -191,6 +285,7 @@ export const formJsonSchema = z.object({
   blocks: z.array(blockSchema),
   clientScript: z.string().optional(),
   serverScript: z.string().optional(),
+  theme: formThemeSchema.optional(),
 });
 
 export type FormJsonInput = z.infer<typeof formJsonSchema>;

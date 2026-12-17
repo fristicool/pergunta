@@ -1,6 +1,7 @@
 import type { ScriptLogEntry } from '@/lib/types';
 
 export type HookExecutionName =
+  | 'prefill'
   | 'onLoad'
   | 'onChange'
   | 'onBeforeSubmit'

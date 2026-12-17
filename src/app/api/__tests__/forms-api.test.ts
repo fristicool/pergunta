@@ -6,6 +6,8 @@ import {
   PATCH as patchFormRoute,
   PUT as putFormRoute,
 } from '@/app/api/forms/[id]/route';
+import { POST as duplicateFormRoute } from '@/app/api/forms/[id]/duplicate/route';
+import { DELETE as deleteSubmissionRoute } from '@/app/api/forms/[id]/submissions/[submissionId]/route';
 import { GET as getBySlugRoute } from '@/app/api/forms/by-slug/[slug]/route';
 import { POST as submitFormRoute } from '@/app/api/forms/[id]/submit/route';
 import { SHOWCASE_FORM_SLUG } from '@/db/seed';
@@ -30,6 +32,7 @@ describe('REST API routes (/api/forms/**)', () => {
     );
     expect(showcase).toBeDefined();
     expect(showcase.title).toBe('Event Ticket & VAT Checkout');
+    expect(showcase.theme).toBeDefined();
 
     const bySlugRes = await getBySlugRoute(
       new Request(`http://localhost/api/forms/by-slug/${SHOWCASE_FORM_SLUG}`),
@@ -61,6 +64,7 @@ describe('REST API routes (/api/forms/**)', () => {
       expect(blankData.form.blocks.length).toBeGreaterThanOrEqual(2);
       expect(blankData.form.clientScript).toContain('onLoad');
       expect(blankData.form.serverScript).toContain('onSubmit');
+      expect(blankData.form.theme).toEqual({});
       const formId: string = blankData.form.id;
       const formSlug: string = blankData.form.slug;
       createdIds.push(formId);
@@ -83,10 +87,30 @@ describe('REST API routes (/api/forms/**)', () => {
       );
       expect(invalidRes.status).toBe(400);
 
-      // 4. PATCH updates form fields
+      // 4. PATCH updates form fields including theme and new block types
       const patchRes = await patchFormRoute(
         makeJsonRequest(`http://localhost/api/forms/${formId}`, 'PATCH', {
           title: 'Updated API Test Form',
+          theme: {
+            cover: 'preset:mist',
+            icon: '⚡',
+            accentColor: '#4F46E5',
+            submitLabel: 'Send now',
+          },
+          blocks: [
+            { id: 'b1', key: 'name', type: 'text', label: 'Name', required: true },
+            { id: 'b2', key: 'sep', type: 'divider', label: '' },
+            { id: 'b3', key: 'details', type: 'textarea', label: 'Details' },
+            { id: 'b4', key: 'when', type: 'date', label: 'Date' },
+            { id: 'b5', key: 'rating', type: 'rating', label: 'Rating' },
+            {
+              id: 'b6',
+              key: 'source',
+              type: 'hidden',
+              label: 'Source',
+              defaultValue: 'api-test',
+            },
+          ],
           serverScript: `function onSubmit({ values, formMeta }) {
             return { greeting: 'Hi ' + values.name, slug: formMeta.slug };
           }`,
@@ -96,6 +120,13 @@ describe('REST API routes (/api/forms/**)', () => {
       expect(patchRes.status).toBe(200);
       const patchData = await patchRes.json();
       expect(patchData.form.title).toBe('Updated API Test Form');
+      expect(patchData.form.theme).toEqual({
+        cover: 'preset:mist',
+        icon: '⚡',
+        accentColor: '#4F46E5',
+        submitLabel: 'Send now',
+      });
+      expect(patchData.form.blocks).toHaveLength(6);
 
       // 5. PUT delegates to PATCH
       const putRes = await putFormRoute(
@@ -107,6 +138,7 @@ describe('REST API routes (/api/forms/**)', () => {
       expect(putRes.status).toBe(200);
       const putData = await putRes.json();
       expect(putData.form.description).toBe('Updated via PUT');
+      expect(putData.form.theme.icon).toBe('⚡');
 
       // 6. PATCH slug conflict returns 409
       const conflictPatch = await patchFormRoute(
@@ -120,7 +152,7 @@ describe('REST API routes (/api/forms/**)', () => {
       // 7. POST submit succeeds -> 201 and stores submission
       const submitRes = await submitFormRoute(
         makeJsonRequest(`http://localhost/api/forms/${formId}/submit`, 'POST', {
-          values: { name: 'Alan Turing' },
+          values: { name: 'Alan Turing', rating: 5, source: 'api-test' },
         }),
         { params: Promise.resolve({ id: formId }) }
       );
@@ -131,11 +163,16 @@ describe('REST API routes (/api/forms/**)', () => {
         greeting: 'Hi Alan Turing',
         slug: formSlug,
       });
-      expect(submitData.submission.values).toEqual({ name: 'Alan Turing' });
+      expect(submitData.submission.values).toEqual({
+        name: 'Alan Turing',
+        rating: 5,
+        source: 'api-test',
+      });
       expect(submitData.submission.serverOutput).toEqual({
         greeting: 'Hi Alan Turing',
         slug: formSlug,
       });
+      const submissionId: string = submitData.submission.id;
 
       // 8. GET /api/forms/[id] returns form + persisted submission
       const getRes = await getFormRoute(
@@ -173,7 +210,27 @@ describe('REST API routes (/api/forms/**)', () => {
       const afterFailData = await afterFailGet.json();
       expect(afterFailData.submissions).toHaveLength(1);
 
-      // 10. DELETE removes form and returns 404 thereafter
+      // 10. DELETE submission route removes submission and returns 404 on repeat
+      const delSubRes = await deleteSubmissionRoute(
+        new Request(
+          `http://localhost/api/forms/${formId}/submissions/${submissionId}`,
+          { method: 'DELETE' }
+        ),
+        { params: Promise.resolve({ id: formId, submissionId }) }
+      );
+      expect(delSubRes.status).toBe(200);
+      expect(await delSubRes.json()).toEqual({ deleted: true });
+
+      const missingDelSub = await deleteSubmissionRoute(
+        new Request(
+          `http://localhost/api/forms/${formId}/submissions/${submissionId}`,
+          { method: 'DELETE' }
+        ),
+        { params: Promise.resolve({ id: formId, submissionId }) }
+      );
+      expect(missingDelSub.status).toBe(404);
+
+      // 11. DELETE removes form and returns 404 thereafter
       const delRes = await deleteFormRoute(
         new Request(`http://localhost/api/forms/${formId}`, {
           method: 'DELETE',
@@ -188,6 +245,96 @@ describe('REST API routes (/api/forms/**)', () => {
         { params: Promise.resolve({ id: formId }) }
       );
       expect(missingGet.status).toBe(404);
+    } finally {
+      for (const id of createdIds) {
+        await deleteFormRoute(
+          new Request(`http://localhost/api/forms/${id}`, { method: 'DELETE' }),
+          { params: Promise.resolve({ id }) }
+        );
+      }
+    }
+  });
+
+  it('supports templateId instantiation and POST /api/forms/[id]/duplicate', async () => {
+    const createdIds: string[] = [];
+
+    try {
+      // Unknown template returns 400
+      const badTemplate = await createFormRoute(
+        makeJsonRequest('http://localhost/api/forms', 'POST', {
+          templateId: 'non-existent-template',
+        })
+      );
+      expect(badTemplate.status).toBe(400);
+
+      // Instantiate saas-quote template
+      const saasRes = await createFormRoute(
+        makeJsonRequest('http://localhost/api/forms', 'POST', {
+          templateId: 'saas-quote',
+        })
+      );
+      expect(saasRes.status).toBe(201);
+      const saasData = await saasRes.json();
+      createdIds.push(saasData.form.id);
+      expect(saasData.form.title).toBe('SaaS Pricing Quote Calculator');
+      expect(saasData.form.slug).toMatch(/^saas-pricing-quote-[a-z0-9]+$/);
+      expect(saasData.form.theme).toMatchObject({
+        cover: 'preset:sky',
+        icon: '💼',
+        accentColor: '#0070D7',
+        submitLabel: 'Request quote',
+      });
+      expect(
+        saasData.form.blocks.some(
+          (b: { type: string }) => b.type === 'textarea'
+        )
+      ).toBe(true);
+
+      // Instantiate bug-triage template
+      const bugRes = await createFormRoute(
+        makeJsonRequest('http://localhost/api/forms', 'POST', {
+          templateId: 'bug-triage',
+        })
+      );
+      expect(bugRes.status).toBe(201);
+      const bugData = await bugRes.json();
+      createdIds.push(bugData.form.id);
+      expect(bugData.form.title).toBe('Bug Report & Triage Intake');
+      expect(
+        bugData.form.blocks.some((b: { type: string }) => b.type === 'rating')
+      ).toBe(true);
+      expect(
+        bugData.form.blocks.some((b: { type: string }) => b.type === 'date')
+      ).toBe(true);
+      expect(
+        bugData.form.blocks.some((b: { type: string }) => b.type === 'hidden')
+      ).toBe(true);
+
+      // Duplicate route creates a full clone with 201
+      const dupRes = await duplicateFormRoute(
+        new Request(
+          `http://localhost/api/forms/${saasData.form.id}/duplicate`,
+          { method: 'POST' }
+        ),
+        { params: Promise.resolve({ id: saasData.form.id }) }
+      );
+      expect(dupRes.status).toBe(201);
+      const dupData = await dupRes.json();
+      createdIds.push(dupData.form.id);
+      expect(dupData.form.id).not.toBe(saasData.form.id);
+      expect(dupData.form.title).toBe('SaaS Pricing Quote Calculator (Copy)');
+      expect(dupData.form.slug).not.toBe(saasData.form.slug);
+      expect(dupData.form.theme).toEqual(saasData.form.theme);
+      expect(dupData.form.blocks).toEqual(saasData.form.blocks);
+
+      // Duplicate missing form returns 404
+      const missingDup = await duplicateFormRoute(
+        new Request('http://localhost/api/forms/missing-id/duplicate', {
+          method: 'POST',
+        }),
+        { params: Promise.resolve({ id: 'missing-id' }) }
+      );
+      expect(missingDup.status).toBe(404);
     } finally {
       for (const id of createdIds) {
         await deleteFormRoute(

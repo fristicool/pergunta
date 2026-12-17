@@ -4,7 +4,7 @@ import './globals.css';
 export const metadata: Metadata = {
   title: 'ScriptForm — Programmable Form Builder',
   description:
-    'Minimalist, scriptable form builder with live expressions, client hooks, and sandboxed server-side submission handlers.',
+    'Minimalist, Tally-inspired programmable form builder with live expressions, client hooks, URL prefill, and sandboxed server-side submission handlers.',
 };
 
 export default function RootLayout({
@@ -14,7 +14,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className="min-h-screen bg-[var(--bg-page)] text-[var(--fg-primary)] antialiased">
+      <body className="min-h-screen bg-[var(--surface-canvas)] text-[var(--text-primary)] antialiased selection:bg-[rgba(0,112,215,0.14)]">
         {children}
       </body>
     </html>

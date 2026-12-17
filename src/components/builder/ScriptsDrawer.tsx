@@ -16,7 +16,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { formJsonSchema, type Block } from '@/lib/types';
+import { formJsonSchema, type Block, type FormTheme } from '@/lib/types';
 
 const CodeEditor = dynamic(
   () => import('./CodeEditor').then((mod) => mod.CodeEditor),
@@ -39,6 +39,7 @@ export interface FormDraftPayload {
   blocks: Block[];
   clientScript: string;
   serverScript: string;
+  theme: FormTheme;
 }
 
 interface ScriptsDrawerProps {
@@ -82,7 +83,7 @@ export function ScriptsDrawer({
   onSyncFromJson,
   onClose,
 }: ScriptsDrawerProps) {
-  const [showApiRef, setShowApiRef] = useState(true);
+  const [showApiRef, setShowApiRef] = useState(false);
   const [copiedJson, setCopiedJson] = useState(false);
 
   const canonicalJson = useMemo(() => JSON.stringify(draft, null, 2), [draft]);
@@ -90,7 +91,6 @@ export function ScriptsDrawer({
   const [jsonError, setJsonError] = useState<string | null>(null);
   const lastJsonSyncedCanonicalRef = useRef<string | null>(null);
 
-  // Sync canvas / script edits -> JSON editor unless the update originated from JSON editor
   useEffect(() => {
     if (lastJsonSyncedCanonicalRef.current === canonicalJson) {
       lastJsonSyncedCanonicalRef.current = null;
@@ -132,6 +132,7 @@ export function ScriptsDrawer({
       blocks: validated.data.blocks,
       clientScript: validated.data.clientScript ?? draft.clientScript,
       serverScript: validated.data.serverScript ?? draft.serverScript,
+      theme: validated.data.theme ?? draft.theme,
     };
 
     lastJsonSyncedCanonicalRef.current = JSON.stringify(nextPayload, null, 2);
@@ -145,7 +146,7 @@ export function ScriptsDrawer({
       setCopiedJson(true);
       setTimeout(() => setCopiedJson(false), 1800);
     } catch {
-      // Fallback ignored if clipboard is unavailable
+      // Clipboard unavailable
     }
   };
 
@@ -161,24 +162,24 @@ export function ScriptsDrawer({
   return (
     <section
       aria-label="Scripts and JSON schema drawer"
-      className="flex h-full w-full flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-page)]"
+      className="flex h-full w-full flex-col border-l border-[#EBEBEA] bg-white"
     >
-      {/* Drawer Header & Tabs */}
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2">
+      {/* Monochrome Tally Header Tabs */}
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#EBEBEA] bg-white px-3">
         <div
           role="tablist"
           aria-label="Script editor tabs"
-          className="flex items-center gap-1"
+          className="flex h-full items-center gap-4"
         >
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === 'client'}
             onClick={() => onTabChange('client')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+            className={`inline-flex h-full items-center gap-1.5 border-b-2 text-[12px] transition-colors ${
               activeTab === 'client'
-                ? 'bg-[var(--bg-page)] text-[var(--fg-primary)] shadow-xs ring-1 ring-[var(--border-subtle)]'
-                : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--fg-primary)]'
+                ? 'border-[#191919] font-medium text-[#37352F]'
+                : 'border-transparent text-[#787774] hover:text-[#37352F]'
             }`}
           >
             <Code2 className="h-3.5 w-3.5" />
@@ -190,10 +191,10 @@ export function ScriptsDrawer({
             role="tab"
             aria-selected={activeTab === 'server'}
             onClick={() => onTabChange('server')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+            className={`inline-flex h-full items-center gap-1.5 border-b-2 text-[12px] transition-colors ${
               activeTab === 'server'
-                ? 'bg-[var(--bg-page)] text-[var(--fg-primary)] shadow-xs ring-1 ring-[var(--border-subtle)]'
-                : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--fg-primary)]'
+                ? 'border-[#191919] font-medium text-[#37352F]'
+                : 'border-transparent text-[#787774] hover:text-[#37352F]'
             }`}
           >
             <Server className="h-3.5 w-3.5" />
@@ -205,17 +206,17 @@ export function ScriptsDrawer({
             role="tab"
             aria-selected={activeTab === 'json'}
             onClick={() => onTabChange('json')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+            className={`inline-flex h-full items-center gap-1.5 border-b-2 text-[12px] transition-colors ${
               activeTab === 'json'
-                ? 'bg-[var(--bg-page)] text-[var(--fg-primary)] shadow-xs ring-1 ring-[var(--border-subtle)]'
-                : 'text-[var(--fg-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--fg-primary)]'
+                ? 'border-[#191919] font-medium text-[#37352F]'
+                : 'border-transparent text-[#787774] hover:text-[#37352F]'
             }`}
           >
             <Braces className="h-3.5 w-3.5" />
             <span>JSON Sync</span>
             {jsonError && (
               <span
-                className="h-1.5 w-1.5 rounded-full bg-[var(--danger)]"
+                className="h-1.5 w-1.5 rounded-full bg-[#D44C47]"
                 title="JSON has validation errors"
               />
             )}
@@ -225,37 +226,37 @@ export function ScriptsDrawer({
         <button
           type="button"
           onClick={onClose}
-          title="Close scripts drawer"
+          title="Close scripts"
           aria-label="Close scripts drawer"
-          className="rounded-md p-1.5 text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-muted)] hover:text-[var(--fg-primary)]"
+          className="rounded-md p-1 text-[#9B9A97] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F]"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
-      {/* Sub-header toolbar per tab */}
+      {/* Sub-header toolbar */}
       {activeTab === 'client' && (
-        <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-page)] px-3.5 py-2">
+        <div className="border-b border-[#EBEBEA] bg-[#FBFBFB] px-3 py-1.5">
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => setShowApiRef((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#787774] hover:text-[#37352F]"
             >
               {showApiRef ? (
                 <ChevronDown className="h-3.5 w-3.5" />
               ) : (
                 <ChevronRight className="h-3.5 w-3.5" />
               )}
-              <BookOpen className="h-3.5 w-3.5" />
-              Client Hooks API
+              <BookOpen className="h-3 w-3" />
+              API Reference
             </button>
 
             {draft.clientScript.trim().length === 0 && (
               <button
                 type="button"
                 onClick={() => onClientScriptChange(CLIENT_STARTER_TEMPLATE)}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--fg-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--fg-primary)]"
+                className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#787774] hover:text-[#37352F]"
               >
                 <Sparkles className="h-3 w-3" />
                 Insert starter
@@ -264,37 +265,19 @@ export function ScriptsDrawer({
           </div>
 
           {showApiRef && (
-            <div className="mt-2 space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-[11px] text-[var(--fg-secondary)]">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="font-semibold text-[var(--fg-primary)]">
-                  Hooks:
-                </span>
-                <code className="rounded bg-[var(--bg-page)] px-1 py-0.5 text-[10.5px]">
-                  onLoad(form)
-                </code>
-                <code className="rounded bg-[var(--bg-page)] px-1 py-0.5 text-[10.5px]">
-                  onChange(fieldKey, value, form)
-                </code>
-                <code className="rounded bg-[var(--bg-page)] px-1 py-0.5 text-[10.5px]">
-                  onBeforeSubmit(form)
-                </code>
+            <div className="mt-2 space-y-1 border-t border-[#EBEBEA] pt-2 text-[11px] text-[#787774]">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="font-medium text-[#37352F]">Hooks:</span>
+                <code>onLoad(form)</code>
+                <code>onChange(key, value, form)</code>
+                <code>onBeforeSubmit(form)</code>
               </div>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="font-semibold text-[var(--fg-primary)]">
-                  API:
-                </span>
-                <code className="rounded bg-[var(--bg-page)] px-1 py-0.5 text-[10.5px]">
-                  form.values
-                </code>
-                <code className="rounded bg-[var(--bg-page)] px-1 py-0.5 text-[10.5px]">
-                  form.setValue(key, val)
-                </code>
-                <code className="rounded bg-[var(--bg-page)] px-1 py-0.5 text-[10.5px]">
-                  form.setOptions(key, opts)
-                </code>
-                <code className="rounded bg-[var(--bg-page)] px-1 py-0.5 text-[10.5px]">
-                  form.setError(key, msg | null)
-                </code>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="font-medium text-[#37352F]">Form:</span>
+                <code>form.values</code>
+                <code>form.setValue(k, v)</code>
+                <code>form.setOptions(k, opts)</code>
+                <code>form.setError(k, msg)</code>
               </div>
             </div>
           )}
@@ -302,27 +285,27 @@ export function ScriptsDrawer({
       )}
 
       {activeTab === 'server' && (
-        <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-page)] px-3.5 py-2">
+        <div className="border-b border-[#EBEBEA] bg-[#FBFBFB] px-3 py-1.5">
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => setShowApiRef((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-secondary)] hover:text-[var(--fg-primary)]"
+              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#787774] hover:text-[#37352F]"
             >
               {showApiRef ? (
                 <ChevronDown className="h-3.5 w-3.5" />
               ) : (
                 <ChevronRight className="h-3.5 w-3.5" />
               )}
-              <BookOpen className="h-3.5 w-3.5" />
-              Server Handler API
+              <BookOpen className="h-3 w-3" />
+              API Reference
             </button>
 
             {draft.serverScript.trim().length === 0 && (
               <button
                 type="button"
                 onClick={() => onServerScriptChange(SERVER_STARTER_TEMPLATE)}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--fg-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--fg-primary)]"
+                className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#787774] hover:text-[#37352F]"
               >
                 <Sparkles className="h-3 w-3" />
                 Insert starter
@@ -331,17 +314,13 @@ export function ScriptsDrawer({
           </div>
 
           {showApiRef && (
-            <div className="mt-2 space-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-[11px] text-[var(--fg-secondary)]">
-              <div>
-                <code className="rounded bg-[var(--bg-page)] px-1.5 py-0.5 text-[10.5px] text-[var(--fg-primary)]">
-                  {'function onSubmit({ values, formMeta }) { return { ... }; }'}
-                </code>
-              </div>
-              <p className="text-[11px] text-[var(--fg-muted)]">
-                Executes in an isolated Node VM sandbox (2000ms timeout, no{' '}
-                <code>fs</code>/<code>process</code>/<code>fetch</code>).
-                Returned JSON is saved with the submission and shown on the
-                Thank You screen.
+            <div className="mt-2 space-y-1 border-t border-[#EBEBEA] pt-2 text-[11px] text-[#787774]">
+              <code className="block text-[#37352F]">
+                {'function onSubmit({ values, formMeta }) { return { ... }; }'}
+              </code>
+              <p className="text-[#9B9A97]">
+                Runs in an isolated Node VM (2000ms timeout). Returned JSON is
+                stored with the submission and rendered on the Thank You screen.
               </p>
             </div>
           )}
@@ -349,17 +328,17 @@ export function ScriptsDrawer({
       )}
 
       {activeTab === 'json' && (
-        <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-page)] px-3.5 py-2">
+        <div className="border-b border-[#EBEBEA] bg-[#FBFBFB] px-3 py-1.5">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="text-[11.5px]">
               {jsonError ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--danger-border)] bg-[var(--danger-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--danger)]">
+                <span className="inline-flex items-center gap-1 font-medium text-[#D44C47]">
                   <AlertCircle className="h-3 w-3" />
                   Invalid JSON
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--success-border)] bg-[var(--success-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--success)]">
-                  <Check className="h-3 w-3" />
+                <span className="inline-flex items-center gap-1 text-[#787774]">
+                  <Check className="h-3 w-3 text-[#0F766E]" />
                   Synced with canvas
                 </span>
               )}
@@ -370,25 +349,25 @@ export function ScriptsDrawer({
                 type="button"
                 onClick={handleFormatJson}
                 disabled={Boolean(jsonError)}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--fg-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--fg-primary)] disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#787774] hover:text-[#37352F] disabled:opacity-40"
               >
                 <Wand2 className="h-3 w-3" />
                 Format
               </button>
               <button
                 type="button"
-                onClick={handleCopyJson}
-                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--fg-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--fg-primary)]"
+                onClick={() => void handleCopyJson()}
+                className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#787774] hover:text-[#37352F]"
               >
                 {copiedJson ? (
                   <>
-                    <Check className="h-3 w-3 text-[var(--success)]" />
+                    <Check className="h-3 w-3 text-[#0F766E]" />
                     Copied
                   </>
                 ) : (
                   <>
                     <Copy className="h-3 w-3" />
-                    Copy JSON
+                    Copy
                   </>
                 )}
               </button>
@@ -398,10 +377,10 @@ export function ScriptsDrawer({
           {jsonError && (
             <div
               role="alert"
-              className="mt-2 flex items-start gap-2 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-2.5 py-2 text-xs text-[var(--danger)]"
+              className="mt-2 flex items-start gap-1.5 rounded-md border border-[#F5C2C2] bg-[#FDF2F2] px-2.5 py-1.5 text-[11px] text-[#D44C47]"
             >
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span className="break-words font-mono text-[11px]">
+              <span className="whitespace-pre-wrap break-words font-mono">
                 {jsonError}
               </span>
             </div>

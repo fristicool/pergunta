@@ -5,21 +5,21 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
-  ArrowLeft,
-  Check,
+  ArrowRight,
   Code2,
-  ExternalLink,
+  Eye,
   Loader2,
-  Play,
   Plus,
-  Save,
-  SlidersHorizontal,
 } from 'lucide-react';
 import {
+  DEFAULT_ACCENT_COLOR,
+  DEFAULT_SUBMIT_LABEL,
   SLUG_REGEX,
   type Block,
   type BlockType,
   type FormRecord,
+  type FormTheme,
+  type SubmissionRecord,
 } from '@/lib/types';
 import {
   createNewBlock,
@@ -30,14 +30,35 @@ import {
 import { BlockCard, type SelectionState } from './BlockCard';
 import { BlockInspector } from './BlockInspector';
 import {
+  CoverBanner,
+  HeaderCustomizer,
+  type HeaderPopover,
+} from './HeaderCustomizer';
+import { ResponsesTab } from './ResponsesTab';
+import {
   ScriptsDrawer,
   type FormDraftPayload,
   type ScriptTab,
 } from './ScriptsDrawer';
+import { ShareTab } from './ShareTab';
 import { SlashCommandMenu } from './SlashCommandMenu';
+
+export type BuilderTab = 'build' | 'responses' | 'share';
 
 interface FormBuilderProps {
   initialForm: FormRecord;
+  initialSubmissions: SubmissionRecord[];
+  initialTab?: BuilderTab;
+}
+
+function normalizeTheme(theme?: FormTheme): FormTheme {
+  if (!theme || typeof theme !== 'object') return {};
+  const out: FormTheme = {};
+  if (theme.cover) out.cover = theme.cover;
+  if (theme.icon) out.icon = theme.icon;
+  if (theme.accentColor) out.accentColor = theme.accentColor;
+  if (theme.submitLabel) out.submitLabel = theme.submitLabel;
+  return out;
 }
 
 function serializeDraft(draft: FormDraftPayload): string {
@@ -48,18 +69,32 @@ function serializeDraft(draft: FormDraftPayload): string {
     blocks: draft.blocks,
     clientScript: draft.clientScript,
     serverScript: draft.serverScript,
+    theme: normalizeTheme(draft.theme),
   });
 }
 
-export function FormBuilder({ initialForm }: FormBuilderProps) {
+export function FormBuilder({
+  initialForm,
+  initialSubmissions,
+  initialTab = 'build',
+}: FormBuilderProps) {
   const router = useRouter();
 
+  const [activeTab, setActiveTab] = useState<BuilderTab>(initialTab);
+  const [submissions, setSubmissions] =
+    useState<SubmissionRecord[]>(initialSubmissions);
+
+  // Core editable form state
   const [title, setTitle] = useState(initialForm.title);
   const [slug, setSlug] = useState(initialForm.slug);
   const [description, setDescription] = useState(initialForm.description);
   const [blocks, setBlocks] = useState<Block[]>(initialForm.blocks);
   const [clientScript, setClientScript] = useState(initialForm.clientScript);
   const [serverScript, setServerScript] = useState(initialForm.serverScript);
+  const [theme, setTheme] = useState<FormTheme>(() =>
+    normalizeTheme(initialForm.theme)
+  );
+  const [savedSlug, setSavedSlug] = useState(initialForm.slug);
 
   const initialSnapshot = useMemo(
     () =>
@@ -70,20 +105,33 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
         blocks: initialForm.blocks,
         clientScript: initialForm.clientScript,
         serverScript: initialForm.serverScript,
+        theme: normalizeTheme(initialForm.theme),
       }),
     [initialForm]
   );
 
   const [savedSnapshot, setSavedSnapshot] = useState(initialSnapshot);
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'error'>('idle');
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'error'>(
+    'idle'
+  );
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isPreviewing, setIsPreviewing] = useState(false);
 
+  // Contextual UI state
   const [selection, setSelection] = useState<SelectionState | null>(null);
+  const [isInspectorOpen, setIsInspectorOpen] = useState(false);
   const [isScriptsOpen, setIsScriptsOpen] = useState(false);
   const [activeScriptTab, setActiveScriptTab] = useState<ScriptTab>('client');
+  const [headerPopover, setHeaderPopover] = useState<HeaderPopover>(null);
 
-  // Bottom Notion-style slash command line + "+ Add Block" button
+  // HTML5 Drag-and-Drop state
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dropTarget, setDropTarget] = useState<{
+    index: number;
+    position: 'before' | 'after';
+  } | null>(null);
+
+  // Bottom Notion-style slash command line
   const [bottomCmd, setBottomCmd] = useState('');
   const [bottomMenuOpen, setBottomMenuOpen] = useState(false);
   const [bottomMenuIndex, setBottomMenuIndex] = useState(0);
@@ -98,17 +146,17 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
       blocks,
       clientScript,
       serverScript,
+      theme: normalizeTheme(theme),
     }),
-    [title, slug, description, blocks, clientScript, serverScript]
+    [title, slug, description, blocks, clientScript, serverScript, theme]
   );
 
   const currentSnapshot = useMemo(() => serializeDraft(draft), [draft]);
   const hasUnsavedChanges = currentSnapshot !== savedSnapshot;
-  const isSlugValid = SLUG_REGEX.test(slug.trim());
+  const hasUnsavedSlug = slug.trim() !== savedSlug;
   const hasScripts =
     clientScript.trim().length > 0 || serverScript.trim().length > 0;
 
-  // Reset error status automatically when user edits after an error
   useEffect(() => {
     if (saveState === 'error') {
       setSaveState('idle');
@@ -117,9 +165,23 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentSnapshot]);
 
+  const switchTab = (next: BuilderTab) => {
+    setActiveTab(next);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (next === 'build') {
+        url.searchParams.delete('tab');
+      } else {
+        url.searchParams.set('tab', next);
+      }
+      window.history.replaceState(null, '', url.toString());
+    }
+  };
+
   const handleSave = useCallback(async (): Promise<FormRecord | null> => {
     const trimmedTitle = title.trim();
     const trimmedSlug = slug.trim();
+    const cleanedTheme = normalizeTheme(theme);
 
     if (!trimmedTitle) {
       setSaveState('error');
@@ -147,6 +209,7 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
           blocks,
           clientScript,
           serverScript,
+          theme: cleanedTheme,
         }),
       });
 
@@ -162,12 +225,15 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
       }
 
       const saved = data.form;
+      const savedTheme = normalizeTheme(saved.theme);
       setTitle(saved.title);
       setSlug(saved.slug);
+      setSavedSlug(saved.slug);
       setDescription(saved.description);
       setBlocks(saved.blocks);
       setClientScript(saved.clientScript);
       setServerScript(saved.serverScript);
+      setTheme(savedTheme);
 
       setSavedSnapshot(
         serializeDraft({
@@ -177,6 +243,7 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
           blocks: saved.blocks,
           clientScript: saved.clientScript,
           serverScript: saved.serverScript,
+          theme: savedTheme,
         })
       );
       setSaveState('idle');
@@ -197,6 +264,7 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
     blocks,
     clientScript,
     serverScript,
+    theme,
   ]);
 
   // Cmd/Ctrl+S keyboard shortcut
@@ -233,6 +301,44 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
     }
   };
 
+  // Selection & Settings Panel orchestration
+  const handleSelectForFocus = useCallback((next: SelectionState) => {
+    setSelection(next);
+  }, []);
+
+  const handleToggleSettings = useCallback((target: SelectionState) => {
+    setIsScriptsOpen(false);
+    setSelection((prev) => {
+      const same =
+        prev?.blockId === target.blockId && prev?.childId === target.childId;
+      if (same && isInspectorOpen) {
+        setIsInspectorOpen(false);
+        return prev;
+      }
+      setIsInspectorOpen(true);
+      return target;
+    });
+  }, [isInspectorOpen]);
+
+  const handleOpenChildSettings = useCallback(
+    (repeaterId: string, childId: string) => {
+      setIsScriptsOpen(false);
+      setSelection({ blockId: repeaterId, childId });
+      setIsInspectorOpen(true);
+    },
+    []
+  );
+
+  const handleToggleScripts = () => {
+    setIsScriptsOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsInspectorOpen(false);
+      }
+      return next;
+    });
+  };
+
   // Block mutations
   const handleInsertBlock = (type: BlockType) => {
     const newBlock = createNewBlock(type, blocks);
@@ -242,6 +348,19 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
     setBottomMenuOpen(false);
     setBottomMenuIndex(0);
   };
+
+  const handleInsertBelow = useCallback(
+    (index: number, type: BlockType) => {
+      const newBlock = createNewBlock(type, blocks);
+      setBlocks((prev) => {
+        const next = [...prev];
+        next.splice(index + 1, 0, newBlock);
+        return next;
+      });
+      setSelection({ blockId: newBlock.id });
+    },
+    [blocks]
+  );
 
   const handleUpdateBlock = useCallback(
     (blockId: string, updater: (prev: Block) => Block) => {
@@ -292,7 +411,59 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
 
   const handleDeleteBlock = useCallback((blockId: string) => {
     setBlocks((prev) => prev.filter((b) => b.id !== blockId));
-    setSelection((prev) => (prev?.blockId === blockId ? null : prev));
+    setSelection((prev) => {
+      if (prev?.blockId === blockId) {
+        setIsInspectorOpen(false);
+        return null;
+      }
+      return prev;
+    });
+  }, []);
+
+  // Drag-and-drop handlers
+  const handleDragStart = useCallback((index: number) => {
+    setDragIndex(index);
+  }, []);
+
+  const handleDragOver = useCallback(
+    (index: number, position: 'before' | 'after') => {
+      if (dragIndex === null) return;
+      if (
+        dropTarget &&
+        dropTarget.index === index &&
+        dropTarget.position === position
+      ) {
+        return;
+      }
+      setDropTarget({ index, position });
+    },
+    [dragIndex, dropTarget]
+  );
+
+  const handleDrop = useCallback(
+    (targetIndex: number, position: 'before' | 'after') => {
+      if (dragIndex === null) return;
+      setBlocks((prev) => {
+        if (dragIndex < 0 || dragIndex >= prev.length) return prev;
+        let insertAt = position === 'before' ? targetIndex : targetIndex + 1;
+        if (dragIndex < insertAt) {
+          insertAt -= 1;
+        }
+        if (insertAt === dragIndex) return prev;
+        const next = [...prev];
+        const [moved] = next.splice(dragIndex, 1);
+        next.splice(insertAt, 0, moved);
+        return next;
+      });
+      setDragIndex(null);
+      setDropTarget(null);
+    },
+    [dragIndex]
+  );
+
+  const handleDragEnd = useCallback(() => {
+    setDragIndex(null);
+    setDropTarget(null);
   }, []);
 
   // Repeater child mutations
@@ -315,6 +486,27 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
       setSelection({ blockId: repeaterId, childId: newChild.id });
     },
     [blocks]
+  );
+
+  const handleUpdateRepeaterChild = useCallback(
+    (
+      repeaterId: string,
+      childId: string,
+      updater: (prev: Block) => Block
+    ) => {
+      setBlocks((prev) =>
+        prev.map((block) => {
+          if (block.id !== repeaterId) return block;
+          return {
+            ...block,
+            children: (block.children ?? []).map((child) =>
+              child.id === childId ? updater(child) : child
+            ),
+          };
+        })
+      );
+    },
+    []
   );
 
   const handleMoveRepeaterChild = useCallback(
@@ -362,9 +554,10 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
     setBlocks(next.blocks);
     setClientScript(next.clientScript);
     setServerScript(next.serverScript);
+    setTheme(normalizeTheme(next.theme));
   }, []);
 
-  // Resolve active inspector target (top-level block OR repeater child)
+  // Resolve active inspector target
   const inspectorTarget = useMemo(() => {
     if (!selection) {
       return { block: null, parentRepeater: null, siblingKeys: [] as string[] };
@@ -404,23 +597,16 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
     (updater: (prev: Block) => Block) => {
       if (!selection) return;
       if (selection.childId) {
-        const { blockId, childId } = selection;
-        setBlocks((prev) =>
-          prev.map((block) => {
-            if (block.id !== blockId) return block;
-            return {
-              ...block,
-              children: (block.children ?? []).map((child) =>
-                child.id === childId ? updater(child) : child
-              ),
-            };
-          })
+        handleUpdateRepeaterChild(
+          selection.blockId,
+          selection.childId,
+          updater
         );
       } else {
         handleUpdateBlock(selection.blockId, updater);
       }
     },
-    [selection, handleUpdateBlock]
+    [selection, handleUpdateBlock, handleUpdateRepeaterChild]
   );
 
   const handleInspectorDelete = useCallback(() => {
@@ -432,7 +618,7 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
     }
   }, [selection, handleDeleteBlock, handleDeleteRepeaterChild]);
 
-  // Bottom slash command line handlers
+  // Bottom slash command handlers
   const bottomSlashQuery = bottomCmd.startsWith('/')
     ? bottomCmd.slice(1)
     : bottomCmd;
@@ -454,7 +640,6 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
     if (!bottomMenuOpen) {
       if (e.key === 'Enter' && bottomCmd.trim().length > 0) {
         e.preventDefault();
-        // Create a paragraph block with typed text if user didn't use '/'
         const newPara = createNewBlock('paragraph', blocks);
         newPara.label = bottomCmd.trim();
         setBlocks((prev) => [...prev, newPara]);
@@ -498,329 +683,396 @@ export function FormBuilder({ initialForm }: FormBuilderProps) {
     }, 0);
   };
 
+  const accentColor = theme.accentColor || DEFAULT_ACCENT_COLOR;
+  const submitLabel = theme.submitLabel?.trim() || DEFAULT_SUBMIT_LABEL;
+
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[var(--bg-page)]">
-      {/* Top Bar */}
-      <header className="z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-page)] px-4">
-        {/* Left: Back + Slug badge */}
-        <div className="flex min-w-0 items-center gap-3">
+    <div className="flex h-screen flex-col overflow-hidden bg-white">
+      {/* Tally Top Navigation Bar */}
+      <header className="z-30 flex h-12 shrink-0 items-center justify-between gap-3 border-b border-[#EBEBEA] bg-white px-4">
+        {/* Left: Breadcrumb */}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px]">
           <Link
             href="/"
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-[var(--fg-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--fg-primary)]"
+            className="shrink-0 text-[#787774] transition-colors hover:text-[#37352F]"
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Dashboard</span>
+            My Forms
           </Link>
-
-          <span className="h-4 w-px bg-[var(--border-subtle)]" />
-
-          {/* Editable slug badge */}
-          <div
-            className={`flex min-w-0 items-center rounded-lg border bg-[var(--bg-subtle)] px-2 py-1 transition-colors ${
-              isSlugValid
-                ? 'border-[var(--border-subtle)] focus-within:border-[var(--fg-primary)] focus-within:bg-[var(--bg-page)]'
-                : 'border-[var(--danger)] bg-[var(--danger-bg)]'
-            }`}
-          >
-            <span className="select-none font-mono text-xs text-[var(--fg-muted)]">
-              /f/
-            </span>
-            <input
-              type="text"
-              aria-label="Form slug"
-              value={slug}
-              onChange={(e) => setSlug(e.target.value)}
-              placeholder="my-form-slug"
-              className="w-36 min-w-0 bg-transparent font-mono text-xs text-[var(--fg-primary)] focus:outline-none sm:w-52"
-            />
-          </div>
+          <span className="select-none text-[#DFDFDE]">/</span>
+          <input
+            type="text"
+            aria-label="Form title breadcrumb"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Untitled form"
+            className="min-w-0 max-w-[180px] truncate rounded px-1 py-0.5 font-medium text-[#37352F] placeholder:text-[#9B9A97] hover:bg-[#F5F5F4] focus:bg-[#F5F5F4] focus:outline-none sm:max-w-[240px]"
+          />
         </div>
 
-        {/* Right: Save Status + Actions */}
-        <div className="flex shrink-0 items-center gap-2">
-          {/* Save status indicator */}
+        {/* Center: 3-Tab Switcher (Build | Responses | Share) */}
+        <nav
+          aria-label="Form sections"
+          className="flex h-full shrink-0 items-center gap-5 sm:gap-6"
+        >
+          <button
+            type="button"
+            onClick={() => switchTab('build')}
+            className={`inline-flex h-full items-center border-b-2 text-[13px] transition-colors ${
+              activeTab === 'build'
+                ? 'border-[#191919] font-medium text-[#37352F]'
+                : 'border-transparent text-[#787774] hover:text-[#37352F]'
+            }`}
+          >
+            Build
+          </button>
+
+          <button
+            type="button"
+            onClick={() => switchTab('responses')}
+            className={`inline-flex h-full items-center gap-1.5 border-b-2 text-[13px] transition-colors ${
+              activeTab === 'responses'
+                ? 'border-[#191919] font-medium text-[#37352F]'
+                : 'border-transparent text-[#787774] hover:text-[#37352F]'
+            }`}
+          >
+            <span>Responses</span>
+            <span className="text-[11.5px] tabular-nums text-[#9B9A97]">
+              {submissions.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => switchTab('share')}
+            className={`inline-flex h-full items-center border-b-2 text-[13px] transition-colors ${
+              activeTab === 'share'
+                ? 'border-[#191919] font-medium text-[#37352F]'
+                : 'border-transparent text-[#787774] hover:text-[#37352F]'
+            }`}
+          >
+            Share
+          </button>
+        </nav>
+
+        {/* Right: Quiet Save Status + Scripts + Preview + Save */}
+        <div className="flex flex-1 items-center justify-end gap-2">
+          {/* Save status */}
           <div
             aria-live="polite"
-            className="hidden items-center gap-1.5 text-xs md:flex"
+            className="hidden items-center text-[12px] lg:flex"
           >
             {saveState === 'saving' && (
-              <span className="inline-flex items-center gap-1.5 text-[var(--fg-muted)]">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span className="inline-flex items-center gap-1 text-[#9B9A97]">
+                <Loader2 className="h-3 w-3 animate-spin" />
                 Saving...
               </span>
             )}
             {saveState === 'error' && (
               <span
                 title={saveError ?? 'Save failed'}
-                className="inline-flex max-w-[200px] items-center gap-1 truncate rounded-md bg-[var(--danger-bg)] px-2 py-0.5 text-[var(--danger)]"
+                className="inline-flex max-w-[160px] items-center gap-1 truncate text-[#D44C47]"
               >
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{saveError ?? 'Save error'}</span>
+                <span className="truncate">{saveError ?? 'Error'}</span>
               </span>
             )}
             {saveState === 'idle' && hasUnsavedChanges && (
-              <span className="inline-flex items-center gap-1.5 text-amber-700">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                Unsaved changes
-              </span>
+              <span className="text-[#9B9A97]">Unsaved</span>
             )}
             {saveState === 'idle' && !hasUnsavedChanges && (
-              <span className="inline-flex items-center gap-1 text-[var(--fg-muted)]">
-                <Check className="h-3.5 w-3.5 text-[var(--success)]" />
-                Saved
-              </span>
+              <span className="text-[#9B9A97]">Saved</span>
             )}
           </div>
 
-          {/* Save button */}
+          {/* </> Scripts toggle (usable in Build tab) */}
+          {activeTab === 'build' && (
+            <button
+              type="button"
+              onClick={handleToggleScripts}
+              aria-pressed={isScriptsOpen}
+              title="Toggle client.js, onSubmit.js & JSON Sync"
+              className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[13px] transition-colors ${
+                isScriptsOpen
+                  ? 'border-[#191919] bg-[#F5F5F4] font-medium text-[#37352F]'
+                  : 'border-[#EBEBEA] bg-white text-[#37352F] hover:bg-[#F5F5F4]'
+              }`}
+            >
+              <Code2 className="h-3.5 w-3.5 text-[#787774]" />
+              <span className="hidden sm:inline">Scripts</span>
+              {hasScripts && (
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-[#0F766E]"
+                  title="Form has custom scripts"
+                />
+              )}
+            </button>
+          )}
+
+          {/* Preview button */}
+          <button
+            type="button"
+            onClick={() => void handlePreview()}
+            disabled={isPreviewing || saveState === 'saving'}
+            title="Save and open live preview with DevTools"
+            className="inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[13px] text-[#787774] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F] disabled:opacity-50"
+          >
+            {isPreviewing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Eye className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden sm:inline">Preview</span>
+          </button>
+
+          {/* Primary Save button */}
           <button
             type="button"
             onClick={() => void handleSave()}
             disabled={saveState === 'saving'}
             title="Save changes (Cmd/Ctrl+S)"
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-60 ${
-              hasUnsavedChanges
-                ? 'border-[var(--fg-primary)] bg-[var(--fg-primary)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-page)] text-[var(--fg-primary)] hover:bg-[var(--bg-subtle)]'
-            }`}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[#191919] px-3 text-[13px] font-medium text-white transition-colors hover:bg-[#2F2F2E] disabled:opacity-60"
           >
-            <Save className="h-3.5 w-3.5" />
+            {saveState === 'saving' ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : null}
             <span>Save</span>
           </button>
-
-          {/* </> Scripts Drawer Toggle */}
-          <button
-            type="button"
-            onClick={() => setIsScriptsOpen((prev) => !prev)}
-            aria-pressed={isScriptsOpen}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-              isScriptsOpen
-                ? 'border-[var(--fg-primary)] bg-[var(--fg-primary)] text-[var(--accent-fg)]'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-page)] text-[var(--fg-primary)] hover:bg-[var(--bg-subtle)]'
-            }`}
-          >
-            <Code2 className="h-3.5 w-3.5" />
-            <span>Scripts</span>
-            {hasScripts && !isScriptsOpen && (
-              <span
-                className="h-1.5 w-1.5 rounded-full bg-emerald-500"
-                title="Form contains custom scripts"
-              />
-            )}
-          </button>
-
-          {/* Preview button (saves unsaved changes first, then opens /f/[slug]?debug=1) */}
-          <div className="flex items-center">
-            <button
-              type="button"
-              onClick={() => void handlePreview()}
-              disabled={isPreviewing || saveState === 'saving'}
-              className="inline-flex items-center gap-1.5 rounded-l-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--fg-primary)] transition-colors hover:bg-[var(--bg-muted)] disabled:opacity-60"
-            >
-              {isPreviewing ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Play className="h-3.5 w-3.5" />
-              )}
-              <span>Preview</span>
-            </button>
-            <Link
-              href={`/f/${encodeURIComponent(slug.trim() || initialForm.slug)}?debug=1`}
-              target="_blank"
-              rel="noreferrer"
-              title="Open live preview with DevTools in new tab"
-              aria-label="Open live preview in new tab"
-              className="inline-flex items-center rounded-r-lg border border-l-0 border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-1.5 text-[var(--fg-secondary)] transition-colors hover:bg-[var(--bg-muted)] hover:text-[var(--fg-primary)]"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-            </Link>
-          </div>
         </div>
       </header>
 
-      {/* Mobile error banner if save failed */}
+      {/* Error banner on narrow screens */}
       {saveState === 'error' && saveError && (
         <div
           role="alert"
-          className="flex items-center gap-2 border-b border-[var(--danger-border)] bg-[var(--danger-bg)] px-4 py-2 text-xs text-[var(--danger)] md:hidden"
+          className="flex items-center gap-2 border-b border-[#F5C2C2] bg-[#FDF2F2] px-4 py-1.5 text-[12px] text-[#D44C47] lg:hidden"
         >
           <AlertCircle className="h-3.5 w-3.5 shrink-0" />
           <span>{saveError}</span>
         </div>
       )}
 
-      {/* Main Split Workspace */}
+      {/* Workspace Body */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Document Canvas */}
-        <main
-          onClick={() => setSelection(null)}
-          className="min-w-0 flex-1 overflow-y-auto bg-[var(--bg-page)]"
-        >
-          <div className="mx-auto max-w-2xl px-6 pb-40 pt-10 sm:px-10 sm:pt-12">
-            {/* Inline editable Form Title & Description */}
-            <div onClick={(e) => e.stopPropagation()} className="mb-8 space-y-2">
-              <input
-                type="text"
-                aria-label="Form title"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Untitled Form"
-                className="w-full bg-transparent text-3xl font-bold tracking-tight text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)]/50 focus:outline-none sm:text-4xl"
-              />
-              <textarea
-                aria-label="Form description"
-                rows={2}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Add a brief description for respondents (optional)..."
-                className="w-full resize-none bg-transparent text-sm leading-relaxed text-[var(--fg-secondary)] placeholder:text-[var(--fg-muted)]/60 focus:outline-none"
-              />
-            </div>
-
-            <div className="mb-6 border-t border-[var(--border-subtle)]" />
-
-            {/* Interactive Block List */}
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="space-y-2.5"
+        {activeTab === 'build' && (
+          <>
+            {/* Pure White Document Canvas */}
+            <main
+              onClick={() => {
+                if (headerPopover) setHeaderPopover(null);
+              }}
+              className="min-w-0 flex-1 overflow-y-auto bg-white"
             >
-              {blocks.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/50 px-6 py-10 text-center">
-                  <p className="text-sm font-medium text-[var(--fg-primary)]">
-                    Your form canvas is empty
-                  </p>
-                  <p className="mt-1 text-xs text-[var(--fg-muted)]">
-                    Type <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--bg-page)] px-1.5 py-0.5 font-mono text-[11px]">/</kbd> below or click{' '}
-                    <span className="font-medium text-[var(--fg-secondary)]">
-                      + Add Block
-                    </span>{' '}
-                    to start building.
-                  </p>
-                </div>
-              ) : (
-                blocks.map((block, idx) => (
-                  <BlockCard
-                    key={block.id}
-                    block={block}
-                    index={idx}
-                    totalBlocks={blocks.length}
-                    selection={selection}
-                    onSelect={setSelection}
-                    onUpdate={handleUpdateBlock}
-                    onConvertBlock={handleConvertBlock}
-                    onMove={handleMoveBlock}
-                    onDuplicate={handleDuplicateBlock}
-                    onDelete={handleDeleteBlock}
-                    onAddRepeaterChild={handleAddRepeaterChild}
-                    onMoveRepeaterChild={handleMoveRepeaterChild}
-                    onDeleteRepeaterChild={handleDeleteRepeaterChild}
+              {/* Full-width Cover Strip */}
+              <CoverBanner
+                cover={theme.cover}
+                onChangeCover={() => setHeaderPopover('cover')}
+                onRemoveCover={() =>
+                  setTheme((prev) => ({ ...prev, cover: undefined }))
+                }
+              />
+
+              {/* Centered Document Column (extra left room on md+ for hover gutter) */}
+              <div className="mx-auto max-w-[688px] px-6 pb-28 pt-8 md:pl-20 md:pr-6">
+                {/* Cover, Icon & Customize Ghost Toolbar */}
+                <div onClick={(e) => e.stopPropagation()}>
+                  <HeaderCustomizer
+                    theme={theme}
+                    slug={slug}
+                    openPopover={headerPopover}
+                    onOpenPopoverChange={setHeaderPopover}
+                    onThemeChange={setTheme}
+                    onSlugChange={setSlug}
                   />
-                ))
-              )}
-            </div>
+                </div>
 
-            {/* Dedicated Notion-style Bottom Slash Command Line + "+ Add Block" button */}
-            <div
-              ref={bottomCommandAreaRef}
-              onClick={(e) => e.stopPropagation()}
-              className="relative mt-6 pt-2"
-            >
-              <div className="flex items-center gap-2 rounded-xl border border-transparent px-3 py-2 transition-colors focus-within:border-[var(--border-subtle)] focus-within:bg-[var(--bg-subtle)]/40 hover:bg-[var(--bg-subtle)]/40">
-                <span className="select-none font-mono text-xs text-[var(--fg-muted)]">
-                  /
-                </span>
-                <input
-                  ref={bottomInputRef}
-                  type="text"
-                  aria-label="Type slash to insert a block"
-                  value={bottomCmd}
-                  onChange={(e) => handleBottomCmdChange(e.target.value)}
-                  onKeyDown={handleBottomCmdKeyDown}
-                  placeholder="Type '/' to insert a block..."
-                  className="w-full bg-transparent text-sm text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] focus:outline-none"
+                {/* Inline Borderless Form Title & Description */}
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="mb-8 space-y-2"
+                >
+                  <input
+                    type="text"
+                    aria-label="Form title"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="Form title"
+                    className="w-full bg-transparent text-[32px] font-bold leading-tight tracking-[-0.03em] text-[#37352F] placeholder:text-[#D3D1CB] focus:outline-none"
+                  />
+                  <textarea
+                    aria-label="Form description"
+                    rows={Math.max(
+                      1,
+                      Math.min(4, Math.ceil((description.length || 1) / 72))
+                    )}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Add a description..."
+                    className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-[#787774] placeholder:text-[#C4C3BF] focus:outline-none"
+                  />
+                </div>
+
+                {/* Borderless Document Block Flow */}
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="space-y-3"
+                >
+                  {blocks.map((block, idx) => (
+                    <BlockCard
+                      key={block.id}
+                      block={block}
+                      index={idx}
+                      totalBlocks={blocks.length}
+                      isInspectorOpen={isInspectorOpen}
+                      selection={selection}
+                      isDragging={dragIndex === idx}
+                      dropIndicator={
+                        dropTarget?.index === idx ? dropTarget.position : null
+                      }
+                      onSelectForFocus={handleSelectForFocus}
+                      onToggleSettings={handleToggleSettings}
+                      onOpenChildSettings={handleOpenChildSettings}
+                      onUpdate={handleUpdateBlock}
+                      onUpdateRepeaterChild={handleUpdateRepeaterChild}
+                      onInsertBelow={handleInsertBelow}
+                      onConvertBlock={handleConvertBlock}
+                      onMove={handleMoveBlock}
+                      onDuplicate={handleDuplicateBlock}
+                      onDelete={handleDeleteBlock}
+                      onAddRepeaterChild={handleAddRepeaterChild}
+                      onMoveRepeaterChild={handleMoveRepeaterChild}
+                      onDeleteRepeaterChild={handleDeleteRepeaterChild}
+                      onDragStart={handleDragStart}
+                      onDragOver={handleDragOver}
+                      onDrop={handleDrop}
+                      onDragEnd={handleDragEnd}
+                    />
+                  ))}
+                </div>
+
+                {/* Bottom Notion-Style Slash Command Line */}
+                <div
+                  ref={bottomCommandAreaRef}
+                  onClick={(e) => e.stopPropagation()}
+                  className="relative mt-4 pt-1"
+                >
+                  <div className="flex items-center gap-2 py-1.5">
+                    <input
+                      ref={bottomInputRef}
+                      type="text"
+                      aria-label="Type slash to insert a block"
+                      value={bottomCmd}
+                      onChange={(e) => handleBottomCmdChange(e.target.value)}
+                      onKeyDown={handleBottomCmdKeyDown}
+                      placeholder="Type '/' to insert a block..."
+                      className="w-full bg-transparent text-[15px] text-[#37352F] placeholder:text-[#C4C3BF] focus:outline-none"
+                    />
+                  </div>
+
+                  {bottomMenuOpen && (
+                    <div className="relative">
+                      <SlashCommandMenu
+                        query={bottomSlashQuery}
+                        activeIndex={Math.min(
+                          bottomMenuIndex,
+                          Math.max(0, bottomSlashMatches.length - 1)
+                        )}
+                        anchorRef={bottomCommandAreaRef}
+                        onHoverIndex={setBottomMenuIndex}
+                        onSelect={handleInsertBlock}
+                        onClose={() => {
+                          setBottomMenuOpen(false);
+                          if (bottomCmd === '/') setBottomCmd('');
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  <div className="mt-2 flex items-center justify-between gap-4">
+                    <button
+                      type="button"
+                      onClick={handleOpenAddBlockMenu}
+                      className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12.5px] text-[#9B9A97] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add block
+                    </button>
+                  </div>
+
+                  {/* Subtle Submit Button Preview (click to customize) */}
+                  <div className="mt-8 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setHeaderPopover('customize')}
+                      title="Click to customize submit button label & accent color"
+                      style={{ backgroundColor: accentColor }}
+                      className="inline-flex h-10 items-center gap-2 rounded-md px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90"
+                    >
+                      <span>{submitLabel}</span>
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </main>
+
+            {/* Right Pane: Scripts Split Drawer OR Contextual Block Settings */}
+            {isScriptsOpen ? (
+              <div className="fixed inset-0 top-12 z-30 flex md:static md:w-[48%] md:min-w-[380px] md:max-w-[660px] md:shrink-0">
+                <ScriptsDrawer
+                  activeTab={activeScriptTab}
+                  onTabChange={setActiveScriptTab}
+                  draft={draft}
+                  onClientScriptChange={setClientScript}
+                  onServerScriptChange={setServerScript}
+                  onSyncFromJson={handleSyncFromJson}
+                  onClose={() => setIsScriptsOpen(false)}
                 />
               </div>
-
-              {bottomMenuOpen && (
-                <div className="relative">
-                  <SlashCommandMenu
-                    query={bottomSlashQuery}
-                    activeIndex={Math.min(
-                      bottomMenuIndex,
-                      Math.max(0, bottomSlashMatches.length - 1)
-                    )}
-                    anchorRef={bottomCommandAreaRef}
-                    onHoverIndex={setBottomMenuIndex}
-                    onSelect={handleInsertBlock}
-                    onClose={() => {
-                      setBottomMenuOpen(false);
-                      if (bottomCmd === '/') setBottomCmd('');
-                    }}
-                  />
-                </div>
-              )}
-
-              <div className="mt-3 flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={handleOpenAddBlockMenu}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-page)] px-3 py-1.5 text-xs font-medium text-[var(--fg-secondary)] shadow-2xs transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] hover:text-[var(--fg-primary)]"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Add Block
-                </button>
-
-                {isScriptsOpen && selection && (
-                  <button
-                    type="button"
-                    onClick={() => setIsScriptsOpen(false)}
-                    className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--fg-primary)]"
-                  >
-                    <SlidersHorizontal className="h-3.5 w-3.5" />
-                    Inspect selected block
-                  </button>
-                )}
+            ) : isInspectorOpen && inspectorTarget.block ? (
+              <div className="fixed inset-y-0 right-0 top-12 z-30 flex w-[300px] border-l border-[#EBEBEA] bg-[#FBFBFB] shadow-lg md:static md:shrink-0 md:shadow-none">
+                <BlockInspector
+                  block={inspectorTarget.block}
+                  parentRepeater={inspectorTarget.parentRepeater}
+                  siblingKeys={inspectorTarget.siblingKeys}
+                  onChange={handleInspectorChange}
+                  onDelete={handleInspectorDelete}
+                  onSelectParent={
+                    inspectorTarget.parentRepeater
+                      ? () =>
+                          setSelection({
+                            blockId: inspectorTarget.parentRepeater!.id,
+                          })
+                      : undefined
+                  }
+                  onClose={() => setIsInspectorOpen(false)}
+                />
               </div>
-            </div>
-          </div>
-        </main>
+            ) : null}
+          </>
+        )}
 
-        {/* Right Split Pane: Scripts Drawer OR Block Inspector */}
-        {isScriptsOpen ? (
-          <div className="fixed inset-0 top-14 z-30 flex md:static md:w-[50%] md:min-w-[400px] md:max-w-[680px] md:shrink-0">
-            <ScriptsDrawer
-              activeTab={activeScriptTab}
-              onTabChange={setActiveScriptTab}
-              draft={draft}
-              onClientScriptChange={setClientScript}
-              onServerScriptChange={setServerScript}
-              onSyncFromJson={handleSyncFromJson}
-              onClose={() => setIsScriptsOpen(false)}
+        {activeTab === 'responses' && (
+          <div className="min-w-0 flex-1 overflow-hidden">
+            <ResponsesTab
+              formId={initialForm.id}
+              slug={slug.trim() || initialForm.slug}
+              blocks={blocks}
+              submissions={submissions}
+              onSubmissionsChange={setSubmissions}
+              onGoToShare={() => switchTab('share')}
             />
           </div>
-        ) : (
-          <div
-            className={`${
-              inspectorTarget.block
-                ? 'fixed inset-y-0 right-0 top-14 z-20 flex w-80 shadow-xl lg:static lg:shadow-none'
-                : 'hidden lg:flex lg:w-80'
-            } shrink-0 border-l border-[var(--border-subtle)] bg-[var(--bg-page)]`}
-          >
-            <BlockInspector
-              block={inspectorTarget.block}
-              parentRepeater={inspectorTarget.parentRepeater}
-              siblingKeys={inspectorTarget.siblingKeys}
-              onChange={handleInspectorChange}
-              onDelete={handleInspectorDelete}
-              onSelectParent={
-                inspectorTarget.parentRepeater
-                  ? () =>
-                      setSelection({
-                        blockId: inspectorTarget.parentRepeater!.id,
-                      })
-                  : undefined
-              }
-              onClose={() => setSelection(null)}
+        )}
+
+        {activeTab === 'share' && (
+          <div className="min-w-0 flex-1 overflow-hidden">
+            <ShareTab
+              title={title}
+              slug={slug}
+              blocks={blocks}
+              hasUnsavedSlug={hasUnsavedSlug}
+              onSlugChange={setSlug}
+              onSave={handleSave}
             />
           </div>
         )}

@@ -5,9 +5,25 @@ import { FormRunner } from '@/components/runner/FormRunner';
 
 export const dynamic = 'force-dynamic';
 
+type RawSearchParams = Record<string, string | string[] | undefined>;
+
 interface LiveFormPageProps {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ debug?: string; preview?: string }>;
+  searchParams: Promise<RawSearchParams>;
+}
+
+function getParamValue(
+  params: RawSearchParams,
+  key: string
+): string | undefined {
+  const value = params[key];
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value[0];
+  return undefined;
+}
+
+function isTruthyFlag(value: string | undefined): boolean {
+  return value === '1' || value === 'true';
 }
 
 export async function generateMetadata({
@@ -31,7 +47,7 @@ export default async function LiveFormPage({
   searchParams,
 }: LiveFormPageProps) {
   const { slug } = await params;
-  const { debug, preview } = await searchParams;
+  const resolvedSearchParams = await searchParams;
 
   const form = getFormBySlug(slug);
   if (!form) {
@@ -39,10 +55,17 @@ export default async function LiveFormPage({
   }
 
   const initialDebug =
-    debug === '1' ||
-    debug === 'true' ||
-    preview === '1' ||
-    preview === 'true';
+    isTruthyFlag(getParamValue(resolvedSearchParams, 'debug')) ||
+    isTruthyFlag(getParamValue(resolvedSearchParams, 'preview'));
 
-  return <FormRunner form={form} initialDebug={initialDebug} />;
+  const isEmbed = isTruthyFlag(getParamValue(resolvedSearchParams, 'embed'));
+
+  return (
+    <FormRunner
+      form={form}
+      initialDebug={initialDebug}
+      isEmbed={isEmbed}
+      urlParams={resolvedSearchParams}
+    />
+  );
 }

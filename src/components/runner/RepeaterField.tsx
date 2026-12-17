@@ -1,7 +1,12 @@
 'use client';
 
-import { Plus, Trash2 } from 'lucide-react';
-import { normalizeOptions, type Block } from '@/lib/types';
+import { useState } from 'react';
+import { Plus, Star, Trash2 } from 'lucide-react';
+import {
+  DEFAULT_ACCENT_COLOR,
+  normalizeOptions,
+  type Block,
+} from '@/lib/types';
 
 export function createDefaultRepeaterRow(
   children: Block[] = []
@@ -10,12 +15,37 @@ export function createDefaultRepeaterRow(
   for (const child of children) {
     if (!child.key) continue;
     switch (child.type) {
-      case 'checkbox':
-        row[child.key] = false;
+      case 'checkbox': {
+        const lower = (child.defaultValue ?? '').trim().toLowerCase();
+        row[child.key] = lower === 'true' || lower === '1' || lower === 'yes';
         break;
+      }
       case 'select': {
         const opts = normalizeOptions(child.options);
-        row[child.key] = opts.length > 0 ? opts[0].value : '';
+        if (child.defaultValue) {
+          row[child.key] = child.defaultValue;
+        } else {
+          row[child.key] = opts.length > 0 ? opts[0].value : '';
+        }
+        break;
+      }
+      case 'number': {
+        if (child.defaultValue && !Number.isNaN(Number(child.defaultValue))) {
+          row[child.key] = Number(child.defaultValue);
+        } else {
+          row[child.key] = '';
+        }
+        break;
+      }
+      case 'rating': {
+        const parsed = Number(child.defaultValue);
+        row[child.key] =
+          child.defaultValue &&
+          Number.isFinite(parsed) &&
+          parsed >= 1 &&
+          parsed <= 5
+            ? Math.round(parsed)
+            : '';
         break;
       }
       case 'repeater':
@@ -23,10 +53,11 @@ export function createDefaultRepeaterRow(
         break;
       case 'heading':
       case 'paragraph':
+      case 'divider':
       case 'computed':
         break;
       default:
-        row[child.key] = '';
+        row[child.key] = child.defaultValue ?? '';
         break;
     }
   }
@@ -39,10 +70,72 @@ interface RepeaterFieldProps {
   rows: Record<string, unknown>[];
   error?: string | null;
   errors: Record<string, string | null>;
+  accentColor?: string;
   onChangeRows: (
     nextRows: Record<string, unknown>[],
     clearedErrorKeys?: string[]
   ) => void;
+}
+
+function RepeaterRatingInput({
+  value,
+  accentColor,
+  onSelect,
+}: {
+  value: number;
+  accentColor: string;
+  onSelect: (rating: number) => void;
+}) {
+  const [hovered, setHovered] = useState<number>(0);
+  const displayValue = hovered || value;
+
+  return (
+    <div className="flex items-center gap-2 pt-0.5">
+      <div
+        className="inline-flex items-center gap-1"
+        role="radiogroup"
+        onMouseLeave={() => setHovered(0)}
+      >
+        {[1, 2, 3, 4, 5].map((star) => {
+          const filled = star <= displayValue;
+          return (
+            <button
+              key={star}
+              type="button"
+              aria-label={`Rate ${star} out of 5`}
+              aria-pressed={value === star}
+              onMouseEnter={() => setHovered(star)}
+              onFocus={() => setHovered(star)}
+              onBlur={() => setHovered(0)}
+              onClick={() => onSelect(star)}
+              className="rounded p-0.5 transition-transform hover:scale-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--form-focus)]"
+            >
+              <Star
+                className="h-5 w-5 transition-colors"
+                style={{
+                  color: filled ? accentColor : '#D3D3D0',
+                  fill: filled ? accentColor : 'transparent',
+                }}
+                strokeWidth={1.75}
+              />
+            </button>
+          );
+        })}
+      </div>
+      <span className="font-mono text-[12px] text-[#787774] tabular-nums">
+        {value > 0 ? `${value} / 5` : '— / 5'}
+      </span>
+    </div>
+  );
+}
+
+const INPUT_BASE =
+  'w-full rounded-md border bg-white px-3 text-[14px] text-[#37352F] placeholder:text-[#B4B4B0] shadow-[0_1px_1px_rgba(0,0,0,0.02)] transition-[border-color,box-shadow] focus:outline-none';
+
+function inputBorderClass(hasError: boolean): string {
+  return hasError
+    ? 'border-[#D44C47] focus:border-[#D44C47] focus:shadow-[0_0_0_3px_rgba(212,76,71,0.14)]'
+    : 'border-[#DFDFDE] hover:border-[#C9C9C6] focus:border-[var(--form-focus)] focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--form-focus)_16%,transparent)]';
 }
 
 export function RepeaterField({
@@ -51,6 +144,7 @@ export function RepeaterField({
   rows,
   error,
   errors,
+  accentColor = DEFAULT_ACCENT_COLOR,
   onChangeRows,
 }: RepeaterFieldProps) {
   const children = block.children ?? [];
@@ -82,50 +176,62 @@ export function RepeaterField({
   return (
     <div className="space-y-3" data-block-key={block.key}>
       <div className="flex items-baseline justify-between gap-2">
-        <label className="block text-[15px] font-medium text-[var(--fg-primary)]">
+        <label className="block text-[15px] font-medium text-[#37352F]">
           {label}
           {block.required && (
-            <span className="ml-1 text-[var(--danger)]" aria-hidden="true">
+            <span className="ml-1 text-[#D44C47]" aria-hidden="true">
               *
             </span>
           )}
         </label>
-        <span className="text-xs text-[var(--fg-muted)] tabular-nums">
+        <span className="text-[12px] text-[#9B9A97] tabular-nums">
           {rows.length} {rows.length === 1 ? 'item' : 'items'}
         </span>
       </div>
 
       {rows.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)] px-4 py-6 text-center text-sm text-[var(--fg-muted)]">
-          No items yet. Add your first item below.
+        <div className="rounded-md border border-dashed border-[#DFDFDE] bg-[#FBFBFB]/50 px-4 py-5 text-center text-[13px] text-[#9B9A97]">
+          No items yet. Add one below.
         </div>
       ) : (
         <div className="space-y-3">
           {rows.map((row, rowIndex) => (
             <div
               key={`${block.id}-row-${rowIndex}`}
-              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 p-4 transition-colors hover:border-[var(--border-strong)]"
+              className="rounded-md border border-[#EBEBEA] bg-[#FBFBFB]/50 p-4"
             >
-              <div className="mb-3 flex items-center justify-between border-b border-[var(--border-subtle)] pb-2.5">
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium tracking-wide text-[var(--fg-secondary)] tabular-nums">
-                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-[var(--bg-page)] px-1.5 font-mono text-[11px] font-semibold text-[var(--fg-primary)] ring-1 ring-[var(--border-subtle)]">
-                    #{rowIndex + 1}
-                  </span>
+              <div className="mb-3 flex items-center justify-between border-b border-[#EBEBEA] pb-2">
+                <span className="font-mono text-[12px] font-medium text-[#787774] tabular-nums">
+                  #{rowIndex + 1}
                 </span>
                 <button
                   type="button"
                   onClick={() => handleRemoveRow(rowIndex)}
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--fg-muted)] transition-colors hover:bg-[var(--danger-bg)] hover:text-[var(--danger)]"
+                  aria-label={`Remove item #${rowIndex + 1}`}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[12px] text-[#9B9A97] transition-colors hover:bg-[#FDF2F2] hover:text-[#D44C47]"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  Remove
+                  <span>Remove</span>
                 </button>
               </div>
 
               <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                 {children.map((child) => {
+                  if (
+                    child.type === 'hidden' ||
+                    child.type === 'divider' ||
+                    child.type === 'heading' ||
+                    child.type === 'paragraph' ||
+                    child.type === 'computed'
+                  ) {
+                    return null;
+                  }
+
                   const childErrorKey = `${block.key}.${rowIndex}.${child.key}`;
                   const childError = errors[childErrorKey];
+                  const hasChildError =
+                    typeof childError === 'string' &&
+                    childError.trim().length > 0;
                   const rawVal = row[child.key];
                   const inputId = `${block.id}-${rowIndex}-${child.id}`;
 
@@ -134,11 +240,11 @@ export function RepeaterField({
                     return (
                       <div
                         key={child.id}
-                        className="sm:col-span-2 flex flex-col gap-1 pt-1"
+                        className="flex flex-col gap-1 pt-1 sm:col-span-2"
                       >
                         <label
                           htmlFor={inputId}
-                          className="inline-flex cursor-pointer items-center gap-2.5 text-sm text-[var(--fg-primary)] select-none"
+                          className="inline-flex cursor-pointer items-center gap-2.5 text-[14px] text-[#37352F] select-none"
                         >
                           <input
                             id={inputId}
@@ -151,13 +257,13 @@ export function RepeaterField({
                                 e.target.checked
                               )
                             }
-                            className="h-4 w-4 rounded border-[var(--border-strong)] accent-[var(--accent)]"
+                            className="h-4 w-4 rounded border-[#DFDFDE] accent-[var(--form-accent)]"
                           />
                           <span>
                             {child.label}
                             {child.required && (
                               <span
-                                className="ml-1 text-[var(--danger)]"
+                                className="ml-1 text-[#D44C47]"
                                 aria-hidden="true"
                               >
                                 *
@@ -165,8 +271,87 @@ export function RepeaterField({
                             )}
                           </span>
                         </label>
-                        {childError && (
-                          <p className="text-xs text-[var(--danger)]">
+                        {hasChildError && (
+                          <p className="text-[12px] text-[#D44C47]" role="alert">
+                            {childError}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  if (child.type === 'rating') {
+                    const numVal = Number(rawVal);
+                    const ratingValue =
+                      Number.isFinite(numVal) && numVal >= 1 && numVal <= 5
+                        ? Math.round(numVal)
+                        : 0;
+                    return (
+                      <div key={child.id} className="space-y-1 sm:col-span-2">
+                        <span className="block text-[13px] font-medium text-[#787774]">
+                          {child.label}
+                          {child.required && (
+                            <span
+                              className="ml-1 text-[#D44C47]"
+                              aria-hidden="true"
+                            >
+                              *
+                            </span>
+                          )}
+                        </span>
+                        <RepeaterRatingInput
+                          value={ratingValue}
+                          accentColor={accentColor}
+                          onSelect={(star) =>
+                            handleChildChange(rowIndex, child.key, star)
+                          }
+                        />
+                        {hasChildError && (
+                          <p className="text-[12px] text-[#D44C47]" role="alert">
+                            {childError}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  if (child.type === 'textarea') {
+                    const strVal =
+                      rawVal === undefined || rawVal === null
+                        ? ''
+                        : String(rawVal);
+                    return (
+                      <div key={child.id} className="space-y-1 sm:col-span-2">
+                        <label
+                          htmlFor={inputId}
+                          className="block text-[13px] font-medium text-[#787774]"
+                        >
+                          {child.label}
+                          {child.required && (
+                            <span
+                              className="ml-1 text-[#D44C47]"
+                              aria-hidden="true"
+                            >
+                              *
+                            </span>
+                          )}
+                        </label>
+                        <textarea
+                          id={inputId}
+                          value={strVal}
+                          placeholder={child.placeholder}
+                          rows={3}
+                          onChange={(e) =>
+                            handleChildChange(
+                              rowIndex,
+                              child.key,
+                              e.target.value
+                            )
+                          }
+                          className={`${INPUT_BASE} min-h-[80px] resize-y py-2 ${inputBorderClass(hasChildError)}`}
+                        />
+                        {hasChildError && (
+                          <p className="text-[12px] text-[#D44C47]" role="alert">
                             {childError}
                           </p>
                         )}
@@ -181,15 +366,15 @@ export function RepeaterField({
                         ? ''
                         : String(rawVal);
                     return (
-                      <div key={child.id} className="space-y-1.5">
+                      <div key={child.id} className="space-y-1">
                         <label
                           htmlFor={inputId}
-                          className="block text-xs font-medium text-[var(--fg-secondary)]"
+                          className="block text-[13px] font-medium text-[#787774]"
                         >
                           {child.label}
                           {child.required && (
                             <span
-                              className="ml-1 text-[var(--danger)]"
+                              className="ml-1 text-[#D44C47]"
                               aria-hidden="true"
                             >
                               *
@@ -206,11 +391,7 @@ export function RepeaterField({
                               e.target.value
                             )
                           }
-                          className={`w-full rounded-lg border bg-[var(--bg-page)] px-3 py-2 text-sm text-[var(--fg-primary)] outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/10 ${
-                            childError
-                              ? 'border-[var(--danger)]'
-                              : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
-                          }`}
+                          className={`${INPUT_BASE} h-9 ${inputBorderClass(hasChildError)}`}
                         >
                           {child.placeholder && (
                             <option value="">{child.placeholder}</option>
@@ -221,8 +402,8 @@ export function RepeaterField({
                             </option>
                           ))}
                         </select>
-                        {childError && (
-                          <p className="text-xs text-[var(--danger)]">
+                        {hasChildError && (
+                          <p className="text-[12px] text-[#D44C47]" role="alert">
                             {childError}
                           </p>
                         )}
@@ -230,27 +411,30 @@ export function RepeaterField({
                     );
                   }
 
+                  // text | number | email | date
                   const inputType =
                     child.type === 'number'
                       ? 'number'
                       : child.type === 'email'
                         ? 'email'
-                        : 'text';
+                        : child.type === 'date'
+                          ? 'date'
+                          : 'text';
                   const strVal =
                     rawVal === undefined || rawVal === null
                       ? ''
                       : String(rawVal);
 
                   return (
-                    <div key={child.id} className="space-y-1.5">
+                    <div key={child.id} className="space-y-1">
                       <label
                         htmlFor={inputId}
-                        className="block text-xs font-medium text-[var(--fg-secondary)]"
+                        className="block text-[13px] font-medium text-[#787774]"
                       >
                         {child.label}
                         {child.required && (
                           <span
-                            className="ml-1 text-[var(--danger)]"
+                            className="ml-1 text-[#D44C47]"
                             aria-hidden="true"
                           >
                             *
@@ -280,14 +464,10 @@ export function RepeaterField({
                             );
                           }
                         }}
-                        className={`w-full rounded-lg border bg-[var(--bg-page)] px-3 py-2 text-sm text-[var(--fg-primary)] placeholder:text-[var(--fg-muted)] outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/10 ${
-                          childError
-                            ? 'border-[var(--danger)]'
-                            : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
-                        }`}
+                        className={`${INPUT_BASE} h-9 ${inputBorderClass(hasChildError)}`}
                       />
-                      {childError && (
-                        <p className="text-xs text-[var(--danger)]">
+                      {hasChildError && (
+                        <p className="text-[12px] text-[#D44C47]" role="alert">
                           {childError}
                         </p>
                       )}
@@ -300,19 +480,19 @@ export function RepeaterField({
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-3">
+      <div>
         <button
           type="button"
           onClick={handleAddRow}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-page)] px-3 py-1.5 text-sm font-medium text-[var(--fg-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+          className="inline-flex items-center gap-1.5 rounded-md border border-[#DFDFDE] bg-white px-3 py-1.5 text-[13px] font-medium text-[#37352F] transition-colors hover:bg-[#F7F7F5]"
         >
-          <Plus className="h-4 w-4" />
+          <Plus className="h-3.5 w-3.5" />
           Add item
         </button>
       </div>
 
       {error && (
-        <p className="text-sm text-[var(--danger)]" role="alert">
+        <p className="text-[13px] text-[#D44C47]" role="alert">
           {error}
         </p>
       )}

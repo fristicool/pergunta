@@ -1,71 +1,74 @@
 import type { Block, BlockType, SelectOption } from '@/lib/types';
 
+export type BlockCategory = 'Inputs' | 'Layout' | 'Logic & Script';
+
+export const BLOCK_CATEGORY_ORDER: BlockCategory[] = [
+  'Inputs',
+  'Layout',
+  'Logic & Script',
+];
+
 export interface BlockCatalogItem {
   type: BlockType;
   label: string;
   shortLabel: string;
   description: string;
-  category: 'Layout' | 'Input' | 'Logic';
+  category: BlockCategory;
   keywords: string[];
   canBeRepeaterChild: boolean;
   supportsRequired: boolean;
   supportsPlaceholder: boolean;
+  supportsDefaultValue: boolean;
   defaultLabel: string;
   defaultPlaceholder?: string;
   keyPrefix: string;
 }
 
+// Ordered strictly by BLOCK_CATEGORY_ORDER ('Inputs' -> 'Layout' -> 'Logic & Script')
+// so filtered indices match rendered menu order 1:1.
 export const BLOCK_CATALOG: BlockCatalogItem[] = [
-  {
-    type: 'heading',
-    label: 'Heading',
-    shortLabel: 'Heading',
-    description: 'Large section title or document header',
-    category: 'Layout',
-    keywords: ['title', 'h1', 'h2', 'header', 'section'],
-    canBeRepeaterChild: false,
-    supportsRequired: false,
-    supportsPlaceholder: false,
-    defaultLabel: 'Section Heading',
-    keyPrefix: 'heading',
-  },
-  {
-    type: 'paragraph',
-    label: 'Paragraph',
-    shortLabel: 'Paragraph',
-    description: 'Descriptive text with inline {{ expressions }}',
-    category: 'Layout',
-    keywords: ['text', 'note', 'description', 'copy', 'markdown', 'interpolation'],
-    canBeRepeaterChild: false,
-    supportsRequired: false,
-    supportsPlaceholder: false,
-    defaultLabel: '',
-    keyPrefix: 'paragraph',
-  },
+  // Inputs
   {
     type: 'text',
-    label: 'Short Text',
+    label: 'Short text',
     shortLabel: 'Text',
-    description: 'Single-line text input field',
-    category: 'Input',
-    keywords: ['input', 'string', 'name', 'short', 'field'],
+    description: 'Single-line answer field',
+    category: 'Inputs',
+    keywords: ['input', 'string', 'name', 'short', 'field', 'answer'],
     canBeRepeaterChild: true,
     supportsRequired: true,
     supportsPlaceholder: true,
-    defaultLabel: 'Text Field',
+    supportsDefaultValue: true,
+    defaultLabel: 'Short answer',
     defaultPlaceholder: 'Type your answer...',
     keyPrefix: 'field',
+  },
+  {
+    type: 'textarea',
+    label: 'Long text',
+    shortLabel: 'Long text',
+    description: 'Multi-line paragraph response',
+    category: 'Inputs',
+    keywords: ['long', 'multiline', 'notes', 'comment', 'bio', 'message', 'paragraph'],
+    canBeRepeaterChild: true,
+    supportsRequired: true,
+    supportsPlaceholder: true,
+    supportsDefaultValue: true,
+    defaultLabel: 'Long answer',
+    defaultPlaceholder: 'Type your detailed answer...',
+    keyPrefix: 'notes',
   },
   {
     type: 'number',
     label: 'Number',
     shortLabel: 'Number',
-    description: 'Numeric input for quantities, prices, or counts',
-    category: 'Input',
+    description: 'Quantities, prices, or counts',
+    category: 'Inputs',
     keywords: ['integer', 'float', 'amount', 'quantity', 'numeric', 'count'],
     canBeRepeaterChild: true,
     supportsRequired: true,
     supportsPlaceholder: true,
+    supportsDefaultValue: true,
     defaultLabel: 'Number',
     defaultPlaceholder: '0',
     keyPrefix: 'number',
@@ -74,82 +77,179 @@ export const BLOCK_CATALOG: BlockCatalogItem[] = [
     type: 'email',
     label: 'Email',
     shortLabel: 'Email',
-    description: 'Email address input with validation',
-    category: 'Input',
+    description: 'Email address with validation',
+    category: 'Inputs',
     keywords: ['mail', 'contact', 'address'],
     canBeRepeaterChild: true,
     supportsRequired: true,
     supportsPlaceholder: true,
-    defaultLabel: 'Email Address',
+    supportsDefaultValue: true,
+    defaultLabel: 'Email address',
     defaultPlaceholder: 'name@example.com',
     keyPrefix: 'email',
   },
   {
     type: 'select',
     label: 'Dropdown',
-    shortLabel: 'Select',
-    description: 'Single choice from a customizable list of options',
-    category: 'Input',
-    keywords: ['dropdown', 'choice', 'menu', 'options', 'picklist'],
+    shortLabel: 'Dropdown',
+    description: 'Single choice from a list of options',
+    category: 'Inputs',
+    keywords: ['select', 'choice', 'menu', 'options', 'picklist'],
     canBeRepeaterChild: true,
     supportsRequired: true,
     supportsPlaceholder: false,
-    defaultLabel: 'Select Option',
+    supportsDefaultValue: true,
+    defaultLabel: 'Select an option',
     keyPrefix: 'select',
   },
   {
     type: 'checkbox',
     label: 'Checkbox',
     shortLabel: 'Checkbox',
-    description: 'Boolean toggle for agreements or conditional branches',
-    category: 'Input',
+    description: 'Toggle for opt-ins or conditional logic',
+    category: 'Inputs',
     keywords: ['boolean', 'toggle', 'check', 'agree', 'switch'],
     canBeRepeaterChild: true,
     supportsRequired: true,
     supportsPlaceholder: false,
+    supportsDefaultValue: true,
     defaultLabel: 'I agree to the terms',
     keyPrefix: 'checkbox',
   },
   {
+    type: 'date',
+    label: 'Date',
+    shortLabel: 'Date',
+    description: 'Calendar date picker',
+    category: 'Inputs',
+    keywords: ['calendar', 'day', 'schedule', 'birthday', 'time'],
+    canBeRepeaterChild: true,
+    supportsRequired: true,
+    supportsPlaceholder: true,
+    supportsDefaultValue: true,
+    defaultLabel: 'Date',
+    defaultPlaceholder: 'YYYY-MM-DD',
+    keyPrefix: 'date',
+  },
+  {
+    type: 'rating',
+    label: 'Rating',
+    shortLabel: 'Rating',
+    description: '1 to 5 star rating scale',
+    category: 'Inputs',
+    keywords: ['stars', 'score', 'review', 'nps', 'feedback', 'rank'],
+    canBeRepeaterChild: true,
+    supportsRequired: true,
+    supportsPlaceholder: false,
+    supportsDefaultValue: true,
+    defaultLabel: 'How would you rate your experience?',
+    keyPrefix: 'rating',
+  },
+
+  // Layout
+  {
+    type: 'heading',
+    label: 'Heading',
+    shortLabel: 'Heading',
+    description: 'Section title inside your form',
+    category: 'Layout',
+    keywords: ['title', 'h1', 'h2', 'header', 'section'],
+    canBeRepeaterChild: false,
+    supportsRequired: false,
+    supportsPlaceholder: false,
+    supportsDefaultValue: false,
+    defaultLabel: 'Section heading',
+    keyPrefix: 'heading',
+  },
+  {
+    type: 'paragraph',
+    label: 'Paragraph',
+    shortLabel: 'Paragraph',
+    description: 'Body copy with {{ expressions }}',
+    category: 'Layout',
+    keywords: ['text', 'note', 'description', 'copy', 'interpolation'],
+    canBeRepeaterChild: false,
+    supportsRequired: false,
+    supportsPlaceholder: false,
+    supportsDefaultValue: false,
+    defaultLabel: '',
+    keyPrefix: 'paragraph',
+  },
+  {
+    type: 'divider',
+    label: 'Divider',
+    shortLabel: 'Divider',
+    description: 'Subtle horizontal section line',
+    category: 'Layout',
+    keywords: ['line', 'hr', 'separator', 'rule', 'break'],
+    canBeRepeaterChild: false,
+    supportsRequired: false,
+    supportsPlaceholder: false,
+    supportsDefaultValue: false,
+    defaultLabel: '',
+    keyPrefix: 'divider',
+  },
+
+  // Logic & Script
+  {
     type: 'repeater',
     label: 'Repeater',
     shortLabel: 'Repeater',
-    description: 'Repeatable list of nested fields (e.g. attendees, line items)',
-    category: 'Logic',
+    description: 'Repeatable group of nested fields',
+    category: 'Logic & Script',
     keywords: ['array', 'list', 'group', 'rows', 'items', 'nested', 'repeat'],
     canBeRepeaterChild: false,
     supportsRequired: true,
     supportsPlaceholder: false,
+    supportsDefaultValue: false,
     defaultLabel: 'Items',
-    keyPrefix: 'repeater',
+    keyPrefix: 'items',
   },
   {
     type: 'computed',
     label: 'Computed',
     shortLabel: 'Computed',
-    description: 'Read-only value calculated live from a JS expression',
-    category: 'Logic',
+    description: 'Live read-only value from JS expression',
+    category: 'Logic & Script',
     keywords: ['formula', 'calc', 'expression', 'fx', 'derived', 'total', 'math'],
     canBeRepeaterChild: false,
     supportsRequired: false,
     supportsPlaceholder: true,
-    defaultLabel: 'Computed Total',
+    supportsDefaultValue: false,
+    defaultLabel: 'Total',
     defaultPlaceholder: '',
     keyPrefix: 'computed',
+  },
+  {
+    type: 'hidden',
+    label: 'Hidden field',
+    shortLabel: 'Hidden',
+    description: 'Invisible value bound to URL params or scripts',
+    category: 'Logic & Script',
+    keywords: ['utm', 'param', 'query', 'prefill', 'secret', 'meta', 'invisible'],
+    canBeRepeaterChild: false,
+    supportsRequired: false,
+    supportsPlaceholder: false,
+    supportsDefaultValue: true,
+    defaultLabel: 'Hidden field',
+    keyPrefix: 'utm_source',
   },
 ];
 
 export const REPEATER_CHILD_TYPES: BlockType[] = [
   'text',
+  'textarea',
   'number',
   'email',
   'select',
   'checkbox',
+  'date',
+  'rating',
 ];
 
 export function getCatalogItem(type: BlockType): BlockCatalogItem {
   return (
-    BLOCK_CATALOG.find((item) => item.type === type) ?? BLOCK_CATALOG[2]
+    BLOCK_CATALOG.find((item) => item.type === type) ?? BLOCK_CATALOG[0]
   );
 }
 
@@ -192,6 +292,9 @@ export function generateUniqueKey(
       .filter((b) => b.id !== excludeBlockId)
       .map((b) => b.key)
   );
+  if (!taken.has(prefix) && prefix === 'utm_source') {
+    return prefix;
+  }
   let index = 1;
   while (taken.has(`${prefix}_${index}`)) {
     index += 1;
@@ -228,6 +331,10 @@ export function createNewBlock(
     block.placeholder = `{{ values.${key} ?? '' }}`;
   }
 
+  if (type === 'hidden') {
+    block.defaultValue = '';
+  }
+
   if (type === 'repeater') {
     block.children = [
       {
@@ -245,7 +352,9 @@ export function createNewBlock(
 }
 
 export function duplicateBlock(block: Block, existingBlocks: Block[]): Block {
-  const baseKey = block.key ? `${block.key}_copy` : getCatalogItem(block.type).keyPrefix;
+  const baseKey = block.key
+    ? `${block.key}_copy`
+    : getCatalogItem(block.type).keyPrefix;
   const taken = new Set(existingBlocks.map((b) => b.key));
 
   let nextKey = baseKey;

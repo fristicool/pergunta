@@ -78,6 +78,8 @@ function formatJson(data: unknown): string {
 
 function hookBadgeStyle(hook: ScriptRunRecord['hook']): string {
   switch (hook) {
+    case 'prefill':
+      return 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30';
     case 'onLoad':
       return 'bg-sky-500/15 text-sky-300 border-sky-500/30';
     case 'onChange':
@@ -172,14 +174,14 @@ export function DevToolsDrawer({
   return (
     <aside
       aria-label="Form DevTools"
-      className="fixed inset-x-0 bottom-0 z-30 flex h-[360px] flex-col border-t border-zinc-800 bg-[#141413] text-zinc-100 shadow-2xl lg:sticky lg:top-12 lg:inset-auto lg:h-[calc(100vh-3rem)] lg:w-[420px] lg:shrink-0 lg:border-t-0 lg:border-l xl:w-[460px]"
+      className="fixed inset-x-0 bottom-0 z-40 flex h-[360px] flex-col border-t border-zinc-800 bg-[#141413] text-zinc-100 shadow-2xl lg:sticky lg:top-0 lg:inset-auto lg:h-screen lg:w-[420px] lg:shrink-0 lg:border-t-0 lg:border-l xl:w-[460px]"
     >
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-zinc-800 bg-[#1a1a18] px-3.5 py-2.5">
+      <div className="flex items-center justify-between border-b border-zinc-800 bg-[#191918] px-3.5 py-2.5">
         <div className="flex items-center gap-2">
-          <Terminal className="h-4 w-4 text-zinc-400" />
+          <Terminal className="h-3.5 w-3.5 text-zinc-400" />
           <span className="text-xs font-semibold tracking-wide text-zinc-100">
-            Form DevTools
+            DevTools
           </span>
           <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
             live
@@ -189,14 +191,15 @@ export function DevToolsDrawer({
           type="button"
           onClick={onClose}
           title="Close DevTools"
-          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
+          aria-label="Close DevTools"
+          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
         >
-          <X className="h-4 w-4" />
+          <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center border-b border-zinc-800 bg-[#171715] px-2">
+      <div className="flex items-center border-b border-zinc-800 bg-[#161615] px-2">
         <button
           type="button"
           onClick={() => setTab('state')}
@@ -209,7 +212,7 @@ export function DevToolsDrawer({
           <Braces className="h-3.5 w-3.5" />
           State &amp; Errors
           {activeErrorCount > 0 && (
-            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500/20 px-1 font-mono text-[10px] text-red-300">
+            <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500/20 px-1 font-mono text-[10px] text-red-300 tabular-nums">
               {activeErrorCount}
             </span>
           )}
@@ -231,7 +234,7 @@ export function DevToolsDrawer({
           Script Log
           {scriptRuns.length > 0 && (
             <span
-              className={`inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] ${
+              className={`inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] tabular-nums ${
                 hasRunError
                   ? 'bg-red-500/20 text-red-300'
                   : 'bg-zinc-800 text-zinc-300'
@@ -281,11 +284,11 @@ export function DevToolsDrawer({
                 </h3>
               </div>
               {activeErrorCount === 0 ? (
-                <div className="rounded-lg border border-zinc-800/80 bg-[#1a1a18] px-3 py-2 font-mono text-xs text-zinc-500">
+                <div className="rounded-md border border-zinc-800/80 bg-[#1a1a18] px-3 py-2 font-mono text-xs text-zinc-500">
                   No active errors
                 </div>
               ) : (
-                <pre className="overflow-x-auto rounded-lg border border-red-500/30 bg-red-950/25 p-3 font-mono text-[11.5px] leading-relaxed text-red-200">
+                <pre className="whitespace-pre-wrap break-words rounded-md border border-red-500/30 bg-red-950/25 p-3 font-mono text-[11.5px] leading-relaxed text-red-200">
                   {formatJson(activeErrors)}
                 </pre>
               )}
@@ -298,7 +301,7 @@ export function DevToolsDrawer({
                   <AlertTriangle className="h-3.5 w-3.5" />
                   Expression Errors ({computedErrorCount})
                 </h3>
-                <pre className="overflow-x-auto rounded-lg border border-amber-500/30 bg-amber-950/25 p-3 font-mono text-[11.5px] leading-relaxed text-amber-200">
+                <pre className="whitespace-pre-wrap break-words rounded-md border border-amber-500/30 bg-amber-950/25 p-3 font-mono text-[11.5px] leading-relaxed text-amber-200">
                   {formatJson(computedErrors)}
                 </pre>
               </section>
@@ -328,7 +331,7 @@ export function DevToolsDrawer({
                   )}
                 </button>
               </div>
-              <pre className="overflow-x-auto rounded-lg border border-zinc-800 bg-[#1a1a18] p-3 font-mono text-[11.5px] leading-relaxed text-zinc-200">
+              <pre className="whitespace-pre-wrap break-words rounded-md border border-zinc-800 bg-[#1a1a18] p-3 font-mono text-[11.5px] leading-relaxed text-zinc-200">
                 {formatJson(values)}
               </pre>
             </section>
@@ -339,7 +342,7 @@ export function DevToolsDrawer({
                 <h3 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                   optionsOverrides ({overrideCount})
                 </h3>
-                <pre className="overflow-x-auto rounded-lg border border-zinc-800 bg-[#1a1a18] p-3 font-mono text-[11.5px] leading-relaxed text-zinc-200">
+                <pre className="whitespace-pre-wrap break-words rounded-md border border-zinc-800 bg-[#1a1a18] p-3 font-mono text-[11.5px] leading-relaxed text-zinc-200">
                   {formatJson(optionsOverrides)}
                 </pre>
               </section>
@@ -367,7 +370,7 @@ export function DevToolsDrawer({
             </div>
 
             {scriptRuns.length === 0 ? (
-              <div className="rounded-lg border border-zinc-800/80 bg-[#1a1a18] px-3 py-6 text-center text-xs text-zinc-500">
+              <div className="rounded-md border border-zinc-800/80 bg-[#1a1a18] px-3 py-6 text-center text-xs text-zinc-500">
                 No script executions recorded yet.
               </div>
             ) : (
@@ -375,7 +378,7 @@ export function DevToolsDrawer({
                 {scriptRuns.map((run) => (
                   <div
                     key={run.id}
-                    className={`rounded-lg border p-2.5 ${
+                    className={`rounded-md border p-2.5 ${
                       run.error
                         ? 'border-red-500/40 bg-red-950/20'
                         : 'border-zinc-800 bg-[#1a1a18]'
@@ -412,7 +415,7 @@ export function DevToolsDrawer({
                     {run.error && (
                       <div className="mt-2 flex items-start gap-2 rounded border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 font-mono text-[11.5px] text-red-300">
                         <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-400" />
-                        <span className="break-words whitespace-pre-wrap">
+                        <span className="min-w-0 break-words whitespace-pre-wrap">
                           {run.error}
                         </span>
                       </div>
@@ -463,7 +466,7 @@ export function DevToolsDrawer({
         {tab === 'server' && (
           <div className="space-y-4">
             {!serverResult ? (
-              <div className="rounded-lg border border-zinc-800/80 bg-[#1a1a18] px-4 py-8 text-center">
+              <div className="rounded-md border border-zinc-800/80 bg-[#1a1a18] px-4 py-8 text-center">
                 <Server className="mx-auto mb-2 h-5 w-5 text-zinc-500" />
                 <p className="text-xs font-medium text-zinc-300">
                   No server submission yet
@@ -476,7 +479,7 @@ export function DevToolsDrawer({
               </div>
             ) : (
               <>
-                <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-[#1a1a18] px-3 py-2">
+                <div className="flex items-center justify-between rounded-md border border-zinc-800 bg-[#1a1a18] px-3 py-2">
                   <div className="flex items-center gap-2">
                     <span
                       className={`inline-flex items-center rounded px-2 py-0.5 font-mono text-[10.5px] font-semibold ${
@@ -495,9 +498,9 @@ export function DevToolsDrawer({
                 </div>
 
                 {serverResult.error && (
-                  <div className="flex items-start gap-2 rounded-lg border border-red-500/35 bg-red-950/30 p-3 font-mono text-xs text-red-200">
+                  <div className="flex items-start gap-2 rounded-md border border-red-500/35 bg-red-950/30 p-3 font-mono text-xs text-red-200">
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-                    <span className="break-words whitespace-pre-wrap">
+                    <span className="min-w-0 break-words whitespace-pre-wrap">
                       {serverResult.error}
                     </span>
                   </div>
@@ -528,7 +531,7 @@ export function DevToolsDrawer({
                       )}
                     </button>
                   </div>
-                  <pre className="overflow-x-auto rounded-lg border border-zinc-800 bg-[#1a1a18] p-3 font-mono text-[11.5px] leading-relaxed text-emerald-200/90">
+                  <pre className="whitespace-pre-wrap break-words rounded-md border border-zinc-800 bg-[#1a1a18] p-3 font-mono text-[11.5px] leading-relaxed text-emerald-200/90">
                     {formatJson(serverResult.output)}
                   </pre>
                 </section>
@@ -538,11 +541,11 @@ export function DevToolsDrawer({
                     Server Logs ({serverResult.logs.length})
                   </h3>
                   {serverResult.logs.length === 0 ? (
-                    <div className="rounded-lg border border-zinc-800/80 bg-[#1a1a18] px-3 py-2 font-mono text-xs text-zinc-500">
+                    <div className="rounded-md border border-zinc-800/80 bg-[#1a1a18] px-3 py-2 font-mono text-xs text-zinc-500">
                       No server console output
                     </div>
                   ) : (
-                    <div className="space-y-1 rounded-lg border border-zinc-800 bg-[#1a1a18] p-2">
+                    <div className="space-y-1 rounded-md border border-zinc-800 bg-[#1a1a18] p-2">
                       {serverResult.logs.map((entry, idx) => (
                         <LogLine key={`srv-log-${idx}`} entry={entry} />
                       ))}

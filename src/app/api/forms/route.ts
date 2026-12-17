@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { createForm, listFormsWithCounts } from '@/db/queries';
+import { getTemplateById } from '@/lib/templates';
 import { formInputSchema, type Block } from '@/lib/types';
 import {
   isUniqueConstraintError,
@@ -92,33 +93,89 @@ export async function POST(request: Request) {
   }
 
   const raw = parsedBody.data as Record<string, unknown>;
-  const isDefaultTitle = raw.title === undefined;
-  const title = isDefaultTitle ? 'Untitled Form' : raw.title;
-
   const shortId = crypto.randomBytes(3).toString('hex');
-  const slug =
-    raw.slug === undefined || raw.slug === ''
-      ? isDefaultTitle
-        ? `untitled-form-${shortId}`
-        : undefined
-      : raw.slug;
 
-  const titleStr =
-    typeof title === 'string' && title.trim().length > 0
-      ? title.trim()
-      : 'Untitled Form';
+  let candidate: Record<string, unknown>;
 
-  const candidate = {
-    title,
-    ...(slug !== undefined ? { slug } : {}),
-    description: raw.description === undefined ? '' : raw.description,
-    blocks:
-      raw.blocks === undefined ? buildStarterBlocks(titleStr) : raw.blocks,
-    clientScript:
-      raw.clientScript === undefined ? STARTER_CLIENT_SCRIPT : raw.clientScript,
-    serverScript:
-      raw.serverScript === undefined ? STARTER_SERVER_SCRIPT : raw.serverScript,
-  };
+  if (raw.templateId !== undefined) {
+    if (
+      typeof raw.templateId !== 'string' ||
+      raw.templateId.trim().length === 0
+    ) {
+      return NextResponse.json(
+        { error: 'templateId must be a non-empty string' },
+        { status: 400 }
+      );
+    }
+
+    const template = getTemplateById(raw.templateId.trim());
+    if (!template) {
+      return NextResponse.json(
+        { error: `Unknown template: ${raw.templateId.trim()}` },
+        { status: 400 }
+      );
+    }
+
+    const slug =
+      raw.slug === undefined || raw.slug === ''
+        ? `${template.form.slugPrefix}-${shortId}`
+        : raw.slug;
+
+    candidate = {
+      title: raw.title === undefined ? template.form.title : raw.title,
+      slug,
+      description:
+        raw.description === undefined
+          ? template.form.description
+          : raw.description,
+      blocks:
+        raw.blocks === undefined
+          ? structuredClone(template.form.blocks)
+          : raw.blocks,
+      clientScript:
+        raw.clientScript === undefined
+          ? template.form.clientScript
+          : raw.clientScript,
+      serverScript:
+        raw.serverScript === undefined
+          ? template.form.serverScript
+          : raw.serverScript,
+      theme:
+        raw.theme === undefined
+          ? template.form.theme
+            ? { ...template.form.theme }
+            : {}
+          : raw.theme,
+    };
+  } else {
+    const isDefaultTitle = raw.title === undefined;
+    const title = isDefaultTitle ? 'Untitled Form' : raw.title;
+
+    const slug =
+      raw.slug === undefined || raw.slug === ''
+        ? isDefaultTitle
+          ? `untitled-form-${shortId}`
+          : undefined
+        : raw.slug;
+
+    const titleStr =
+      typeof title === 'string' && title.trim().length > 0
+        ? title.trim()
+        : 'Untitled Form';
+
+    candidate = {
+      title,
+      ...(slug !== undefined ? { slug } : {}),
+      description: raw.description === undefined ? '' : raw.description,
+      blocks:
+        raw.blocks === undefined ? buildStarterBlocks(titleStr) : raw.blocks,
+      clientScript:
+        raw.clientScript === undefined ? STARTER_CLIENT_SCRIPT : raw.clientScript,
+      serverScript:
+        raw.serverScript === undefined ? STARTER_SERVER_SCRIPT : raw.serverScript,
+      ...(raw.theme !== undefined ? { theme: raw.theme } : {}),
+    };
+  }
 
   const validated = formInputSchema.safeParse(candidate);
   if (!validated.success) {

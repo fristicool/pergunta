@@ -8,6 +8,7 @@ export const forms = sqliteTable('forms', {
   blocksJson: text('blocks_json').notNull(),
   clientScript: text('client_script').notNull().default(''),
   serverScript: text('server_script').notNull().default(''),
+  themeJson: text('theme_json').notNull().default('{}'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 });

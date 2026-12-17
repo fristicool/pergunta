@@ -1,0 +1,674 @@
+import type { Block, FormInput, FormTheme } from './types';
+
+export interface FormTemplate {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  icon: string;
+  highlights: string[];
+  form: Omit<FormInput, 'slug'> & { slugPrefix: string };
+}
+
+export const SHOWCASE_BLOCKS: Block[] = [
+  {
+    id: 'blk-heading',
+    key: 'heading',
+    type: 'heading',
+    label: 'Event Ticket & VAT Checkout',
+  },
+  {
+    id: 'blk-intro',
+    key: 'intro',
+    type: 'paragraph',
+    label:
+      'Register attendees for ScriptForm Conf 2026. Currently registering {{ (values.attendees || []).length }} attendee(s) at €100 + 21% VAT each.',
+  },
+  {
+    id: 'blk-contact-name',
+    key: 'contactName',
+    type: 'text',
+    label: 'Contact Name',
+    placeholder: 'Ada Lovelace',
+    required: true,
+  },
+  {
+    id: 'blk-email',
+    key: 'email',
+    type: 'email',
+    label: 'Billing Email',
+    placeholder: 'ada@example.com',
+    required: true,
+  },
+  {
+    id: 'blk-attendees',
+    key: 'attendees',
+    type: 'repeater',
+    label: 'Attendees',
+    required: true,
+    children: [
+      {
+        id: 'att-name',
+        key: 'name',
+        type: 'text',
+        label: 'Attendee Name',
+        placeholder: 'Full name',
+        required: true,
+      },
+      {
+        id: 'att-dietary',
+        key: 'dietary',
+        type: 'select',
+        label: 'Dietary Preference',
+        options: ['None', 'Vegetarian', 'Vegan', 'Gluten-Free'],
+      },
+    ],
+  },
+  {
+    id: 'blk-total',
+    key: 'totalWithVat',
+    type: 'computed',
+    label: 'Total (incl. 21% VAT)',
+    expression:
+      '((values.attendees ? values.attendees.length : 0) * 100 * 1.21).toFixed(2)',
+    placeholder: "€{{ values.totalWithVat || '0.00' }}",
+  },
+  {
+    id: 'blk-need-invoice',
+    key: 'needInvoice',
+    type: 'checkbox',
+    label: 'I need a company VAT invoice',
+  },
+  {
+    id: 'blk-vat-number',
+    key: 'vatNumber',
+    type: 'text',
+    label: 'Company VAT Number',
+    placeholder: 'e.g. BE0123456789',
+    required: true,
+    visibleIf: 'values.needInvoice === true',
+  },
+  {
+    id: 'blk-utm-source',
+    key: 'utm_source',
+    type: 'hidden',
+    label: 'UTM Source',
+    defaultValue: 'direct',
+  },
+];
+
+export const SHOWCASE_CLIENT_SCRIPT = `const VAT_REGEX = /^[A-Z]{2}[0-9A-Z]{8,12}$/i;
+
+function validateVat(form) {
+  if (form.values.needInvoice === true) {
+    const vat = String(form.values.vatNumber || '').trim();
+    if (!VAT_REGEX.test(vat)) {
+      form.setError(
+        'vatNumber',
+        'Invalid EU VAT format (expected e.g. BE0123456789)'
+      );
+      return false;
+    }
+  }
+  form.setError('vatNumber', null);
+  return true;
+}
+
+function onLoad(form) {
+  if (!Array.isArray(form.values.attendees) || form.values.attendees.length === 0) {
+    form.setValue('attendees', [{ name: '', dietary: 'None' }]);
+  }
+  console.log('[onLoad] Checkout initialized');
+}
+
+function onChange(fieldKey, value, form) {
+  console.log('[onChange]', fieldKey, value);
+  if (fieldKey === 'vatNumber' || fieldKey === 'needInvoice') {
+    validateVat(form);
+  }
+}
+
+function onBeforeSubmit(form) {
+  const attendees = Array.isArray(form.values.attendees)
+    ? form.values.attendees
+    : [];
+  const namedAttendees = attendees.filter(
+    (entry) => entry && String(entry.name || '').trim().length > 0
+  );
+
+  if (namedAttendees.length === 0) {
+    form.setError('attendees', 'Please add at least one attendee with a name.');
+    console.warn('[onBeforeSubmit] Blocked: missing attendee name');
+    return false;
+  }
+  form.setError('attendees', null);
+
+  if (!validateVat(form)) {
+    console.warn('[onBeforeSubmit] Blocked: invalid EU VAT number');
+    return false;
+  }
+
+  console.log('[onBeforeSubmit] Ready to submit', namedAttendees.length, 'attendee(s)');
+  return true;
+}
+`;
+
+export const SHOWCASE_SERVER_SCRIPT = `function hash8(input) {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).toUpperCase().padStart(8, '0');
+}
+
+function onSubmit({ values, formMeta }) {
+  const attendees = Array.isArray(values.attendees) ? values.attendees : [];
+  const attendeeCount = attendees.length;
+  const subtotal = Number((attendeeCount * 100).toFixed(2));
+  const vatAmount = Number((subtotal * 0.21).toFixed(2));
+  const total = Number((subtotal + vatAmount).toFixed(2));
+
+  const seed =
+    formMeta.slug +
+    '|' +
+    (values.email || '') +
+    '|' +
+    attendeeCount +
+    '|' +
+    (values.vatNumber || '');
+  const referenceCode = 'SF-' + hash8(seed);
+
+  console.log('[onSubmit] Confirmed booking', referenceCode, 'for', attendeeCount, 'attendee(s)');
+
+  return {
+    message: 'Registration confirmed!',
+    referenceCode,
+    attendeeCount,
+    subtotal,
+    vatAmount,
+    total,
+    vatIncluded: true,
+    vatNumber: values.needInvoice
+      ? String(values.vatNumber || '').trim().toUpperCase()
+      : null,
+    event: formMeta.title,
+  };
+}
+`;
+
+export const SHOWCASE_THEME: FormTheme = {
+  icon: '🎟️',
+  accentColor: '#191919',
+  submitLabel: 'Complete registration',
+};
+
+const SAAS_QUOTE_BLOCKS: Block[] = [
+  {
+    id: 'blk-saas-heading',
+    key: 'heading',
+    type: 'heading',
+    label: 'SaaS Pricing Quote Calculator',
+  },
+  {
+    id: 'blk-saas-intro',
+    key: 'intro',
+    type: 'paragraph',
+    label:
+      'Configure your workspace plan and seat count. Selecting annual billing applies an instant 20% discount to your {{ values.plan || "Growth" }} quote.',
+  },
+  {
+    id: 'blk-saas-company',
+    key: 'companyName',
+    type: 'text',
+    label: 'Company Name',
+    placeholder: 'Acme Corp',
+    required: true,
+  },
+  {
+    id: 'blk-saas-email',
+    key: 'workEmail',
+    type: 'email',
+    label: 'Work Email',
+    placeholder: 'finance@acme.com',
+    required: true,
+  },
+  {
+    id: 'blk-saas-divider',
+    key: 'divider_pricing',
+    type: 'divider',
+    label: 'Plan Configuration',
+  },
+  {
+    id: 'blk-saas-plan',
+    key: 'plan',
+    type: 'select',
+    label: 'Plan Tier',
+    options: ['Starter', 'Growth', 'Enterprise'],
+    defaultValue: 'Growth',
+    required: true,
+  },
+  {
+    id: 'blk-saas-seats',
+    key: 'seats',
+    type: 'number',
+    label: 'Team Seats',
+    placeholder: '5',
+    defaultValue: '5',
+    required: true,
+  },
+  {
+    id: 'blk-saas-annual',
+    key: 'annualBilling',
+    type: 'checkbox',
+    label: 'Annual billing (save 20%)',
+  },
+  {
+    id: 'blk-saas-monthly-total',
+    key: 'monthlyTotal',
+    type: 'computed',
+    label: 'Estimated Monthly Total',
+    expression:
+      "((values.plan === 'Enterprise' ? 149 : values.plan === 'Growth' ? 69 : 29) * Math.max(1, Number(values.seats || 0)) * (values.annualBilling ? 0.8 : 1)).toFixed(2)",
+    placeholder: "${{ values.monthlyTotal || '0.00' }} / month",
+  },
+  {
+    id: 'blk-saas-annual-total',
+    key: 'annualTotal',
+    type: 'computed',
+    label: 'Estimated Annual Total',
+    expression: '(Number(values.monthlyTotal || 0) * 12).toFixed(2)',
+    placeholder: "${{ values.annualTotal || '0.00' }} / year",
+  },
+  {
+    id: 'blk-saas-enterprise-notes',
+    key: 'enterpriseNotes',
+    type: 'textarea',
+    label: 'Custom Enterprise Requirements',
+    placeholder: 'SSO / SAML, custom SLA, data residency, security review...',
+    visibleIf: "values.plan === 'Enterprise'",
+  },
+];
+
+const SAAS_QUOTE_CLIENT_SCRIPT = `const TIER_RATES = {
+  Starter: 29,
+  Growth: 69,
+  Enterprise: 149,
+};
+
+function validateSeats(form) {
+  const seats = Number(form.values.seats);
+  if (!Number.isFinite(seats) || seats < 1) {
+    form.setError('seats', 'Please enter at least 1 seat.');
+    return false;
+  }
+  form.setError('seats', null);
+  return true;
+}
+
+function onLoad(form) {
+  if (!form.values.plan) {
+    form.setValue('plan', 'Growth');
+  }
+  if (!form.values.seats) {
+    form.setValue('seats', 5);
+  }
+  console.log('[onLoad] SaaS quote initialized', form.values.plan);
+}
+
+function onChange(fieldKey, value, form) {
+  const plan = String(form.values.plan || 'Starter');
+  const rate = TIER_RATES[plan] || 29;
+  const billing = form.values.annualBilling ? 'annual (-20%)' : 'monthly';
+  console.log('[onChange] Quote tier:', plan, '$' + rate + '/seat', billing);
+  if (fieldKey === 'seats') {
+    validateSeats(form);
+  }
+}
+
+function onBeforeSubmit(form) {
+  if (!validateSeats(form)) {
+    console.warn('[onBeforeSubmit] Blocked: invalid seat count');
+    return false;
+  }
+  return true;
+}
+`;
+
+const SAAS_QUOTE_SERVER_SCRIPT = `function hash8(input) {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).toUpperCase().padStart(8, '0');
+}
+
+function onSubmit({ values, formMeta }) {
+  const plan = String(values.plan || 'Starter');
+  const unitPrice = plan === 'Enterprise' ? 149 : plan === 'Growth' ? 69 : 29;
+  const seats = Math.max(1, Number(values.seats || 1));
+  const annualBilling = values.annualBilling === true;
+  const discountPercent = annualBilling ? 20 : 0;
+  const monthlyTotal = Number(
+    (unitPrice * seats * (annualBilling ? 0.8 : 1)).toFixed(2)
+  );
+  const annualTotal = Number((monthlyTotal * 12).toFixed(2));
+
+  const seed =
+    formMeta.slug +
+    '|' +
+    (values.workEmail || '') +
+    '|' +
+    plan +
+    '|' +
+    seats +
+    '|' +
+    String(annualBilling);
+  const quoteReference = 'QT-' + hash8(seed);
+
+  console.log('[onSubmit] Generated quote', quoteReference, plan, seats);
+
+  return {
+    message: 'Your custom pricing quote is ready.',
+    quoteReference,
+    plan,
+    seats,
+    unitPrice,
+    annualBilling,
+    discountPercent,
+    monthlyTotal,
+    annualTotal,
+    enterpriseNotes:
+      plan === 'Enterprise' ? String(values.enterpriseNotes || '').trim() : null,
+  };
+}
+`;
+
+const BUG_TRIAGE_BLOCKS: Block[] = [
+  {
+    id: 'blk-bug-heading',
+    key: 'heading',
+    type: 'heading',
+    label: 'Bug Report & Triage Intake',
+  },
+  {
+    id: 'blk-bug-intro',
+    key: 'intro',
+    type: 'paragraph',
+    label:
+      'Report an issue to engineering. High-impact reports (4–5) are automatically flagged for expedited triage.',
+  },
+  {
+    id: 'blk-bug-title',
+    key: 'title',
+    type: 'text',
+    label: 'Issue Title',
+    placeholder: 'Short, specific summary of the bug',
+    required: true,
+  },
+  {
+    id: 'blk-bug-steps',
+    key: 'steps',
+    type: 'textarea',
+    label: 'Steps to Reproduce',
+    placeholder: '1. Navigate to...\n2. Click...\n3. Observe...',
+    required: true,
+  },
+  {
+    id: 'blk-bug-impact',
+    key: 'impact',
+    type: 'rating',
+    label: 'User Impact (1 = Minor, 5 = Blocker)',
+    required: true,
+  },
+  {
+    id: 'blk-bug-priority',
+    key: 'priority',
+    type: 'computed',
+    label: 'Computed Triage Priority',
+    expression:
+      "Number(values.impact || 0) >= 5 ? 'P0 — Critical (2h SLA)' : Number(values.impact || 0) >= 4 ? 'P1 — High (8h SLA)' : Number(values.impact || 0) >= 3 ? 'P2 — Normal (24h SLA)' : Number(values.impact || 0) >= 1 ? 'P3 — Low (72h SLA)' : 'Select impact rating'",
+    placeholder: "{{ values.priority || 'Select impact rating' }}",
+  },
+  {
+    id: 'blk-bug-first-observed',
+    key: 'firstObserved',
+    type: 'date',
+    label: 'First Observed Date',
+  },
+  {
+    id: 'blk-bug-app-version',
+    key: 'appVersion',
+    type: 'hidden',
+    label: 'App Version',
+    defaultValue: '1.0.0',
+  },
+  {
+    id: 'blk-bug-source',
+    key: 'source',
+    type: 'hidden',
+    label: 'Report Source',
+    defaultValue: 'web',
+  },
+];
+
+const BUG_TRIAGE_CLIENT_SCRIPT = `function onLoad(form) {
+  console.log(
+    '[onLoad] Bug triage intake ready (appVersion=' +
+      (form.values.appVersion || 'unknown') +
+      ', source=' +
+      (form.values.source || 'web') +
+      ')'
+  );
+}
+
+function onChange(fieldKey, value, form) {
+  if (fieldKey === 'impact') {
+    const rating = Number(value || 0);
+    if (rating >= 4) {
+      const label = rating >= 5 ? 'P0 Critical' : 'P1 High';
+      console.warn(
+        '[onChange] High-priority bug flagged (' +
+          label +
+          ', impact=' +
+          rating +
+          '/5): immediate triage alert enabled.'
+      );
+    } else if (rating > 0) {
+      console.log('[onChange] Standard triage impact recorded:', rating);
+    }
+  }
+}
+
+function onBeforeSubmit(form) {
+  const impact = Number(form.values.impact || 0);
+  if (!Number.isFinite(impact) || impact < 1 || impact > 5) {
+    form.setError('impact', 'Please select an impact rating between 1 and 5.');
+    return false;
+  }
+  form.setError('impact', null);
+  return true;
+}
+`;
+
+const BUG_TRIAGE_SERVER_SCRIPT = `function hash8(input) {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).toUpperCase().padStart(8, '0');
+}
+
+function onSubmit({ values, formMeta }) {
+  const title = String(values.title || '').trim();
+  const impact = Math.min(5, Math.max(1, Math.round(Number(values.impact || 1))));
+
+  let priority = 'P3';
+  let sla = '72 hours';
+  if (impact >= 5) {
+    priority = 'P0';
+    sla = '2 hours';
+  } else if (impact === 4) {
+    priority = 'P1';
+    sla = '8 hours';
+  } else if (impact === 3) {
+    priority = 'P2';
+    sla = '24 hours';
+  }
+
+  const seed =
+    formMeta.slug +
+    '|' +
+    title +
+    '|' +
+    impact +
+    '|' +
+    (values.appVersion || '') +
+    '|' +
+    (values.firstObserved || '');
+  const triageId = 'BUG-' + hash8(seed);
+
+  console.log('[onSubmit] Triaged', triageId, priority, 'SLA:', sla);
+
+  return {
+    message: 'Bug report triaged and queued for engineering.',
+    triageId,
+    priority,
+    sla,
+    impact,
+    title,
+    firstObserved: values.firstObserved || null,
+    appVersion: values.appVersion || '1.0.0',
+    source: values.source || 'web',
+  };
+}
+`;
+
+export const FORM_TEMPLATES: FormTemplate[] = [
+  {
+    id: 'blank',
+    name: 'Blank Form',
+    category: 'Starter',
+    description:
+      'A clean document canvas with a heading and short text field, ready for slash commands and custom scripts.',
+    icon: '📄',
+    highlights: ['Clean document canvas', 'Empty hooks ready for code'],
+    form: {
+      slugPrefix: 'untitled-form',
+      title: 'Untitled Form',
+      description: '',
+      blocks: [
+        {
+          id: 'blk-heading',
+          key: 'heading',
+          type: 'heading',
+          label: 'Untitled Form',
+        },
+        {
+          id: 'blk-name',
+          key: 'name',
+          type: 'text',
+          label: 'Your Name',
+          placeholder: 'Type your answer...',
+          required: true,
+        },
+      ],
+      clientScript: '',
+      serverScript: '',
+      theme: {
+        accentColor: '#191919',
+        submitLabel: 'Submit',
+      },
+    },
+  },
+  {
+    id: 'event-ticket-vat',
+    name: 'Event Ticket & VAT Checkout',
+    category: 'Commerce',
+    description:
+      'Repeatable attendee list with live 21% VAT calculation, conditional EU VAT validation, URL UTM tracking, and booking references.',
+    icon: '🎟️',
+    highlights: [
+      'Repeater + live computed VAT',
+      'Conditional EU VAT validation',
+      'Hidden UTM prefill + SF-ref ID',
+    ],
+    form: {
+      slugPrefix: 'event-ticket-vat-checkout',
+      title: 'Event Ticket & VAT Checkout',
+      description:
+        'Register attendees for ScriptForm Conf 2026 with live computed VAT, repeatable attendee rows, conditional VAT validation, and deterministic booking confirmation.',
+      blocks: SHOWCASE_BLOCKS,
+      clientScript: SHOWCASE_CLIENT_SCRIPT,
+      serverScript: SHOWCASE_SERVER_SCRIPT,
+      theme: {
+        cover: 'preset:sand',
+        icon: '🎟️',
+        accentColor: '#191919',
+        submitLabel: 'Complete registration',
+      },
+    },
+  },
+  {
+    id: 'saas-quote',
+    name: 'SaaS Pricing Quote Calculator',
+    category: 'Sales',
+    description:
+      'Interactive seat & plan estimator with live 20% annual billing discount, conditional enterprise notes, and deterministic quote IDs.',
+    icon: '💼',
+    highlights: [
+      'Live monthly & annual formulas',
+      'Conditional Enterprise notes',
+      'Deterministic QT-XXXXXXXX ID',
+    ],
+    form: {
+      slugPrefix: 'saas-pricing-quote',
+      title: 'SaaS Pricing Quote Calculator',
+      description:
+        'Estimate monthly and annual workspace pricing with live discount formulas and instant quote generation.',
+      blocks: SAAS_QUOTE_BLOCKS,
+      clientScript: SAAS_QUOTE_CLIENT_SCRIPT,
+      serverScript: SAAS_QUOTE_SERVER_SCRIPT,
+      theme: {
+        cover: 'preset:sky',
+        icon: '💼',
+        accentColor: '#0070D7',
+        submitLabel: 'Request quote',
+      },
+    },
+  },
+  {
+    id: 'bug-triage',
+    name: 'Bug Report & Triage Intake',
+    category: 'Engineering',
+    description:
+      'Structured bug report with 1–5 impact rating, date picker, hidden app metadata for URL prefill, and automated SLA assignment.',
+    icon: '🐞',
+    highlights: [
+      '1–5 impact rating + priority',
+      'Hidden appVersion & source prefill',
+      'Deterministic BUG-XXXXXXXX & SLA',
+    ],
+    form: {
+      slugPrefix: 'bug-report-triage',
+      title: 'Bug Report & Triage Intake',
+      description:
+        'Collect reproducible bug reports with automated priority warnings, URL-prefilled environment metadata, and instant triage SLAs.',
+      blocks: BUG_TRIAGE_BLOCKS,
+      clientScript: BUG_TRIAGE_CLIENT_SCRIPT,
+      serverScript: BUG_TRIAGE_SERVER_SCRIPT,
+      theme: {
+        cover: 'preset:rose',
+        icon: '🐞',
+        accentColor: '#BE185D',
+        submitLabel: 'Submit bug report',
+      },
+    },
+  },
+];
+
+export function getTemplateById(id: string): FormTemplate | undefined {
+  return FORM_TEMPLATES.find((template) => template.id === id);
+}

@@ -2,18 +2,28 @@
 
 import React, { useEffect, useRef } from 'react';
 import {
+  AlignJustify,
   AlignLeft,
   Calculator,
+  Calendar,
   CheckSquare,
   ChevronDownCircle,
+  EyeOff,
   Hash,
   Heading,
   Mail,
+  Minus,
   Repeat,
+  Star,
   Type,
 } from 'lucide-react';
 import type { BlockType } from '@/lib/types';
-import { filterBlockCatalog, type BlockCatalogItem } from './block-catalog';
+import {
+  BLOCK_CATEGORY_ORDER,
+  filterBlockCatalog,
+  type BlockCatalogItem,
+  type BlockCategory,
+} from './block-catalog';
 
 export function BlockTypeIcon({
   type,
@@ -27,8 +37,12 @@ export function BlockTypeIcon({
       return <Heading className={className} />;
     case 'paragraph':
       return <AlignLeft className={className} />;
+    case 'divider':
+      return <Minus className={className} />;
     case 'text':
       return <Type className={className} />;
+    case 'textarea':
+      return <AlignJustify className={className} />;
     case 'number':
       return <Hash className={className} />;
     case 'email':
@@ -37,10 +51,16 @@ export function BlockTypeIcon({
       return <ChevronDownCircle className={className} />;
     case 'checkbox':
       return <CheckSquare className={className} />;
+    case 'date':
+      return <Calendar className={className} />;
+    case 'rating':
+      return <Star className={className} />;
     case 'repeater':
       return <Repeat className={className} />;
     case 'computed':
       return <Calculator className={className} />;
+    case 'hidden':
+      return <EyeOff className={className} />;
   }
 }
 
@@ -53,6 +73,8 @@ interface SlashCommandMenuProps {
   onSelect: (type: BlockType) => void;
   onClose: () => void;
   headerLabel?: string;
+  showSearchInput?: boolean;
+  onQueryChange?: (next: string) => void;
 }
 
 export function SlashCommandMenu({
@@ -64,10 +86,19 @@ export function SlashCommandMenu({
   onSelect,
   onClose,
   headerLabel = 'Insert block',
+  showSearchInput = false,
+  onQueryChange,
 }: SlashCommandMenuProps) {
   const items = filterBlockCatalog(query, allowedTypes);
   const listRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (showSearchInput) {
+      searchRef.current?.focus();
+    }
+  }, [showSearchInput]);
 
   useEffect(() => {
     const activeEl = listRef.current?.querySelector<HTMLButtonElement>(
@@ -88,40 +119,78 @@ export function SlashCommandMenu({
   }, [onClose, anchorRef]);
 
   const grouped = groupByCategory(items);
-
   let flatIdx = -1;
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (items.length > 0) {
+        onHoverIndex((activeIndex + 1) % items.length);
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (items.length > 0) {
+        onHoverIndex((activeIndex - 1 + items.length) % items.length);
+      }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = items[activeIndex];
+      if (target) {
+        onSelect(target.type);
+      }
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      onClose();
+    }
+  };
 
   return (
     <div
       ref={menuRef}
       role="listbox"
       aria-label="Slash command block menu"
-      className="z-40 mt-1.5 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-page)] shadow-lg"
+      className="z-40 mt-1.5 w-[310px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg border border-[#DFDFDE] bg-white shadow-[0_8px_24px_rgba(15,15,15,0.08),0_1px_3px_rgba(15,15,15,0.04)]"
     >
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5">
-        <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--fg-muted)]">
-          {headerLabel}
-        </span>
-        {query ? (
-          <span className="rounded bg-[var(--bg-muted)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--fg-secondary)]">
-            /{query}
+      {showSearchInput && onQueryChange ? (
+        <div className="border-b border-[#EBEBEA] px-2.5 py-2">
+          <input
+            ref={searchRef}
+            type="text"
+            value={query}
+            onChange={(e) => {
+              onQueryChange(e.target.value);
+              onHoverIndex(0);
+            }}
+            onKeyDown={handleSearchKeyDown}
+            placeholder="Filter blocks..."
+            aria-label="Filter blocks"
+            className="w-full bg-transparent text-[13px] text-[#37352F] placeholder:text-[#9B9A97] focus:outline-none"
+          />
+        </div>
+      ) : (
+        <div className="flex items-center justify-between border-b border-[#EBEBEA] px-3 py-1.5">
+          <span className="text-[11px] font-medium text-[#9B9A97]">
+            {headerLabel}
           </span>
-        ) : (
-          <span className="text-[11px] text-[var(--fg-muted)]">
-            ↑↓ navigate · ↵ insert
-          </span>
-        )}
-      </div>
+          {query ? (
+            <span className="font-mono text-[11px] text-[#787774]">
+              /{query}
+            </span>
+          ) : (
+            <span className="text-[11px] text-[#9B9A97]">↑↓ · ↵</span>
+          )}
+        </div>
+      )}
 
-      <div ref={listRef} className="max-h-72 overflow-y-auto p-1.5">
+      <div ref={listRef} className="max-h-72 overflow-y-auto p-1">
         {items.length === 0 ? (
-          <div className="px-3 py-5 text-center text-xs text-[var(--fg-muted)]">
+          <div className="px-3 py-5 text-center text-[12px] text-[#9B9A97]">
             No block matches <span className="font-mono">/{query}</span>
           </div>
         ) : (
           grouped.map(([category, groupItems]) => (
-            <div key={category} className="mb-1 last:mb-0">
-              <div className="px-2 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--fg-muted)]">
+            <div key={category} className="mb-1.5 last:mb-0">
+              <div className="px-2 pb-1 pt-1.5 text-[10px] font-medium uppercase tracking-[0.06em] text-[#9B9A97]">
                 {category}
               </div>
               {groupItems.map((item) => {
@@ -142,31 +211,25 @@ export function SlashCommandMenu({
                       e.preventDefault();
                       onSelect(item.type);
                     }}
-                    className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                    className={`flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors ${
                       isActive
-                        ? 'bg-[var(--bg-muted)] text-[var(--fg-primary)]'
-                        : 'text-[var(--fg-primary)] hover:bg-[var(--bg-subtle)]'
+                        ? 'bg-[#F5F5F4] text-[#37352F]'
+                        : 'text-[#37352F] hover:bg-[#F5F5F4]'
                     }`}
                   >
-                    <span
-                      className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border ${
-                        isActive
-                          ? 'border-[var(--border-strong)] bg-[var(--bg-page)] text-[var(--fg-primary)]'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--fg-secondary)]'
-                      }`}
-                    >
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-[#EBEBEA] bg-white text-[#787774]">
                       <BlockTypeIcon type={item.type} className="h-3.5 w-3.5" />
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-medium leading-tight">
+                        <span className="text-[13px] font-medium leading-tight text-[#37352F]">
                           {item.label}
                         </span>
-                        <span className="font-mono text-[10px] text-[var(--fg-muted)]">
+                        <span className="font-mono text-[10px] text-[#9B9A97]">
                           /{item.type}
                         </span>
                       </span>
-                      <span className="mt-0.5 block truncate text-xs text-[var(--fg-muted)]">
+                      <span className="block truncate text-[11px] text-[#9B9A97]">
                         {item.description}
                       </span>
                     </span>
@@ -183,10 +246,9 @@ export function SlashCommandMenu({
 
 function groupByCategory(
   items: BlockCatalogItem[]
-): [BlockCatalogItem['category'], BlockCatalogItem[]][] {
-  const order: BlockCatalogItem['category'][] = ['Layout', 'Input', 'Logic'];
-  const result: [BlockCatalogItem['category'], BlockCatalogItem[]][] = [];
-  for (const cat of order) {
+): [BlockCategory, BlockCatalogItem[]][] {
+  const result: [BlockCategory, BlockCatalogItem[]][] = [];
+  for (const cat of BLOCK_CATEGORY_ORDER) {
     const group = items.filter((item) => item.category === cat);
     if (group.length > 0) {
       result.push([cat, group]);

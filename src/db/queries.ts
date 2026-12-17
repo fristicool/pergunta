@@ -1,10 +1,11 @@
 import crypto from 'node:crypto';
-import { desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import {
   slugify,
   type Block,
   type FormInput,
   type FormRecord,
+  type FormTheme,
   type FormUpdateInput,
   type FormWithCount,
   type SubmissionRecord,
@@ -22,6 +23,7 @@ function safeJsonParse<T>(raw: string | null, fallback: T): T {
 }
 
 function toFormRecord(row: FormRow): FormRecord {
+  const parsedTheme = safeJsonParse<FormTheme>(row.themeJson, {});
   return {
     id: row.id,
     slug: row.slug,
@@ -30,6 +32,10 @@ function toFormRecord(row: FormRow): FormRecord {
     blocks: safeJsonParse<Block[]>(row.blocksJson, []),
     clientScript: row.clientScript,
     serverScript: row.serverScript,
+    theme:
+      parsedTheme && typeof parsedTheme === 'object' && !Array.isArray(parsedTheme)
+        ? parsedTheme
+        : {},
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -116,6 +122,7 @@ export function createForm(input: FormInput): FormRecord {
     blocksJson: JSON.stringify(input.blocks ?? []),
     clientScript: input.clientScript ?? '',
     serverScript: input.serverScript ?? '',
+    themeJson: JSON.stringify(input.theme ?? {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -154,6 +161,10 @@ export function updateForm(
       input.serverScript !== undefined
         ? input.serverScript
         : existing.serverScript,
+    themeJson:
+      input.theme !== undefined
+        ? JSON.stringify(input.theme)
+        : existing.themeJson,
     createdAt: existing.createdAt,
     updatedAt: now,
   };
@@ -166,6 +177,7 @@ export function updateForm(
       blocksJson: updated.blocksJson,
       clientScript: updated.clientScript,
       serverScript: updated.serverScript,
+      themeJson: updated.themeJson,
       updatedAt: updated.updatedAt,
     })
     .where(eq(forms.id, id))
@@ -174,10 +186,51 @@ export function updateForm(
   return toFormRecord(updated);
 }
 
+export function duplicateForm(id: string): FormRecord | null {
+  ensureSeeded();
+
+  const existing = db.select().from(forms).where(eq(forms.id, id)).get();
+  if (!existing) {
+    return null;
+  }
+
+  const now = new Date().toISOString();
+  const baseSlug = `${existing.slug.slice(0, 100)}-copy`.replace(/-+/g, '-');
+  const slug = generateUniqueSlug(baseSlug);
+
+  const row: FormRow = {
+    id: crypto.randomUUID(),
+    slug,
+    title: `${existing.title} (Copy)`,
+    description: existing.description,
+    blocksJson: existing.blocksJson,
+    clientScript: existing.clientScript,
+    serverScript: existing.serverScript,
+    themeJson: existing.themeJson,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  db.insert(forms).values(row).run();
+  return toFormRecord(row);
+}
+
 export function deleteForm(id: string): boolean {
   ensureSeeded();
 
   const result = db.delete(forms).where(eq(forms.id, id)).run();
+  return result.changes > 0;
+}
+
+export function deleteSubmission(formId: string, submissionId: string): boolean {
+  ensureSeeded();
+
+  const result = db
+    .delete(submissions)
+    .where(
+      and(eq(submissions.id, submissionId), eq(submissions.formId, formId))
+    )
+    .run();
   return result.changes > 0;
 }
 

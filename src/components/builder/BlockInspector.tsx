@@ -5,7 +5,6 @@ import {
   AlertCircle,
   ArrowLeft,
   Plus,
-  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -18,7 +17,7 @@ import { getCatalogItem } from './block-catalog';
 import { BlockTypeIcon } from './SlashCommandMenu';
 
 interface BlockInspectorProps {
-  block: Block | null;
+  block: Block;
   parentRepeater: Block | null;
   siblingKeys: string[];
   onChange: (updater: (prev: Block) => Block) => void;
@@ -36,23 +35,6 @@ export function BlockInspector({
   onSelectParent,
   onClose,
 }: BlockInspectorProps) {
-  if (!block) {
-    return (
-      <aside className="flex h-full w-full flex-col items-center justify-center px-6 text-center">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--fg-muted)]">
-          <SlidersHorizontal className="h-4 w-4" />
-        </div>
-        <p className="mt-3 text-sm font-medium text-[var(--fg-primary)]">
-          Block Inspector
-        </p>
-        <p className="mt-1 text-xs leading-relaxed text-[var(--fg-muted)]">
-          Select any block or repeater child on the canvas to configure its
-          variable key, validation, visibility rules, or computed expression.
-        </p>
-      </aside>
-    );
-  }
-
   const meta = getCatalogItem(block.type);
   const isDuplicateKey =
     block.key.trim().length > 0 && siblingKeys.includes(block.key.trim());
@@ -89,30 +71,30 @@ export function BlockInspector({
 
   return (
     <aside
-      aria-label="Block inspector"
-      className="flex h-full w-full flex-col bg-[var(--bg-page)]"
+      aria-label="Block settings"
+      className="flex h-full w-full flex-col bg-[#FBFBFB]"
     >
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+      <div className="flex items-center justify-between border-b border-[#EBEBEA] px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--fg-secondary)]">
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-[#EBEBEA] bg-white text-[#787774]">
             <BlockTypeIcon type={block.type} className="h-3.5 w-3.5" />
           </span>
           <div className="min-w-0">
-            <div className="truncate text-sm font-semibold text-[var(--fg-primary)]">
+            <div className="truncate text-[13px] font-medium text-[#37352F]">
               {meta.label}
             </div>
-            <div className="font-mono text-[10px] text-[var(--fg-muted)]">
-              {parentRepeater ? 'repeater child' : `type: ${block.type}`}
+            <div className="font-mono text-[10px] text-[#9B9A97]">
+              {parentRepeater ? 'repeater child' : block.type}
             </div>
           </div>
         </div>
         <button
           type="button"
           onClick={onClose}
-          title="Close inspector"
-          aria-label="Close inspector"
-          className="rounded-md p-1 text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-muted)] hover:text-[var(--fg-primary)]"
+          title="Close settings"
+          aria-label="Close block settings"
+          className="rounded-md p-1 text-[#9B9A97] transition-colors hover:bg-[#EBEBEA]/60 hover:text-[#37352F]"
         >
           <X className="h-4 w-4" />
         </button>
@@ -120,15 +102,15 @@ export function BlockInspector({
 
       {/* Parent breadcrumb if editing repeater child */}
       {parentRepeater && onSelectParent && (
-        <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-4 py-2">
+        <div className="border-b border-[#EBEBEA] px-4 py-2">
           <button
             type="button"
             onClick={onSelectParent}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--fg-secondary)] transition-colors hover:text-[var(--fg-primary)]"
+            className="inline-flex items-center gap-1.5 text-[12px] text-[#787774] transition-colors hover:text-[#37352F]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Back to repeater{' '}
-            <span className="rounded bg-[var(--bg-muted)] px-1.5 py-0.5 font-mono text-[11px]">
+            Back to{' '}
+            <span className="font-mono text-[11px] text-[#37352F]">
               {parentRepeater.key}
             </span>
           </button>
@@ -136,14 +118,14 @@ export function BlockInspector({
       )}
 
       {/* Body fields */}
-      <div className="flex-1 space-y-5 overflow-y-auto px-4 py-4">
-        {/* Key */}
+      <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
+        {/* Variable Key */}
         <div>
           <label
             htmlFor="inspector-key"
-            className="block text-xs font-medium text-[var(--fg-secondary)]"
+            className="block text-[12px] font-medium text-[#37352F]"
           >
-            Variable Key
+            Key
           </label>
           <input
             id="inspector-key"
@@ -153,87 +135,69 @@ export function BlockInspector({
               onChange((prev) => ({ ...prev, key: e.target.value }))
             }
             placeholder="e.g. quantity"
-            className={`mt-1.5 w-full rounded-lg border bg-[var(--bg-page)] px-2.5 py-1.5 font-mono text-xs text-[var(--fg-primary)] focus:outline-none ${
+            className={`mt-1 h-8 w-full rounded-md border bg-white px-2.5 font-mono text-[12px] text-[#37352F] focus:outline-none ${
               isDuplicateKey
-                ? 'border-[var(--danger)] focus:border-[var(--danger)]'
-                : 'border-[var(--border-subtle)] focus:border-[var(--fg-primary)]'
+                ? 'border-[#D44C47] focus:border-[#D44C47]'
+                : 'border-[#DFDFDE] focus:border-[#37352F]'
             }`}
           />
           {isDuplicateKey ? (
-            <p className="mt-1 flex items-center gap-1 text-[11px] text-[var(--danger)]">
+            <p className="mt-1 flex items-center gap-1 text-[11px] text-[#D44C47]">
               <AlertCircle className="h-3 w-3 shrink-0" />
-              Duplicate key in this scope.
+              Duplicate key in this scope
             </p>
           ) : (
-            <p className="mt-1 text-[11px] text-[var(--fg-muted)]">
-              {parentRepeater ? (
-                <>
-                  Accessed in scripts as{' '}
-                  <code className="rounded bg-[var(--bg-subtle)] px-1">
-                    values.{parentRepeater.key}[i].{block.key || 'key'}
-                  </code>
-                </>
-              ) : (
-                <>
-                  Accessed in scripts as{' '}
-                  <code className="rounded bg-[var(--bg-subtle)] px-1">
-                    values.{block.key || 'key'}
-                  </code>
-                </>
-              )}
+            <p className="mt-1 text-[11px] text-[#9B9A97]">
+              {parentRepeater
+                ? `values.${parentRepeater.key}[i].${block.key || 'key'}`
+                : `values.${block.key || 'key'}`}
             </p>
           )}
         </div>
 
         {/* Label */}
-        <div>
-          <label
-            htmlFor="inspector-label"
-            className="block text-xs font-medium text-[var(--fg-secondary)]"
-          >
-            Label
-          </label>
-          {block.type === 'paragraph' ? (
-            <textarea
-              id="inspector-label"
-              rows={3}
-              value={block.label}
-              onChange={(e) =>
-                onChange((prev) => ({ ...prev, label: e.target.value }))
-              }
-              placeholder="Paragraph text..."
-              className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-page)] px-2.5 py-1.5 text-xs leading-relaxed text-[var(--fg-primary)] focus:border-[var(--fg-primary)] focus:outline-none"
-            />
-          ) : (
-            <input
-              id="inspector-label"
-              type="text"
-              value={block.label}
-              onChange={(e) =>
-                onChange((prev) => ({ ...prev, label: e.target.value }))
-              }
-              placeholder="Field label"
-              className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-page)] px-2.5 py-1.5 text-xs text-[var(--fg-primary)] focus:border-[var(--fg-primary)] focus:outline-none"
-            />
-          )}
-          <p className="mt-1 text-[11px] text-[var(--fg-muted)]">
-            Supports inline interpolation like{' '}
-            <code className="rounded bg-[var(--bg-subtle)] px-1">
-              {'{{ values.name }}'}
-            </code>
-          </p>
-        </div>
+        {block.type !== 'divider' && (
+          <div>
+            <label
+              htmlFor="inspector-label"
+              className="block text-[12px] font-medium text-[#37352F]"
+            >
+              Label
+            </label>
+            {block.type === 'paragraph' ? (
+              <textarea
+                id="inspector-label"
+                rows={3}
+                value={block.label}
+                onChange={(e) =>
+                  onChange((prev) => ({ ...prev, label: e.target.value }))
+                }
+                placeholder="Paragraph text..."
+                className="mt-1 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 py-1.5 text-[12.5px] leading-relaxed text-[#37352F] focus:border-[#37352F] focus:outline-none"
+              />
+            ) : (
+              <input
+                id="inspector-label"
+                type="text"
+                value={block.label}
+                onChange={(e) =>
+                  onChange((prev) => ({ ...prev, label: e.target.value }))
+                }
+                placeholder="Field label"
+                className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 text-[12.5px] text-[#37352F] focus:border-[#37352F] focus:outline-none"
+              />
+            )}
+          </div>
+        )}
 
-        {/* Placeholder / Display Template */}
+        {/* Placeholder / Display Format */}
         {meta.supportsPlaceholder && (
           <div>
             <label
               htmlFor="inspector-placeholder"
-              className="block text-xs font-medium text-[var(--fg-secondary)]"
+              className="block text-[12px] font-medium text-[#37352F]"
             >
-              {block.type === 'computed'
-                ? 'Display Format (optional)'
-                : 'Placeholder'}
+              {block.type === 'computed' ? 'Display format' : 'Placeholder'}
             </label>
             <input
               id="inspector-placeholder"
@@ -247,20 +211,50 @@ export function BlockInspector({
               }
               placeholder={
                 block.type === 'computed'
-                  ? `e.g. €{{ values.${block.key || 'total'} || '0.00' }}`
-                  : meta.defaultPlaceholder ?? 'Placeholder text...'
+                  ? `€{{ values.${block.key || 'total'} || '0.00' }}`
+                  : meta.defaultPlaceholder ?? 'Placeholder...'
               }
-              className={`mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-page)] px-2.5 py-1.5 text-xs text-[var(--fg-primary)] focus:border-[var(--fg-primary)] focus:outline-none ${
-                block.type === 'computed' ? 'font-mono' : ''
+              className={`mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 text-[12.5px] text-[#37352F] focus:border-[#37352F] focus:outline-none ${
+                block.type === 'computed' ? 'font-mono text-[12px]' : ''
               }`}
             />
-            {block.type === 'computed' && (
-              <p className="mt-1 text-[11px] text-[var(--fg-muted)]">
-                Optional template with{' '}
-                <code className="rounded bg-[var(--bg-subtle)] px-1">
-                  {'{{ ... }}'}
-                </code>{' '}
-                to format the readout (e.g. currency symbol).
+          </div>
+        )}
+
+        {/* Default Value (hidden & inputs) */}
+        {meta.supportsDefaultValue && (
+          <div>
+            <label
+              htmlFor="inspector-default-value"
+              className="block text-[12px] font-medium text-[#37352F]"
+            >
+              Default value
+            </label>
+            <input
+              id="inspector-default-value"
+              type="text"
+              value={block.defaultValue ?? ''}
+              onChange={(e) =>
+                onChange((prev) => ({
+                  ...prev,
+                  defaultValue: e.target.value || undefined,
+                }))
+              }
+              placeholder={
+                block.type === 'hidden'
+                  ? 'e.g. direct (or pass ?utm_source=...)'
+                  : block.type === 'checkbox'
+                    ? 'true or false'
+                    : block.type === 'rating'
+                      ? '1 - 5'
+                      : 'Optional initial value'
+              }
+              className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 text-[12.5px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+            />
+            {!parentRepeater && (
+              <p className="mt-1 text-[11px] text-[#9B9A97]">
+                URL param <code className="text-[#787774]">?{block.key || 'key'}=...</code>{' '}
+                overrides this automatically.
               </p>
             )}
           </div>
@@ -268,13 +262,13 @@ export function BlockInspector({
 
         {/* Required toggle */}
         {meta.supportsRequired && (
-          <div className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 px-3 py-2.5">
+          <div className="flex items-center justify-between py-1">
             <div>
-              <div className="text-xs font-medium text-[var(--fg-primary)]">
-                Required field
+              <div className="text-[12.5px] font-medium text-[#37352F]">
+                Required
               </div>
-              <div className="text-[11px] text-[var(--fg-muted)]">
-                Must be filled before submitting
+              <div className="text-[11px] text-[#9B9A97]">
+                Respondent must answer
               </div>
             </div>
             <button
@@ -289,13 +283,11 @@ export function BlockInspector({
                 }))
               }
               className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                block.required
-                  ? 'bg-[var(--fg-primary)]'
-                  : 'bg-[var(--border-strong)]'
+                block.required ? 'bg-[#191919]' : 'bg-[#DFDFDE]'
               }`}
             >
               <span
-                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
                   block.required ? 'translate-x-4.5' : 'translate-x-1'
                 }`}
               />
@@ -307,41 +299,41 @@ export function BlockInspector({
         {block.type === 'select' && (
           <div>
             <div className="flex items-center justify-between">
-              <label className="text-xs font-medium text-[var(--fg-secondary)]">
+              <label className="text-[12px] font-medium text-[#37352F]">
                 Options
               </label>
               <button
                 type="button"
                 onClick={handleAddOption}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--fg-secondary)] transition-colors hover:bg-[var(--bg-muted)] hover:text-[var(--fg-primary)]"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[#787774] transition-colors hover:bg-[#EBEBEA]/60 hover:text-[#37352F]"
               >
                 <Plus className="h-3 w-3" />
-                Add option
+                Add
               </button>
             </div>
 
             <div className="mt-1.5 space-y-1.5">
               {normalizedOpts.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-[var(--border-subtle)] px-3 py-3 text-center text-xs text-[var(--fg-muted)]">
-                  No options yet.
+                <div className="rounded-md border border-dashed border-[#DFDFDE] px-3 py-2.5 text-center text-[11px] text-[#9B9A97]">
+                  No options yet
                 </div>
               ) : (
                 normalizedOpts.map((opt, idx) => (
-                  <div key={idx} className="flex items-center gap-1.5">
+                  <div key={idx} className="flex items-center gap-1">
                     <input
                       type="text"
                       value={opt.label}
                       onChange={(e) => handleUpdateOption(idx, e.target.value)}
                       placeholder={`Option ${idx + 1}`}
                       aria-label={`Option ${idx + 1}`}
-                      className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-page)] px-2.5 py-1.5 text-xs text-[var(--fg-primary)] focus:border-[var(--fg-primary)] focus:outline-none"
+                      className="h-7 flex-1 rounded-md border border-[#DFDFDE] bg-white px-2 text-[12px] text-[#37352F] focus:border-[#37352F] focus:outline-none"
                     />
                     <button
                       type="button"
                       onClick={() => handleRemoveOption(idx)}
                       title="Remove option"
                       aria-label={`Remove option ${idx + 1}`}
-                      className="rounded-md p-1.5 text-[var(--fg-muted)] transition-colors hover:bg-[var(--danger-bg)] hover:text-[var(--danger)]"
+                      className="rounded p-1 text-[#9B9A97] transition-colors hover:bg-[#FDF2F2] hover:text-[#D44C47]"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
@@ -357,9 +349,9 @@ export function BlockInspector({
           <div>
             <label
               htmlFor="inspector-expression"
-              className="block text-xs font-medium text-[var(--fg-secondary)]"
+              className="block text-[12px] font-medium text-[#37352F]"
             >
-              Computed Expression
+              Expression
             </label>
             <textarea
               id="inspector-expression"
@@ -372,16 +364,10 @@ export function BlockInspector({
                 }))
               }
               placeholder="(values.quantity || 0) * 25"
-              className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-2 font-mono text-xs text-[var(--fg-primary)] focus:border-[var(--fg-primary)] focus:bg-[var(--bg-page)] focus:outline-none"
+              className="mt-1 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 py-2 font-mono text-[12px] text-[#37352F] focus:border-[#37352F] focus:outline-none"
             />
-            <p className="mt-1 text-[11px] leading-relaxed text-[var(--fg-muted)]">
-              JS expression evaluated reactively against{' '}
-              <code className="rounded bg-[var(--bg-subtle)] px-1">values</code>
-              , e.g.{' '}
-              <code className="rounded bg-[var(--bg-subtle)] px-1">
-                (values.quantity || 0) * 25
-              </code>
-              .
+            <p className="mt-1 text-[11px] text-[#9B9A97]">
+              Evaluated reactively against <code>values</code>.
             </p>
           </div>
         )}
@@ -390,9 +376,9 @@ export function BlockInspector({
         <div>
           <label
             htmlFor="inspector-visible-if"
-            className="block text-xs font-medium text-[var(--fg-secondary)]"
+            className="block text-[12px] font-medium text-[#37352F]"
           >
-            Conditional Visibility (visibleIf)
+            Conditional visibility
           </label>
           <input
             id="inspector-visible-if"
@@ -405,28 +391,20 @@ export function BlockInspector({
               }))
             }
             placeholder="values.needInvoice === true"
-            className="mt-1.5 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1.5 font-mono text-xs text-[var(--fg-primary)] focus:border-[var(--fg-primary)] focus:bg-[var(--bg-page)] focus:outline-none"
+            className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 font-mono text-[12px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
           />
-          <p className="mt-1 text-[11px] leading-relaxed text-[var(--fg-muted)]">
-            Leave blank to always show. Otherwise renders when truthy, e.g.{' '}
-            <code className="rounded bg-[var(--bg-subtle)] px-1">
-              values.quantity &gt; 5
-            </code>{' '}
-            or{' '}
-            <code className="rounded bg-[var(--bg-subtle)] px-1">
-              values.needInvoice === true
-            </code>
-            .
+          <p className="mt-1 text-[11px] text-[#9B9A97]">
+            JS expression — shown when truthy.
           </p>
         </div>
       </div>
 
       {/* Footer Delete */}
-      <div className="border-t border-[var(--border-subtle)] p-3">
+      <div className="border-t border-[#EBEBEA] p-3">
         <button
           type="button"
           onClick={onDelete}
-          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-bg)] px-3 py-2 text-xs font-medium text-[var(--danger)] transition-colors hover:bg-red-100/70"
+          className="flex w-full items-center justify-center gap-1.5 rounded-md border border-[#EBEBEA] bg-white px-3 py-1.5 text-[12px] font-medium text-[#D44C47] transition-colors hover:border-[#F5C2C2] hover:bg-[#FDF2F2]"
         >
           <Trash2 className="h-3.5 w-3.5" />
           {parentRepeater ? 'Remove child field' : 'Delete block'}

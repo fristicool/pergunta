@@ -1,20 +1,41 @@
 import { notFound } from 'next/navigation';
-import { getFormById } from '@/db/queries';
-import { FormBuilder } from '@/components/builder/FormBuilder';
+import { getFormById, listSubmissionsByFormId } from '@/db/queries';
+import {
+  FormBuilder,
+  type BuilderTab,
+} from '@/components/builder/FormBuilder';
 
 export const dynamic = 'force-dynamic';
 
+function resolveInitialTab(raw?: string): BuilderTab {
+  if (raw === 'responses' || raw === 'share') {
+    return raw;
+  }
+  return 'build';
+}
+
 export default async function BuilderPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ tab?: string }>;
 }) {
-  const { id } = await params;
+  const [{ id }, resolvedSearch] = await Promise.all([params, searchParams]);
   const form = getFormById(id);
 
   if (!form) {
     notFound();
   }
 
-  return <FormBuilder initialForm={form} />;
+  const submissions = listSubmissionsByFormId(id);
+  const initialTab = resolveInitialTab(resolvedSearch.tab);
+
+  return (
+    <FormBuilder
+      initialForm={form}
+      initialSubmissions={submissions}
+      initialTab={initialTab}
+    />
+  );
 }

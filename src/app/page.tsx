@@ -3,7 +3,16 @@ import { DashboardClient } from '@/components/dashboard/DashboardClient';
 
 export const dynamic = 'force-dynamic';
 
-export default function DashboardPage() {
+interface DashboardPageProps {
+  searchParams: Promise<{ view?: string }>;
+}
+
+export default async function DashboardPage({
+  searchParams,
+}: DashboardPageProps) {
+  const { view } = await searchParams;
   const forms = listFormsWithCounts();
-  return <DashboardClient initialForms={forms} />;
+  const initialView = view === 'templates' ? 'templates' : 'forms';
+
+  return <DashboardClient initialForms={forms} initialView={initialView} />;
 }

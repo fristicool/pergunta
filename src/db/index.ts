@@ -15,7 +15,7 @@ const globalForDb = globalThis as typeof globalThis & {
   __scriptformDb?: DbSingleton;
 };
 
-function initSchema(sqlite: Database.Database): void {
+export function initSchema(sqlite: Database.Database): void {
   sqlite.pragma('journal_mode = WAL');
   sqlite.pragma('foreign_keys = ON');
 
@@ -28,6 +28,7 @@ function initSchema(sqlite: Database.Database): void {
       blocks_json TEXT NOT NULL,
       client_script TEXT NOT NULL DEFAULT '',
       server_script TEXT NOT NULL DEFAULT '',
+      theme_json TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -44,6 +45,16 @@ function initSchema(sqlite: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_submissions_form_id
       ON submissions(form_id);
   `);
+
+  const columns = sqlite
+    .prepare('PRAGMA table_info(forms)')
+    .all() as Array<{ name: string }>;
+  const hasThemeJson = columns.some((col) => col.name === 'theme_json');
+  if (!hasThemeJson) {
+    sqlite.exec(
+      "ALTER TABLE forms ADD COLUMN theme_json TEXT NOT NULL DEFAULT '{}'"
+    );
+  }
 }
 
 function getDbPath(): string {
