@@ -1,4 +1,4 @@
-import type { ScriptLogEntry } from '@/lib/types';
+import type { ActionCallLog, ScriptLogEntry } from '@/lib/types';
 
 export type HookExecutionName =
   | 'prefill'
@@ -19,6 +19,7 @@ export interface ScriptRunRecord {
   durationMs: number;
   fieldKey?: string;
   logs: ScriptLogEntry[];
+  actionCalls?: ActionCallLog[];
   error?: string;
   blocked?: boolean;
   trigger?: string;

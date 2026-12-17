@@ -16,4 +16,6 @@ export {
   type ClientHookContext,
   type ClientHookOptions,
   type ClientFormApi,
+  type ClientCallActionResponse,
+  type ClientProgressState,
 } from './client-runner';

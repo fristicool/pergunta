@@ -15,6 +15,7 @@ import {
   runClientHookAsync,
 } from '@/lib/engine';
 import {
+  runServerActionAsync,
   runServerScript,
   runServerScriptAsync,
 } from '@/lib/engine/server-runner';
@@ -550,6 +551,129 @@ describe('client hook runner', () => {
     expect(timedOutRes.error).toMatch(/timed out/i);
     expect(timedOutRes.values.tooLate).toBeUndefined();
   });
+
+  it('supports form.callAction with live onProgress flush, actionCalls logging, try/catch errors, and sync rejection', async () => {
+    const progressSnapshots: Array<{
+      loading?: boolean;
+      hint?: string | null;
+      city?: unknown;
+    }> = [];
+
+    const script = `
+      async function onChange(fieldKey, value, form) {
+        if (fieldKey !== 'postalCode') return;
+        form.setLoading('postalCode', true);
+        form.setHint('postalCode', 'Looking up...');
+        try {
+          const data = await form.callAction('lookupPostalCode', {
+            postalCode: value,
+            country: form.values.country || 'us',
+          });
+          form.setValue('city', data.city);
+          form.setHint('postalCode', 'Matched ' + data.city);
+        } catch (err) {
+          form.setError('postalCode', err.message);
+          form.setHint('postalCode', null);
+        } finally {
+          form.setLoading('postalCode', false);
+        }
+      }
+    `;
+
+    // 1. Successful callAction flushes onProgress while in flight
+    const okRes = await runClientHookAsync(script, 'onChange', {
+      values: { country: 'us', postalCode: '90210' },
+      fieldKey: 'postalCode',
+      fieldValue: '90210',
+      onProgress: (partial) => {
+        progressSnapshots.push({
+          loading: partial.fieldOverrides.postalCode?.loading,
+          hint: partial.fieldOverrides.postalCode?.hint,
+          city: partial.values.city,
+        });
+      },
+      callAction: async (name, params) => {
+        expect(name).toBe('lookupPostalCode');
+        expect(params).toEqual({ postalCode: '90210', country: 'us' });
+        // onProgress should already have fired before awaiting callAction
+        expect(progressSnapshots).toHaveLength(1);
+        expect(progressSnapshots[0]).toEqual({
+          loading: true,
+          hint: 'Looking up...',
+          city: undefined,
+        });
+        return {
+          ok: true,
+          data: { city: 'Beverly Hills', state: 'California' },
+          durationMs: 12,
+          outboundRequests: [
+            {
+              method: 'GET',
+              url: 'https://api.zippopotam.us/us/90210',
+              status: 200,
+              ok: true,
+              durationMs: 10,
+            },
+          ],
+        };
+      },
+    });
+
+    expect(okRes.error).toBeUndefined();
+    expect(okRes.values.city).toBe('Beverly Hills');
+    expect(okRes.fieldOverrides.postalCode).toEqual({
+      loading: false,
+      hint: 'Matched Beverly Hills',
+    });
+    expect(okRes.actionCalls).toHaveLength(1);
+    expect(okRes.actionCalls?.[0]).toMatchObject({
+      action: 'lookupPostalCode',
+      ok: true,
+      durationMs: 12,
+    });
+    expect(okRes.actionCalls?.[0]?.outboundRequests).toHaveLength(1);
+
+    // 2. Failed action (!res.ok) throws inside hook so try/catch handles it cleanly
+    const failedRes = await runClientHookAsync(script, 'onChange', {
+      values: { country: 'us', postalCode: '00000' },
+      fieldKey: 'postalCode',
+      fieldValue: '00000',
+      callAction: async () => ({
+        ok: false,
+        data: null,
+        durationMs: 8,
+        error: 'Postal code not found',
+      }),
+    });
+
+    expect(failedRes.error).toBeUndefined();
+    expect(failedRes.errors.postalCode).toBe('Postal code not found');
+    expect(failedRes.fieldOverrides.postalCode?.loading).toBe(false);
+    expect(failedRes.actionCalls).toHaveLength(1);
+    expect(failedRes.actionCalls?.[0]).toMatchObject({
+      action: 'lookupPostalCode',
+      ok: false,
+      error: 'Postal code not found',
+    });
+
+    // 3. Missing ctx.callAction rejects cleanly
+    const unavailableRes = await runClientHookAsync(
+      `async function onLoad(form) { await form.callAction('loadCountries'); }`,
+      'onLoad',
+      { values: {} }
+    );
+    expect(unavailableRes.error).toBe(
+      'form.callAction() is unavailable in this environment'
+    );
+
+    // 4. Synchronous runClientHook rejects form.callAction
+    const syncRes = runClientHook(
+      `function onLoad(form) { form.callAction('loadCountries'); }`,
+      'onLoad',
+      { values: {} }
+    );
+    expect(syncRes.error).toContain('form.callAction() requires an async hook');
+  });
 });
 
 describe('server script runner (node:vm)', () => {
@@ -855,5 +979,149 @@ describe('server script runner (node:vm)', () => {
     );
     expect(timedOut.ok).toBe(false);
     expect(timedOut.error).toMatch(/timed out/i);
+  });
+
+  it('runServerActionAsync executes named actions with ctx.fetch, frozen ctx.secrets, fallback action_<name>, and sandbox enforcement', async () => {
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      if (url.includes('api.zippopotam.us/us/90210')) {
+        return new Response(
+          JSON.stringify({
+            country: 'United States',
+            'post code': '90210',
+            places: [{ 'place name': 'Beverly Hills', state: 'California' }],
+            authEcho: headers.Authorization || null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const script = `
+      const actions = {
+        async lookupPostalCode({ postalCode, country }, ctx) {
+          let secretsFrozen = false;
+          try {
+            ctx.secrets.API_KEY = 'mutated';
+          } catch {
+            secretsFrozen = true;
+          }
+          const res = await ctx.fetch(
+            'https://api.zippopotam.us/' + country + '/' + postalCode,
+            { headers: { Authorization: 'Bearer ' + ctx.secrets.API_KEY } }
+          );
+          const json = await res.json();
+          console.log('lookup ok for', ctx.formMeta.slug);
+          return {
+            city: json.places[0]['place name'],
+            state: json.places[0].state,
+            secretsFrozen,
+            authEcho: json.authEcho,
+            fromValues: ctx.values.country,
+          };
+        },
+        listItems() {
+          return ['alpha', 'beta'];
+        },
+      };
+
+      async function action_ping(params) {
+        return 'pong:' + (params.msg || '');
+      }
+    `;
+
+    // 1. Primary actions[name] with ctx.fetch + ctx.secrets
+    const lookupRes = await runServerActionAsync(
+      script,
+      {
+        action: 'lookupPostalCode',
+        params: { postalCode: '90210', country: 'us' },
+        values: { country: 'us' },
+        formMeta: SHOWCASE_META,
+        scriptConfig: {
+          allowedDomains: ['api.zippopotam.us'],
+          secrets: { API_KEY: 'zip-secret' },
+        },
+      },
+      { fetchImpl: mockFetch }
+    );
+    expect(lookupRes.ok).toBe(true);
+    expect(lookupRes.action).toBe('lookupPostalCode');
+    expect(lookupRes.data).toEqual({
+      city: 'Beverly Hills',
+      state: 'California',
+      secretsFrozen: true,
+      authEcho: 'Bearer zip-secret',
+      fromValues: 'us',
+    });
+    expect(lookupRes.outboundRequests).toHaveLength(1);
+    expect(lookupRes.outboundRequests[0]).toMatchObject({
+      method: 'GET',
+      url: 'https://api.zippopotam.us/us/90210',
+      status: 200,
+      ok: true,
+    });
+    expect(lookupRes.logs[0]).toMatchObject({
+      level: 'log',
+      hook: 'action:lookupPostalCode',
+    });
+
+    // 2. Array and primitive return values preserved cleanly as `data`
+    const arrRes = await runServerActionAsync(script, {
+      action: 'listItems',
+      formMeta: SHOWCASE_META,
+    });
+    expect(arrRes.ok).toBe(true);
+    expect(arrRes.data).toEqual(['alpha', 'beta']);
+
+    const fallbackRes = await runServerActionAsync(script, {
+      action: 'ping',
+      params: { msg: 'hi' },
+      formMeta: SHOWCASE_META,
+    });
+    expect(fallbackRes.ok).toBe(true);
+    expect(fallbackRes.data).toBe('pong:hi');
+
+    // 3. Missing action returns clear error
+    const missingRes = await runServerActionAsync(script, {
+      action: 'doesNotExist',
+      formMeta: SHOWCASE_META,
+    });
+    expect(missingRes.ok).toBe(false);
+    expect(missingRes.data).toBeNull();
+    expect(missingRes.error).toBe(
+      'Server action "doesNotExist" is not defined in onSubmit.js'
+    );
+
+    // 4. Blocked domain enforcement
+    const blockedDomain = await runServerActionAsync(
+      script,
+      {
+        action: 'lookupPostalCode',
+        params: { postalCode: '90210', country: 'us' },
+        formMeta: SHOWCASE_META,
+        scriptConfig: { allowedDomains: ['other.example.com'], secrets: {} },
+      },
+      { fetchImpl: mockFetch }
+    );
+    expect(blockedDomain.ok).toBe(false);
+    expect(blockedDomain.error).toMatch(/not in allowedDomains/i);
+    expect(blockedDomain.outboundRequests).toHaveLength(1);
+    expect(blockedDomain.outboundRequests[0]?.ok).toBe(false);
+
+    // 5. Private/loopback IP SSRF block
+    const blockedIp = await runServerActionAsync(
+      `const actions = { async probe(_p, ctx) { return await ctx.fetch('http://127.0.0.1:8080/internal'); } };`,
+      {
+        action: 'probe',
+        formMeta: SHOWCASE_META,
+        scriptConfig: { allowedDomains: ['api.zippopotam.us'], secrets: {} },
+      },
+      { fetchImpl: mockFetch }
+    );
+    expect(blockedIp.ok).toBe(false);
+    expect(blockedIp.error).toMatch(/private or loopback/i);
   });
 });

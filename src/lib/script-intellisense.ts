@@ -169,6 +169,12 @@ const CLIENT_FORM_COMPLETIONS: CompletionItem[] = [
     detail: "(message: string, tone?: 'info' | 'success' | 'warning' | 'error') => void",
     info: 'Display a transient notification toast in the form UI.',
   },
+  {
+    label: 'callAction',
+    type: 'method',
+    detail: '(name: string, params?: Record<string, unknown>) => Promise<any>',
+    info: 'Invoke a named server action defined in onSubmit.js via the sandboxed server bridge.',
+  },
 ];
 
 const SERVER_META_COMPLETIONS: CompletionItem[] = [
@@ -324,6 +330,200 @@ function fieldToCompletionItem(
   };
 }
 
+export function extractServerActionNames(serverScript: string): string[] {
+  if (typeof serverScript !== 'string' || serverScript.trim().length === 0) {
+    return [];
+  }
+
+  const withoutComments = maskJsSource(serverScript, false);
+  const found = new Set<string>();
+
+  const addName = (raw: string) => {
+    const trimmed = raw.trim();
+    if (
+      trimmed.length > 0 &&
+      trimmed !== '__proto__' &&
+      trimmed !== 'prototype' &&
+      trimmed !== 'constructor'
+    ) {
+      found.add(trimmed);
+    }
+  };
+
+  // 1. Scan top-level keys inside `const/let/var actions = { ... }`
+  const actionsDeclRegex = /\b(?:const|let|var)\s+actions\s*=\s*\{/g;
+  let declMatch: RegExpExecArray | null;
+  while ((declMatch = actionsDeclRegex.exec(withoutComments)) !== null) {
+    let i = declMatch.index + declMatch[0].length;
+    const len = withoutComments.length;
+    let braceDepth = 1;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let expectKey = true;
+
+    const skipString = () => {
+      const quote = withoutComments[i];
+      i += 1;
+      while (i < len) {
+        if (withoutComments[i] === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (withoutComments[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+    };
+
+    while (i < len && braceDepth > 0) {
+      const ch = withoutComments[i];
+
+      if (ch === "'" || ch === '"' || ch === '`') {
+        if (
+          expectKey &&
+          braceDepth === 1 &&
+          parenDepth === 0 &&
+          bracketDepth === 0 &&
+          ch !== '`'
+        ) {
+          const quote = ch;
+          const start = i + 1;
+          i += 1;
+          while (i < len) {
+            if (withoutComments[i] === '\\' && i + 1 < len) {
+              i += 2;
+              continue;
+            }
+            if (withoutComments[i] === quote) {
+              break;
+            }
+            i += 1;
+          }
+          const keyName = withoutComments.slice(start, i);
+          if (i < len && withoutComments[i] === quote) {
+            i += 1;
+          }
+          let j = i;
+          while (j < len && /\s/.test(withoutComments[j])) j += 1;
+          if (
+            j < len &&
+            (withoutComments[j] === ':' || withoutComments[j] === '(')
+          ) {
+            addName(keyName);
+            expectKey = false;
+          }
+          continue;
+        }
+        skipString();
+        continue;
+      }
+
+      if (
+        expectKey &&
+        braceDepth === 1 &&
+        parenDepth === 0 &&
+        bracketDepth === 0
+      ) {
+        if (/\s/.test(ch) || ch === ',') {
+          i += 1;
+          continue;
+        }
+        if (ch === '}') {
+          braceDepth -= 1;
+          i += 1;
+          break;
+        }
+        if (/[a-zA-Z_$]/.test(ch)) {
+          const identStart = i;
+          while (i < len && /[a-zA-Z0-9_$]/.test(withoutComments[i])) {
+            i += 1;
+          }
+          const ident = withoutComments.slice(identStart, i);
+          let j = i;
+          while (j < len && /\s/.test(withoutComments[j])) j += 1;
+          const nextChar = j < len ? withoutComments[j] : '';
+
+          if (
+            ident === 'async' &&
+            nextChar !== ':' &&
+            nextChar !== '(' &&
+            nextChar !== ',' &&
+            nextChar !== '}'
+          ) {
+            i = j;
+            continue;
+          }
+
+          if (
+            nextChar === ':' ||
+            nextChar === '(' ||
+            nextChar === ',' ||
+            nextChar === '}'
+          ) {
+            addName(ident);
+            expectKey = false;
+            if (nextChar === ',') {
+              i = j + 1;
+              expectKey = true;
+            } else if (nextChar === '}') {
+              i = j;
+            }
+          } else {
+            expectKey = false;
+          }
+          continue;
+        }
+      }
+
+      if (ch === '{') {
+        braceDepth += 1;
+      } else if (ch === '}') {
+        braceDepth -= 1;
+        if (braceDepth === 0) {
+          i += 1;
+          break;
+        }
+      } else if (ch === '(') {
+        parenDepth += 1;
+      } else if (ch === ')') {
+        parenDepth = Math.max(0, parenDepth - 1);
+      } else if (ch === '[') {
+        bracketDepth += 1;
+      } else if (ch === ']') {
+        bracketDepth = Math.max(0, bracketDepth - 1);
+      } else if (
+        ch === ',' &&
+        braceDepth === 1 &&
+        parenDepth === 0 &&
+        bracketDepth === 0
+      ) {
+        expectKey = true;
+      }
+
+      i += 1;
+    }
+  }
+
+  // 2. Fallback: `function action_<name>(...)` or `const/let/var action_<name> = ...`
+  const fallbackFnRegex =
+    /\b(?:async\s+)?function\s+action_([a-zA-Z0-9_$]+)\s*\(/g;
+  let fnMatch: RegExpExecArray | null;
+  while ((fnMatch = fallbackFnRegex.exec(withoutComments)) !== null) {
+    if (fnMatch[1]) addName(fnMatch[1]);
+  }
+
+  const fallbackVarRegex =
+    /\b(?:const|let|var)\s+action_([a-zA-Z0-9_$]+)\s*=/g;
+  let varMatch: RegExpExecArray | null;
+  while ((varMatch = fallbackVarRegex.exec(withoutComments)) !== null) {
+    if (varMatch[1]) addName(varMatch[1]);
+  }
+
+  return Array.from(found);
+}
+
 /**
  * Returns schema-driven completion items for the given cursor context.
  * `fromOffset` is the 0-based character index within `context.beforeCursor`
@@ -332,13 +532,33 @@ function fieldToCompletionItem(
 export function getSchemaCompletions(
   blocks: Block[],
   mode: 'client' | 'server',
-  context: { prefix: string; beforeCursor: string }
+  context: { prefix: string; beforeCursor: string },
+  serverScript?: string
 ): { fromOffset: number; items: CompletionItem[] } | null {
   const before = context.beforeCursor ?? '';
   const fields = extractFieldSchemas(blocks);
 
-  // 1. String key argument inside form.set*( '...' or fieldKey === '...'
+  // 1. String key argument inside form.callAction('...', form.set*('...', or fieldKey === '...'
   if (mode === 'client') {
+    const callActionMatch =
+      /form\.callAction\(\s*(['"`])([^'"`]*)$/.exec(before);
+    if (callActionMatch) {
+      const typed = callActionMatch[2] ?? '';
+      const actionNames = serverScript
+        ? extractServerActionNames(serverScript)
+        : [];
+      const actionItems: CompletionItem[] = actionNames.map((name) => ({
+        label: name,
+        type: 'method',
+        detail: 'server action',
+        info: `Named server action "${name}" defined in onSubmit.js`,
+      }));
+      return {
+        fromOffset: before.length - typed.length,
+        items: filterByPrefix(actionItems, typed),
+      };
+    }
+
     const formMethodKeyMatch =
       /form\.(setValue|setOptions|setError|setHidden|setDisabled|setRequired|setLabel|setHint|setLoading)\(\s*(['"`])([^'"`]*)$/.exec(
         before
@@ -592,7 +812,8 @@ const SANDBOX_BLOCKED_GLOBALS: Array<{ name: string; hint: string }> = [
 export function lintFormScript(
   code: string,
   blocks: Block[],
-  mode: 'client' | 'server'
+  mode: 'client' | 'server',
+  serverScript?: string
 ): LintDiagnostic[] {
   if (typeof code !== 'string' || code.trim().length === 0) {
     return [];
@@ -777,6 +998,30 @@ export function lintFormScript(
       const from = vmMatch.index + dotIdx + 1;
       const to = from + prop.length;
       warnUnknownKey(prop, from, to, valueKeys);
+    }
+  }
+
+  // 5. Unknown server action references in form.callAction('...')
+  if (mode === 'client' && typeof serverScript === 'string') {
+    const definedActions = new Set(extractServerActionNames(serverScript));
+    const callActionRegex = /\bform\.callAction\(\s*(['"])([^'"]+)\1/g;
+    let actMatch: RegExpExecArray | null;
+    while ((actMatch = callActionRegex.exec(withoutComments)) !== null) {
+      const actionName = actMatch[2];
+      if (definedActions.has(actionName)) continue;
+      const nameStartInMatch = actMatch[0].lastIndexOf(actionName);
+      const from = actMatch.index + nameStartInMatch;
+      const to = from + actionName.length;
+      const suggestion = findClosestKey(actionName, definedActions);
+      const message = suggestion
+        ? `Unknown server action "${actionName}". Did you mean "${suggestion}"?`
+        : `Unknown server action "${actionName}" is not defined in onSubmit.js.`;
+      diagnostics.push({
+        from,
+        to,
+        severity: 'warning',
+        message,
+      });
     }
   }
 

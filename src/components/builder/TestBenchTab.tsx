@@ -15,13 +15,17 @@ import {
   Sparkles,
   Trash2,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import {
   computeDerivedValues,
   runClientHookAsync,
+  type ClientCallActionResponse,
 } from '@/lib/engine';
+import { extractServerActionNames } from '@/lib/script-intellisense';
 import {
   normalizeOptions,
+  type ActionCallLog,
   type Block,
   type FieldUiOverride,
   type ScriptConfig,
@@ -29,6 +33,7 @@ import {
   type ScriptLogEntry,
   type ScriptToast,
   type SelectOption,
+  type ServerActionResult,
   type ServerScriptResult,
   type SubmissionRecord,
 } from '@/lib/types';
@@ -51,10 +56,17 @@ interface ClientPipelineResult {
   fieldOverrides: Record<string, FieldUiOverride>;
   toasts: ScriptToast[];
   logs: ScriptLogEntry[];
+  actionCalls: ActionCallLog[];
   durationMs: number;
   blocked: boolean;
   error?: string;
 }
+
+type TestBenchCallActionFn = (
+  actionName: string,
+  params: Record<string, unknown> | undefined,
+  currentValues: Record<string, unknown>
+) => Promise<ClientCallActionResponse>;
 
 interface FixtureRunResult {
   fixtureId: string;
@@ -151,10 +163,12 @@ function formatLogArg(arg: unknown): string {
 async function executeClientPipeline(
   script: string,
   blocks: Block[],
-  initialPayload: Record<string, unknown>
+  initialPayload: Record<string, unknown>,
+  callActionFn?: TestBenchCallActionFn
 ): Promise<ClientPipelineResult> {
   const logs: ScriptLogEntry[] = [];
   const toasts: ScriptToast[] = [];
+  const actionCalls: ActionCallLog[] = [];
   let totalDuration = 0;
   let runtimeError: string | undefined;
 
@@ -163,12 +177,28 @@ async function executeClientPipeline(
   let currentOptionsOverrides: Record<string, SelectOption[]> = {};
   let currentFieldOverrides: Record<string, FieldUiOverride> = {};
 
+  const makeActionBridge = () => {
+    let liveValues = currentValues;
+    return {
+      onProgress: (partial: { values: Record<string, unknown> }) => {
+        liveValues = partial.values;
+      },
+      callAction: callActionFn
+        ? (actionName: string, params?: Record<string, unknown>) =>
+            callActionFn(actionName, params, liveValues)
+        : undefined,
+    };
+  };
+
   // 1. onLoad
+  const loadBridge = makeActionBridge();
   const loadRes = await runClientHookAsync(script, 'onLoad', {
     values: currentValues,
     errors: currentErrors,
     optionsOverrides: currentOptionsOverrides,
     fieldOverrides: currentFieldOverrides,
+    callAction: loadBridge.callAction,
+    onProgress: loadBridge.onProgress,
   });
   currentValues = loadRes.values;
   currentErrors = loadRes.errors;
@@ -176,6 +206,7 @@ async function executeClientPipeline(
   currentFieldOverrides = loadRes.fieldOverrides;
   toasts.push(...loadRes.toasts);
   logs.push(...loadRes.logs);
+  if (loadRes.actionCalls?.length) actionCalls.push(...loadRes.actionCalls);
   totalDuration += loadRes.durationMs;
   if (loadRes.error) runtimeError = loadRes.error;
 
@@ -190,6 +221,7 @@ async function executeClientPipeline(
   });
 
   for (const key of populatedKeys) {
+    const changeBridge = makeActionBridge();
     const changeRes = await runClientHookAsync(script, 'onChange', {
       values: currentValues,
       errors: currentErrors,
@@ -197,6 +229,8 @@ async function executeClientPipeline(
       fieldOverrides: currentFieldOverrides,
       fieldKey: key,
       fieldValue: currentValues[key],
+      callAction: changeBridge.callAction,
+      onProgress: changeBridge.onProgress,
     });
     currentValues = changeRes.values;
     currentErrors = changeRes.errors;
@@ -204,6 +238,9 @@ async function executeClientPipeline(
     currentFieldOverrides = changeRes.fieldOverrides;
     toasts.push(...changeRes.toasts);
     logs.push(...changeRes.logs);
+    if (changeRes.actionCalls?.length) {
+      actionCalls.push(...changeRes.actionCalls);
+    }
     totalDuration += changeRes.durationMs;
     if (changeRes.error && !runtimeError) {
       runtimeError = changeRes.error;
@@ -215,11 +252,14 @@ async function executeClientPipeline(
   currentValues = derived2.values;
 
   // 4. onBeforeSubmit
+  const submitBridge = makeActionBridge();
   const submitRes = await runClientHookAsync(script, 'onBeforeSubmit', {
     values: currentValues,
     errors: currentErrors,
     optionsOverrides: currentOptionsOverrides,
     fieldOverrides: currentFieldOverrides,
+    callAction: submitBridge.callAction,
+    onProgress: submitBridge.onProgress,
   });
   currentValues = submitRes.values;
   currentErrors = submitRes.errors;
@@ -227,6 +267,9 @@ async function executeClientPipeline(
   currentFieldOverrides = submitRes.fieldOverrides;
   toasts.push(...submitRes.toasts);
   logs.push(...submitRes.logs);
+  if (submitRes.actionCalls?.length) {
+    actionCalls.push(...submitRes.actionCalls);
+  }
   totalDuration += submitRes.durationMs;
   if (submitRes.error && !runtimeError) {
     runtimeError = submitRes.error;
@@ -246,6 +289,7 @@ async function executeClientPipeline(
     fieldOverrides: currentFieldOverrides,
     toasts,
     logs,
+    actionCalls,
     durationMs: Math.round(totalDuration * 100) / 100,
     blocked: Boolean(submitRes.blocked || hasActiveFieldErrors || runtimeError),
     error: runtimeError,
@@ -283,6 +327,53 @@ export function TestBenchTab({
     null
   );
   const [serverFetchError, setServerFetchError] = useState<string | null>(null);
+
+  // Run Server Action card state
+  const detectedActions = useMemo(
+    () => extractServerActionNames(serverScript),
+    [serverScript]
+  );
+  const [selectedActionName, setSelectedActionName] = useState<string>(
+    () => detectedActions[0] ?? ''
+  );
+  const [actionParamsText, setActionParamsText] = useState<string>('{}');
+  const [isRunningAction, setIsRunningAction] = useState(false);
+  const [actionResult, setActionResult] = useState<ServerActionResult | null>(
+    null
+  );
+  const [actionFetchError, setActionFetchError] = useState<string | null>(null);
+
+  const effectiveActionName = useMemo(() => {
+    if (detectedActions.length > 0) {
+      return detectedActions.includes(selectedActionName)
+        ? selectedActionName
+        : detectedActions[0];
+    }
+    return selectedActionName;
+  }, [detectedActions, selectedActionName]);
+
+  const parsedActionParams = useMemo<{
+    ok: boolean;
+    data?: Record<string, unknown>;
+    error?: string;
+  }>(() => {
+    const trimmed = actionParamsText.trim();
+    if (!trimmed) {
+      return { ok: true, data: {} };
+    }
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, error: 'Params must be a JSON object' };
+      }
+      return { ok: true, data: parsed as Record<string, unknown> };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Invalid JSON',
+      };
+    }
+  }, [actionParamsText]);
 
   // Save fixture form
   const [fixtureName, setFixtureName] = useState('');
@@ -352,6 +443,81 @@ export function TestBenchTab({
     setPayloadText(JSON.stringify(mock, null, 2));
   };
 
+  const invokeServerActionDryRun = async (
+    action: string,
+    params: Record<string, unknown> | undefined,
+    values: Record<string, unknown>
+  ): Promise<{ result: ServerActionResult | null; error: string | null }> => {
+    try {
+      const response = await fetch(`/api/forms/${formId}/action`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action,
+          params: params ?? {},
+          values,
+          dryRun: true,
+          serverScript,
+          scriptConfig,
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        actionResult?: ServerActionResult;
+        error?: string;
+      };
+      if (data.actionResult) {
+        return {
+          result: data.actionResult,
+          error: data.actionResult.ok
+            ? null
+            : data.actionResult.error ||
+              data.error ||
+              `Action failed (HTTP ${response.status})`,
+        };
+      }
+      return {
+        result: null,
+        error: data.error || `Server action failed (HTTP ${response.status})`,
+      };
+    } catch (err) {
+      return {
+        result: null,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Network error during server action',
+      };
+    }
+  };
+
+  const callActionBridge: TestBenchCallActionFn = async (
+    actionName,
+    params,
+    currentValues
+  ) => {
+    const { result, error } = await invokeServerActionDryRun(
+      actionName,
+      params,
+      currentValues
+    );
+    if (!result) {
+      return {
+        ok: false,
+        data: null,
+        durationMs: 0,
+        error: error || 'Server action failed',
+        outboundRequests: [],
+      };
+    }
+    return {
+      ok: result.ok,
+      data: result.data,
+      durationMs: result.durationMs,
+      error: result.error,
+      outboundRequests: result.outboundRequests,
+    };
+  };
+
   const handleRunClient = async () => {
     if (!parsedPayload.ok || !parsedPayload.data) return;
     setIsRunningClient(true);
@@ -359,11 +525,32 @@ export function TestBenchTab({
       const res = await executeClientPipeline(
         clientScript,
         blocks,
-        parsedPayload.data
+        parsedPayload.data,
+        callActionBridge
       );
       setClientResult(res);
     } finally {
       setIsRunningClient(false);
+    }
+  };
+
+  const handleRunServerAction = async () => {
+    const name = effectiveActionName.trim();
+    if (!name || !parsedActionParams.ok) return;
+    setIsRunningAction(true);
+    setActionFetchError(null);
+    try {
+      const currentValues =
+        parsedPayload.ok && parsedPayload.data ? parsedPayload.data : {};
+      const { result, error } = await invokeServerActionDryRun(
+        name,
+        parsedActionParams.data ?? {},
+        currentValues
+      );
+      setActionResult(result);
+      setActionFetchError(error);
+    } finally {
+      setIsRunningAction(false);
     }
   };
 
@@ -476,7 +663,8 @@ export function TestBenchTab({
         const clientRes = await executeClientPipeline(
           clientScript,
           blocks,
-          fixture.values
+          fixture.values,
+          callActionBridge
         );
 
         if (clientRes.error && fixture.expectBlocked !== true) {
@@ -783,6 +971,86 @@ export function TestBenchTab({
                 </pre>
               </div>
 
+              {/* Server Action Calls */}
+              {clientResult.actionCalls.length > 0 && (
+                <div>
+                  <div className="mb-1 text-[10.5px] font-medium uppercase tracking-wide text-[#9B9A97]">
+                    Server Action Calls ({clientResult.actionCalls.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {clientResult.actionCalls.map((call, idx) => (
+                      <div
+                        key={`${call.action}:${idx}`}
+                        className="rounded border border-[#EBEBEA] bg-[#FBFBFB] px-2 py-1.5 font-mono text-[11px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-[#37352F]">
+                            <Zap className="h-3 w-3 shrink-0 text-[#787774]" />
+                            <span className="truncate font-semibold">
+                              {call.action}
+                            </span>
+                            <span
+                              className={`shrink-0 rounded px-1 py-0.5 text-[9.5px] font-medium ${
+                                call.ok
+                                  ? 'bg-[#ECFDF5] text-[#0F766E]'
+                                  : 'bg-[#FDF2F2] text-[#D44C47]'
+                              }`}
+                            >
+                              {call.ok ? 'OK' : 'ERR'}
+                            </span>
+                          </span>
+                          <span className="shrink-0 text-[#9B9A97]">
+                            {call.durationMs}ms
+                          </span>
+                        </div>
+
+                        {call.error && (
+                          <div className="mt-1 whitespace-pre-wrap break-words text-[#D44C47]">
+                            {call.error}
+                          </div>
+                        )}
+
+                        {call.outboundRequests &&
+                          call.outboundRequests.length > 0 && (
+                            <div className="mt-1.5 space-y-1 border-t border-[#EBEBEA] pt-1.5">
+                              {call.outboundRequests.map((req, reqIdx) => (
+                                <div
+                                  key={reqIdx}
+                                  className="text-[10.5px]"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="inline-flex min-w-0 items-center gap-1 truncate text-[#37352F]">
+                                      <Globe className="h-3 w-3 shrink-0 text-[#787774]" />
+                                      <span className="font-semibold">
+                                        {req.method}
+                                      </span>
+                                      <span className="truncate">{req.url}</span>
+                                    </span>
+                                    <span
+                                      className={`shrink-0 ${
+                                        req.ok
+                                          ? 'text-[#0F766E]'
+                                          : 'text-[#D44C47]'
+                                      }`}
+                                    >
+                                      {req.status ?? 'ERR'} · {req.durationMs}ms
+                                    </span>
+                                  </div>
+                                  {req.error && (
+                                    <div className="mt-0.5 whitespace-pre-wrap break-words text-[#D44C47]">
+                                      {req.error}
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Console Logs */}
               {clientResult.logs.length > 0 && (
                 <div>
@@ -924,6 +1192,206 @@ export function TestBenchTab({
             </div>
           </div>
         )}
+
+        {/* Run Server Action Card */}
+        <div className="rounded-lg border border-[#EBEBEA] bg-white">
+          <div className="flex items-center justify-between border-b border-[#EBEBEA] bg-[#FBFBFB] px-3 py-2">
+            <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#37352F]">
+              <Zap className="h-3.5 w-3.5 text-[#787774]" />
+              <span>Run Server Action</span>
+              {detectedActions.length > 0 && (
+                <span className="font-mono text-[11px] font-normal text-[#9B9A97]">
+                  ({detectedActions.length})
+                </span>
+              )}
+            </div>
+            <span className="text-[10.5px] text-[#9B9A97]">
+              Dry-Run · Zero DB writes
+            </span>
+          </div>
+
+          <div className="space-y-2 p-2.5 text-[11.5px]">
+            <div className="flex items-center gap-1.5">
+              {detectedActions.length > 0 ? (
+                <select
+                  aria-label="Server action name"
+                  value={effectiveActionName}
+                  onChange={(e) => setSelectedActionName(e.target.value)}
+                  className="h-7 min-w-0 flex-1 rounded-md border border-[#DFDFDE] bg-white px-2 font-mono text-[11.5px] text-[#37352F] focus:border-[#37352F] focus:outline-none"
+                >
+                  {detectedActions.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  aria-label="Server action name"
+                  value={selectedActionName}
+                  onChange={(e) => setSelectedActionName(e.target.value)}
+                  placeholder="Action name (e.g. lookupPostalCode)"
+                  className="h-7 min-w-0 flex-1 rounded-md border border-[#DFDFDE] bg-white px-2 font-mono text-[11.5px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+                />
+              )}
+
+              <button
+                type="button"
+                disabled={
+                  !effectiveActionName.trim() ||
+                  !parsedActionParams.ok ||
+                  isRunningAction
+                }
+                onClick={() => void handleRunServerAction()}
+                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[#191919] bg-white px-2.5 text-[11.5px] font-medium text-[#191919] transition-colors hover:bg-[#F5F5F4] disabled:opacity-40"
+              >
+                {isRunningAction ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Play className="h-2.5 w-2.5" />
+                )}
+                Run Action
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10.5px] text-[#787774]">
+                <span className="font-medium text-[#37352F]">
+                  Params (JSON)
+                </span>
+                {parsedActionParams.ok ? (
+                  <span className="font-mono text-[#0F766E]">Valid JSON</span>
+                ) : (
+                  <span className="truncate font-mono text-[#D44C47]">
+                    {parsedActionParams.error}
+                  </span>
+                )}
+              </div>
+              <textarea
+                aria-label="Server action params JSON"
+                value={actionParamsText}
+                onChange={(e) => setActionParamsText(e.target.value)}
+                rows={3}
+                spellCheck={false}
+                placeholder='{"postalCode": "90210", "country": "US"}'
+                className="w-full resize-y rounded-md border border-[#DFDFDE] bg-[#1F2227] p-2 font-mono text-[11.5px] leading-relaxed text-[#E5E7EB] placeholder:text-[#6B7280] focus:border-[#37352F] focus:outline-none"
+              />
+            </div>
+
+            {(actionResult || actionFetchError) && (
+              <div className="space-y-2 border-t border-[#EBEBEA] pt-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono text-[11px] font-medium text-[#37352F]">
+                      {actionResult?.action || effectiveActionName}
+                    </span>
+                    <span
+                      className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                        actionFetchError || !actionResult?.ok
+                          ? 'bg-[#FDF2F2] text-[#D44C47]'
+                          : 'bg-[#ECFDF5] text-[#0F766E]'
+                      }`}
+                    >
+                      {actionFetchError || !actionResult?.ok ? 'Error' : 'OK'}
+                    </span>
+                  </div>
+                  {actionResult && (
+                    <span className="font-mono text-[11px] text-[#9B9A97]">
+                      {actionResult.durationMs}ms
+                    </span>
+                  )}
+                </div>
+
+                {(actionFetchError || actionResult?.error) && (
+                  <div className="flex items-start gap-1.5 rounded border border-[#F5C2C2] bg-[#FDF2F2] px-2.5 py-1.5 font-mono text-[11px] text-[#D44C47]">
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span className="whitespace-pre-wrap break-words">
+                      {actionFetchError || actionResult?.error}
+                    </span>
+                  </div>
+                )}
+
+                {actionResult && (
+                  <div>
+                    <div className="mb-1 text-[10.5px] font-medium uppercase tracking-wide text-[#9B9A97]">
+                      Returned Data (JSON)
+                    </div>
+                    <pre className="max-h-40 overflow-auto rounded border border-[#EBEBEA] bg-[#FBFBFB] p-2 font-mono text-[11px] text-[#37352F]">
+                      {JSON.stringify(actionResult.data, null, 2)}
+                    </pre>
+                  </div>
+                )}
+
+                {actionResult?.outboundRequests &&
+                  actionResult.outboundRequests.length > 0 && (
+                    <div>
+                      <div className="mb-1 text-[10.5px] font-medium uppercase tracking-wide text-[#9B9A97]">
+                        Outbound Requests ({actionResult.outboundRequests.length})
+                      </div>
+                      <div className="space-y-1">
+                        {actionResult.outboundRequests.map((req, idx) => (
+                          <div
+                            key={idx}
+                            className="rounded border border-[#EBEBEA] bg-[#FBFBFB] px-2 py-1.5 font-mono text-[11px]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-[#37352F]">
+                                <Globe className="h-3 w-3 shrink-0 text-[#787774]" />
+                                <span className="font-semibold">
+                                  {req.method}
+                                </span>
+                                <span className="truncate">{req.url}</span>
+                              </span>
+                              <span
+                                className={`shrink-0 ${
+                                  req.ok ? 'text-[#0F766E]' : 'text-[#D44C47]'
+                                }`}
+                              >
+                                {req.status ?? 'ERR'} · {req.durationMs}ms
+                              </span>
+                            </div>
+                            {req.error && (
+                              <div className="mt-1 whitespace-pre-wrap break-words text-[#D44C47]">
+                                {req.error}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                {actionResult && actionResult.logs.length > 0 && (
+                  <div>
+                    <div className="mb-1 text-[10.5px] font-medium uppercase tracking-wide text-[#9B9A97]">
+                      Action Logs ({actionResult.logs.length})
+                    </div>
+                    <div className="max-h-28 space-y-0.5 overflow-auto rounded border border-[#EBEBEA] bg-[#FBFBFB] p-2 font-mono text-[11px]">
+                      {actionResult.logs.map((entry, idx) => (
+                        <div
+                          key={idx}
+                          className={
+                            entry.level === 'error'
+                              ? 'text-[#D44C47]'
+                              : entry.level === 'warn'
+                                ? 'text-amber-700'
+                                : 'text-[#37352F]'
+                          }
+                        >
+                          <span className="mr-1.5 text-[#9B9A97]">
+                            [{entry.hook || entry.level}]
+                          </span>
+                          {entry.args.map(formatLogArg).join(' ')}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
 
         {/* Saved Fixtures & Assertions */}
         <div className="rounded-lg border border-[#EBEBEA] bg-white">

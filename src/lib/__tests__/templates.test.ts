@@ -3,18 +3,24 @@ import {
   computeDerivedValues,
   evaluateVisibility,
   runClientHook,
+  runClientHookAsync,
 } from '@/lib/engine';
-import { runServerScript } from '@/lib/engine/server-runner';
+import {
+  runServerActionAsync,
+  runServerScript,
+} from '@/lib/engine/server-runner';
+import { lintFormScript } from '@/lib/script-intellisense';
 import { FORM_TEMPLATES, getTemplateById } from '@/lib/templates';
 import { formInputSchema } from '@/lib/types';
 
 describe('FORM_TEMPLATES', () => {
-  it('provides all 4 curated templates and validates every template with formInputSchema', () => {
+  it('provides all 5 curated templates and validates every template with formInputSchema', () => {
     expect(FORM_TEMPLATES.map((t) => t.id)).toEqual([
       'blank',
       'event-ticket-vat',
       'saas-quote',
       'bug-triage',
+      'address-lookup',
     ]);
 
     for (const template of FORM_TEMPLATES) {
@@ -141,5 +147,133 @@ describe('FORM_TEMPLATES', () => {
     });
     expect(first.output?.triageId).toMatch(/^BUG-[0-9A-F]{8}$/);
     expect(first.output?.triageId).toBe(second.output?.triageId);
+  });
+
+  it('executes address-lookup template actions, client callAction flow, linting, and deterministic ADDR-ref server script', async () => {
+    const addr = getTemplateById('address-lookup')!;
+    expect(addr.category).toBe('Developer');
+    expect(addr.icon).toBe('📍');
+    expect(addr.form.scriptConfig).toEqual({
+      allowedDomains: ['api.zippopotam.us'],
+      secrets: {},
+    });
+
+    // Zero lint diagnostics across clientScript (with serverScript actions) and serverScript
+    expect(
+      lintFormScript(
+        addr.form.clientScript,
+        addr.form.blocks,
+        'client',
+        addr.form.serverScript
+      )
+    ).toEqual([]);
+    expect(
+      lintFormScript(addr.form.serverScript, addr.form.blocks, 'server')
+    ).toEqual([]);
+
+    const formMeta = {
+      id: 'f-addr',
+      slug: 'live-address-lookup',
+      title: addr.form.title,
+      description: addr.form.description,
+    };
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://api.zippopotam.us/us/90210') {
+        return new Response(
+          JSON.stringify({
+            'post code': '90210',
+            country: 'United States',
+            places: [{ 'place name': 'Beverly Hills', state: 'California' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const bridgeCallAction = async (
+      actionName: string,
+      params?: Record<string, unknown>
+    ) => {
+      const res = await runServerActionAsync(
+        addr.form.serverScript,
+        {
+          action: actionName,
+          params,
+          formMeta,
+          scriptConfig: addr.form.scriptConfig,
+        },
+        { fetchImpl: mockFetch }
+      );
+      return {
+        ok: res.ok,
+        data: res.data,
+        durationMs: res.durationMs,
+        error: res.error,
+        outboundRequests: res.outboundRequests,
+      };
+    };
+
+    // 1. onLoad populates country options via loadCountries action
+    const loadRes = await runClientHookAsync(addr.form.clientScript, 'onLoad', {
+      values: {},
+      callAction: bridgeCallAction,
+    });
+    expect(loadRes.error).toBeUndefined();
+    expect(loadRes.optionsOverrides.country?.length).toBeGreaterThanOrEqual(5);
+    expect(loadRes.values.country).toBe('us');
+    expect(loadRes.actionCalls?.[0]).toMatchObject({
+      action: 'loadCountries',
+      ok: true,
+    });
+
+    // 2. onChange looks up postalCode via lookupPostalCode action and auto-fills city & state
+    const changeRes = await runClientHookAsync(
+      addr.form.clientScript,
+      'onChange',
+      {
+        values: { country: 'us', postalCode: '90210' },
+        fieldKey: 'postalCode',
+        fieldValue: '90210',
+        callAction: bridgeCallAction,
+      }
+    );
+    expect(changeRes.error).toBeUndefined();
+    expect(changeRes.values.city).toBe('Beverly Hills');
+    expect(changeRes.values.state).toBe('California');
+    expect(changeRes.fieldOverrides.postalCode?.loading).toBe(false);
+    expect(changeRes.fieldOverrides.postalCode?.hint).toContain('Beverly Hills');
+    expect(changeRes.toasts.some((t) => t.tone === 'success')).toBe(true);
+    expect(changeRes.actionCalls?.[0]).toMatchObject({
+      action: 'lookupPostalCode',
+      ok: true,
+    });
+
+    // 3. onSubmit produces deterministic ADDR-XXXXXXXX confirmation code
+    const submitInput = {
+      values: {
+        country: 'us',
+        postalCode: '90210',
+        city: 'Beverly Hills',
+        state: 'California',
+        street: '123 Rodeo Dr',
+        notes: 'Leave at gate',
+      },
+      formMeta,
+    };
+    const first = runServerScript(addr.form.serverScript, submitInput);
+    const second = runServerScript(addr.form.serverScript, submitInput);
+    expect(first.ok).toBe(true);
+    expect(first.output).toMatchObject({
+      country: 'US',
+      postalCode: '90210',
+      city: 'Beverly Hills',
+      state: 'California',
+      street: '123 Rodeo Dr',
+    });
+    expect(first.output?.confirmationCode).toMatch(/^ADDR-[0-9A-F]{8}$/);
+    expect(first.output?.confirmationCode).toBe(second.output?.confirmationCode);
   });
 });

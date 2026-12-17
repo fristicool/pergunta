@@ -145,6 +145,50 @@ function onChange(fieldKey, value, form) {
 }`,
   },
   {
+    id: 'address-lookup-action',
+    mode: 'client',
+    title: 'Live address lookup (form.callAction)',
+    description:
+      'Call a named server action on postal code change with live loading spinners, hints, and auto-filled city/state fields.',
+    code: `async function onChange(fieldKey, value, form) {
+  if (fieldKey !== 'postalCode' && fieldKey !== 'country') return;
+  const postalCode = String(form.values.postalCode || '').trim();
+  const country = String(form.values.country || 'us').trim().toLowerCase();
+
+  if (postalCode.length < 4) {
+    form.setHint('postalCode', null);
+    form.setError('postalCode', null);
+    return;
+  }
+
+  form.setLoading('postalCode', true);
+  form.setError('postalCode', null);
+  form.setHint('postalCode', 'Looking up postal code...');
+
+  try {
+    const result = await form.callAction('lookupPostalCode', {
+      postalCode,
+      country,
+    });
+    form.setValue('city', result.city || '');
+    form.setValue('state', result.state || '');
+    form.setHint(
+      'postalCode',
+      'Matched ' + result.city + (result.state ? ', ' + result.state : '')
+    );
+    form.toast('Address matched: ' + result.city, 'success');
+  } catch (err) {
+    form.setHint('postalCode', null);
+    form.setError(
+      'postalCode',
+      (err && err.message) || 'Postal code not found'
+    );
+  } finally {
+    form.setLoading('postalCode', false);
+  }
+}`,
+  },
+  {
     id: 'server-deterministic-reference',
     mode: 'server',
     title: 'Deterministic reference code',
@@ -253,5 +297,66 @@ function onSubmit({ values, formMeta }) {
     total,
   };
 }`,
+  },
+  {
+    id: 'server-actions-fetch',
+    mode: 'server',
+    title: 'Named server actions + ctx.fetch',
+    description:
+      'Expose loadCountries and lookupPostalCode actions for client.js using allowlisted ctx.fetch against api.zippopotam.us.',
+    code: `const FALLBACK_POSTAL_CODES = {
+  'us:90210': { city: 'Beverly Hills', state: 'California', country: 'United States' },
+  'be:1000': { city: 'Brussels', state: 'Brussels-Capital', country: 'Belgium' },
+  'nl:1011': { city: 'Amsterdam', state: 'North Holland', country: 'Netherlands' },
+};
+
+const actions = {
+  async loadCountries(_params, ctx) {
+    console.log('[action:loadCountries] Loading countries for', ctx.formMeta.slug);
+    return [
+      { label: 'United States', value: 'us' },
+      { label: 'Belgium', value: 'be' },
+      { label: 'Netherlands', value: 'nl' },
+      { label: 'France', value: 'fr' },
+      { label: 'Germany', value: 'de' },
+    ];
+  },
+
+  async lookupPostalCode({ postalCode, country }, ctx) {
+    const code = String(postalCode || '').trim();
+    const cc = String(country || 'us').trim().toLowerCase();
+    if (!code) {
+      throw new Error('Postal code is required');
+    }
+
+    const url =
+      'https://api.zippopotam.us/' +
+      encodeURIComponent(cc) +
+      '/' +
+      encodeURIComponent(code);
+
+    try {
+      const response = await ctx.fetch(url);
+      if (!response.ok) {
+        throw new Error('Postal code "' + code + '" not found in ' + cc.toUpperCase());
+      }
+      const data = await response.json();
+      const place = Array.isArray(data.places) ? data.places[0] : null;
+      return {
+        postalCode: data['post code'] || code,
+        country: data.country || cc.toUpperCase(),
+        city: place ? place['place name'] || '' : '',
+        state: place ? place.state || '' : '',
+      };
+    } catch (err) {
+      const fallback = FALLBACK_POSTAL_CODES[cc + ':' + code];
+      if (fallback) {
+        console.warn('[action:lookupPostalCode] Using fallback entry for', cc, code);
+        return { postalCode: code, ...fallback };
+      }
+      throw err;
+    }
+  },
+};`,
   },
 ];

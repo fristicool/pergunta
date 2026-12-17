@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   Braces,
   Check,
+  ChevronRight,
   Copy,
   Globe,
   RotateCcw,
@@ -45,6 +46,12 @@ function formatDuration(ms: number): string {
   if (!Number.isFinite(ms)) return '0ms';
   if (ms < 0.01 && ms > 0) return '<0.01ms';
   return `${ms.toFixed(2)}ms`;
+}
+
+function formatCompactDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0ms';
+  if (ms < 1) return '<1ms';
+  return `${Math.round(ms)}ms`;
 }
 
 function formatTime(ts: number): string {
@@ -130,6 +137,44 @@ function getOutboundStatusBadge(req: OutboundRequestLog): {
   return {
     label: 'ERR',
     className: 'bg-red-500/15 text-red-300 border-red-500/30',
+  };
+}
+
+function getCompactOutboundStatus(req: OutboundRequestLog): {
+  label: string;
+  className: string;
+  isBlocked: boolean;
+} {
+  if (req.ok && typeof req.status === 'number') {
+    return {
+      label: String(req.status),
+      className: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
+      isBlocked: false,
+    };
+  }
+  if (
+    req.error &&
+    /(block|allow|domain|ssrf|private|forbidden|disallowed|not allowed)/i.test(
+      req.error
+    )
+  ) {
+    return {
+      label: 'BLOCKED',
+      className: 'border-amber-500/30 bg-amber-500/15 text-amber-300',
+      isBlocked: true,
+    };
+  }
+  if (typeof req.status === 'number') {
+    return {
+      label: String(req.status),
+      className: 'border-red-500/30 bg-red-500/15 text-red-300',
+      isBlocked: false,
+    };
+  }
+  return {
+    label: 'ERR',
+    className: 'border-red-500/30 bg-red-500/15 text-red-300',
+    isBlocked: false,
   };
 }
 
@@ -489,8 +534,16 @@ export function DevToolsDrawer({
             ) : (
               <div className="space-y-2.5">
                 {scriptRuns.map((run) => {
+                  const actionCalls = run.actionCalls ?? [];
+                  const actionCallsWithDetails = actionCalls.filter(
+                    (call) =>
+                      Boolean(call.error) ||
+                      (call.outboundRequests &&
+                        call.outboundRequests.length > 0)
+                  );
                   const hasTraceChips = Boolean(
                     run.trigger ||
+                      actionCalls.length > 0 ||
                       (run.revealedKeys && run.revealedKeys.length > 0) ||
                       (run.hiddenKeys && run.hiddenKeys.length > 0) ||
                       (run.computedChanges && run.computedChanges.length > 0) ||
@@ -508,6 +561,19 @@ export function DevToolsDrawer({
                       label: run.trigger,
                       className:
                         'border-zinc-700/80 bg-zinc-800/90 text-zinc-200',
+                    });
+                  }
+                  if (actionCalls.length > 0) {
+                    actionCalls.forEach((call, callIdx) => {
+                      traceItems.push({
+                        key: `action-${call.action}-${callIdx}`,
+                        label: call.ok
+                          ? `action: ${call.action} · ${formatCompactDuration(call.durationMs)}`
+                          : `action: ${call.action} · ERR`,
+                        className: call.ok
+                          ? 'border-indigo-500/30 bg-indigo-500/10 text-indigo-300'
+                          : 'border-red-500/30 bg-red-500/10 text-red-300',
+                      });
                     });
                   }
                   if (run.revealedKeys && run.revealedKeys.length > 0) {
@@ -638,6 +704,113 @@ export function DevToolsDrawer({
                               </span>
                             </span>
                           ))}
+                        </div>
+                      )}
+
+                      {actionCallsWithDetails.length > 0 && (
+                        <div className="mt-2 space-y-1.5 border-t border-zinc-800/80 pt-2">
+                          {actionCallsWithDetails.map((call, callIdx) => {
+                            const reqs = call.outboundRequests ?? [];
+                            const reqCount = reqs.length;
+                            return (
+                              <details
+                                key={`${run.id}-action-detail-${call.action}-${callIdx}`}
+                                open
+                                className="group rounded border border-zinc-800/90 bg-[#141413] px-2 py-1.5"
+                              >
+                                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-mono text-[10.5px] text-zinc-300 select-none">
+                                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                                    <ChevronRight className="h-3 w-3 shrink-0 text-zinc-500 transition-transform group-open:rotate-90" />
+                                    <Globe className="h-3 w-3 shrink-0 text-indigo-400" />
+                                    <span className="truncate font-semibold text-zinc-200">
+                                      {call.action}
+                                    </span>
+                                    {reqCount > 0 && (
+                                      <span className="text-zinc-500">
+                                        ({reqCount}{' '}
+                                        {reqCount === 1
+                                          ? 'request'
+                                          : 'requests'}
+                                        )
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span
+                                    className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-semibold tabular-nums ${
+                                      call.ok
+                                        ? 'bg-indigo-500/15 text-indigo-300'
+                                        : 'bg-red-500/15 text-red-300'
+                                    }`}
+                                  >
+                                    {call.ok
+                                      ? formatCompactDuration(call.durationMs)
+                                      : 'ERR'}
+                                  </span>
+                                </summary>
+
+                                <div className="mt-1.5 space-y-1.5 pl-4 font-mono text-[11px]">
+                                  {call.error && (
+                                    <div className="rounded border border-red-500/30 bg-red-500/10 px-2 py-1 text-red-300 whitespace-pre-wrap break-words">
+                                      {call.error}
+                                    </div>
+                                  )}
+
+                                  {reqs.map((req, reqIdx) => {
+                                    const status =
+                                      getCompactOutboundStatus(req);
+                                    return (
+                                      <div
+                                        key={`${run.id}-action-${callIdx}-req-${reqIdx}`}
+                                        className="space-y-1 rounded border border-zinc-800/80 bg-[#1a1a18] px-2 py-1.5"
+                                      >
+                                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[10.5px] leading-snug">
+                                          <span className="font-semibold uppercase text-zinc-200">
+                                            {req.method}
+                                          </span>
+                                          <span className="min-w-0 text-zinc-300 whitespace-pre-wrap break-words">
+                                            {req.url}
+                                          </span>
+                                          <span
+                                            className="text-zinc-600"
+                                            aria-hidden="true"
+                                          >
+                                            ·
+                                          </span>
+                                          <span
+                                            className={`inline-flex items-center rounded border px-1 py-0.5 text-[9.5px] font-semibold leading-none ${status.className}`}
+                                          >
+                                            {status.label}
+                                          </span>
+                                          <span
+                                            className="text-zinc-600"
+                                            aria-hidden="true"
+                                          >
+                                            ·
+                                          </span>
+                                          <span className="text-zinc-400 tabular-nums">
+                                            {formatCompactDuration(
+                                              req.durationMs
+                                            )}
+                                          </span>
+                                        </div>
+                                        {req.error && (
+                                          <div
+                                            className={`rounded border px-1.5 py-1 text-[10.5px] whitespace-pre-wrap break-words ${
+                                              status.isBlocked
+                                                ? 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+                                                : 'border-red-500/30 bg-red-500/10 text-red-300'
+                                            }`}
+                                          >
+                                            {req.error}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </details>
+                            );
+                          })}
                         </div>
                       )}
 

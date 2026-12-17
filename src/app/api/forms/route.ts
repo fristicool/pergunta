@@ -146,10 +146,16 @@ export async function POST(request: Request) {
             ? { ...template.form.theme }
             : {}
           : raw.theme,
-      ...(raw.fixtures !== undefined ? { fixtures: raw.fixtures } : {}),
+      ...(raw.fixtures !== undefined
+        ? { fixtures: raw.fixtures }
+        : template.form.fixtures !== undefined
+          ? { fixtures: structuredClone(template.form.fixtures) }
+          : {}),
       ...(raw.scriptConfig !== undefined
         ? { scriptConfig: raw.scriptConfig }
-        : {}),
+        : template.form.scriptConfig !== undefined
+          ? { scriptConfig: structuredClone(template.form.scriptConfig) }
+          : {}),
     };
   } else {
     const isDefaultTitle = raw.title === undefined;

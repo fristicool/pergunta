@@ -1,6 +1,8 @@
 import type {
+  ActionCallLog,
   ClientHookResult,
   FieldUiOverride,
+  OutboundRequestLog,
   ScriptLogEntry,
   ScriptToast,
   ScriptToastTone,
@@ -19,6 +21,22 @@ import {
 
 export type ClientHookName = 'onLoad' | 'onChange' | 'onBeforeSubmit';
 
+export interface ClientCallActionResponse {
+  ok: boolean;
+  data: unknown;
+  durationMs?: number;
+  error?: string;
+  outboundRequests?: OutboundRequestLog[];
+}
+
+export interface ClientProgressState {
+  values: Record<string, unknown>;
+  errors: Record<string, string | null>;
+  optionsOverrides: Record<string, SelectOption[]>;
+  fieldOverrides: Record<string, FieldUiOverride>;
+  toasts: ScriptToast[];
+}
+
 export interface ClientHookContext {
   values: Record<string, unknown>;
   errors?: Record<string, string | null>;
@@ -26,6 +44,11 @@ export interface ClientHookContext {
   fieldOverrides?: Record<string, FieldUiOverride>;
   fieldKey?: string;
   fieldValue?: unknown;
+  callAction?: (
+    actionName: string,
+    params?: Record<string, unknown>
+  ) => Promise<ClientCallActionResponse>;
+  onProgress?: (partial: ClientProgressState) => void;
 }
 
 export interface ClientHookOptions {
@@ -44,6 +67,10 @@ export interface ClientFormApi {
   setHint: (key: string, hint: string | null) => void;
   setLoading: (key: string, loading: boolean) => void;
   toast: (message: string, tone?: ScriptToastTone) => void;
+  callAction: (
+    actionName: string,
+    params?: Record<string, unknown>
+  ) => Promise<unknown>;
 }
 
 interface ExtractedHooks {
@@ -57,7 +84,7 @@ interface ExtractedHooks {
 }
 
 const UNDEFINED_GLOBAL_ARGS = FORBIDDEN_CLIENT_GLOBALS.map(() => undefined);
-const DEFAULT_ASYNC_TIMEOUT_MS = 3000;
+const DEFAULT_ASYNC_TIMEOUT_MS = 6000;
 const MAX_SLEEP_MS = 2500;
 
 let toastSequence = 0;
@@ -77,8 +104,10 @@ function normalizeToastTone(tone: unknown): ScriptToastTone {
 
 function createClientRuntimeState(
   hookName: ClientHookName,
-  ctx: ClientHookContext
+  ctx: ClientHookContext,
+  options?: { asyncMode?: boolean }
 ) {
+  const asyncMode = Boolean(options?.asyncMode);
   const currentValues: Record<string, unknown> = safeClone(ctx.values ?? {});
   const currentErrors: Record<string, string | null> = {
     ...(ctx.errors ?? {}),
@@ -91,11 +120,27 @@ function createClientRuntimeState(
   );
   const toasts: ScriptToast[] = [];
   const logs: ScriptLogEntry[] = [];
+  const actionCalls: ActionCallLog[] = [];
   let settled = false;
 
   const isSettled = () => settled;
   const markSettled = () => {
     settled = true;
+  };
+
+  const flushProgress = () => {
+    if (settled || typeof ctx.onProgress !== 'function') return;
+    try {
+      ctx.onProgress({
+        values: safeClone(currentValues),
+        errors: { ...currentErrors },
+        optionsOverrides: safeClone(currentOptionsOverrides),
+        fieldOverrides: safeClone(currentFieldOverrides),
+        toasts: safeClone(toasts),
+      });
+    } catch {
+      // Never let a UI progress callback interrupt hook execution
+    }
   };
 
   const recordLog = (level: ScriptLogEntry['level'], args: unknown[]) => {
@@ -184,6 +229,81 @@ function createClientRuntimeState(
         tone: normalizeToastTone(tone),
       });
     },
+    callAction(actionName: string, params?: Record<string, unknown>) {
+      if (!asyncMode) {
+        throw new Error(
+          'form.callAction() requires an async hook (declare async function onLoad / onChange / onBeforeSubmit)'
+        );
+      }
+
+      if (typeof actionName !== 'string' || actionName.trim().length === 0) {
+        return Promise.reject(
+          new Error('form.callAction() requires a non-empty action name')
+        );
+      }
+
+      const normalizedAction = actionName.trim();
+
+      if (typeof ctx.callAction !== 'function') {
+        return Promise.reject(
+          new Error('form.callAction() is unavailable in this environment')
+        );
+      }
+
+      const clonedParams =
+        params !== undefined &&
+        params !== null &&
+        typeof params === 'object' &&
+        !Array.isArray(params)
+          ? safeClone(params)
+          : {};
+
+      flushProgress();
+
+      const callStart = nowMs();
+      const invokeCallAction = ctx.callAction;
+
+      return (async () => {
+        let res: ClientCallActionResponse;
+        try {
+          res = await invokeCallAction(normalizedAction, clonedParams);
+        } catch (err) {
+          const errMsg = formatError(err);
+          if (!settled) {
+            actionCalls.push({
+              action: normalizedAction,
+              ok: false,
+              durationMs: roundMs(nowMs() - callStart),
+              error: errMsg,
+            });
+          }
+          throw new Error(errMsg);
+        }
+
+        const durationMs =
+          typeof res.durationMs === 'number' && Number.isFinite(res.durationMs)
+            ? roundMs(res.durationMs)
+            : roundMs(nowMs() - callStart);
+
+        if (!settled) {
+          actionCalls.push({
+            action: normalizedAction,
+            ok: Boolean(res.ok),
+            durationMs,
+            ...(res.error ? { error: res.error } : {}),
+            ...(res.outboundRequests
+              ? { outboundRequests: safeClone(res.outboundRequests) }
+              : {}),
+          });
+        }
+
+        if (!res.ok) {
+          throw new Error(res.error || 'Action failed');
+        }
+
+        return safeClone(res.data);
+      })();
+    },
   };
 
   return {
@@ -193,9 +313,11 @@ function createClientRuntimeState(
     currentFieldOverrides,
     toasts,
     logs,
+    actionCalls,
     recordLog,
     sandboxConsole,
     formApi,
+    flushProgress,
     isSettled,
     markSettled,
   };
@@ -314,6 +436,7 @@ export function runClientHook(
       fieldOverrides: state.currentFieldOverrides,
       toasts: state.toasts,
       logs: state.logs,
+      actionCalls: state.actionCalls,
       durationMs,
       blocked,
     };
@@ -330,6 +453,7 @@ export function runClientHook(
       fieldOverrides: state.currentFieldOverrides,
       toasts: state.toasts,
       logs: state.logs,
+      actionCalls: state.actionCalls,
       durationMs,
       blocked: hookName === 'onBeforeSubmit',
       error: errorMessage,
@@ -343,7 +467,7 @@ export async function runClientHookAsync(
   ctx: ClientHookContext,
   options?: ClientHookOptions
 ): Promise<ClientHookResult> {
-  const state = createClientRuntimeState(hookName, ctx);
+  const state = createClientRuntimeState(hookName, ctx, { asyncMode: true });
 
   if (typeof script !== 'string' || script.trim().length === 0) {
     return {
@@ -353,6 +477,7 @@ export async function runClientHookAsync(
       fieldOverrides: state.currentFieldOverrides,
       toasts: state.toasts,
       logs: [],
+      actionCalls: state.actionCalls,
       durationMs: 0,
       blocked: false,
     };
@@ -376,6 +501,7 @@ export async function runClientHookAsync(
       fieldOverrides: state.currentFieldOverrides,
       toasts: state.toasts,
       logs: state.logs,
+      actionCalls: state.actionCalls,
       durationMs,
       blocked: hookName === 'onBeforeSubmit',
       error: unsafeReason,
@@ -385,6 +511,7 @@ export async function runClientHookAsync(
   const pendingSleepTimers = new Set<ReturnType<typeof setTimeout>>();
 
   const safeSleep = (ms: unknown): Promise<void> => {
+    state.flushProgress();
     const numeric = Number(ms);
     const clamped = Math.min(
       MAX_SLEEP_MS,
@@ -454,6 +581,7 @@ export async function runClientHookAsync(
       fieldOverrides: state.currentFieldOverrides,
       toasts: state.toasts,
       logs: state.logs,
+      actionCalls: state.actionCalls,
       durationMs,
       blocked,
     };
@@ -470,6 +598,7 @@ export async function runClientHookAsync(
       fieldOverrides: state.currentFieldOverrides,
       toasts: state.toasts,
       logs: state.logs,
+      actionCalls: state.actionCalls,
       durationMs,
       blocked: hookName === 'onBeforeSubmit',
       error: errorMessage,

@@ -26,6 +26,8 @@ import {
   evaluateVisibility,
   interpolateText,
   runClientHookAsync,
+  type ClientCallActionResponse,
+  type ClientProgressState,
 } from '@/lib/engine';
 import { applyUrlPrefill } from '@/lib/prefill';
 import {
@@ -39,6 +41,7 @@ import {
   type ScriptToast,
   type ScriptToastTone,
   type SelectOption,
+  type ServerActionResult,
   type ServerScriptResult,
   type SubmissionRecord,
 } from '@/lib/types';
@@ -503,6 +506,109 @@ export function FormRunner({
     [cancelPendingDraftSave, form.slug]
   );
 
+  const callServerAction = useCallback(
+    async (
+      actionName: string,
+      params?: Record<string, unknown>,
+      currentValues?: Record<string, unknown>
+    ): Promise<ClientCallActionResponse> => {
+      try {
+        const response = await fetch(`/api/forms/${form.id}/action`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            action: actionName,
+            params: params ?? {},
+            values: currentValues ?? stateRef.current.values,
+          }),
+        });
+
+        const payload = (await response.json().catch(() => null)) as
+          | {
+              actionResult?: ServerActionResult;
+              error?: string;
+            }
+          | null;
+
+        if (payload?.actionResult) {
+          const { actionResult } = payload;
+          return {
+            ok: actionResult.ok,
+            data: actionResult.data,
+            durationMs: actionResult.durationMs,
+            error: actionResult.error,
+            outboundRequests: actionResult.outboundRequests,
+          };
+        }
+
+        return {
+          ok: false,
+          data: null,
+          error:
+            payload?.error ||
+            `Server action "${actionName}" failed (HTTP ${response.status}).`,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          data: null,
+          error:
+            err instanceof Error
+              ? err.message
+              : `Network error calling action "${actionName}".`,
+        };
+      }
+    },
+    [form.id]
+  );
+
+  const createHookExecutionBridge = useCallback(
+    (myRunId: number, initialValues: Record<string, unknown>) => {
+      let latestValues = initialValues;
+      const flushedToastIds = new Set<string>();
+
+      const flushNewToasts = (incoming: ScriptToast[]) => {
+        if (!incoming || incoming.length === 0) return;
+        const fresh = incoming.filter((t) => !flushedToastIds.has(t.id));
+        if (fresh.length === 0) return;
+        for (const t of fresh) {
+          flushedToastIds.add(t.id);
+        }
+        pushToasts(fresh);
+      };
+
+      const onProgress = (partial: ClientProgressState) => {
+        if (runIdRef.current !== myRunId) {
+          return;
+        }
+        const derived = computeDerivedValues(form.blocks, partial.values);
+        latestValues = derived.values;
+        stateRef.current = {
+          values: derived.values,
+          errors: partial.errors,
+          optionsOverrides: partial.optionsOverrides,
+          fieldOverrides: partial.fieldOverrides,
+        };
+        setValues(derived.values);
+        setErrors(partial.errors);
+        setOptionsOverrides(partial.optionsOverrides);
+        setFieldOverrides(partial.fieldOverrides);
+        setComputedErrors(derived.errors);
+        flushNewToasts(partial.toasts);
+      };
+
+      const callAction = (
+        actionName: string,
+        params?: Record<string, unknown>
+      ) => callServerAction(actionName, params, latestValues);
+
+      return { callAction, onProgress, flushNewToasts };
+    },
+    [callServerAction, form.blocks, pushToasts]
+  );
+
   const runInitialLifecycle = useCallback(
     async (clearPreviousRuns: boolean, options?: { skipDraft?: boolean }) => {
       const myRunId = ++runIdRef.current;
@@ -543,11 +649,17 @@ export function FormRunner({
       setHasSavedDraft(Boolean(storedDraft));
 
       // Run async onLoad hook and recompute derived values
+      const onLoadBridge = createHookExecutionBridge(
+        myRunId,
+        preDerived.values
+      );
       const onLoadRes = await runClientHookAsync(form.clientScript, 'onLoad', {
         values: preDerived.values,
         errors: {},
         optionsOverrides: {},
         fieldOverrides: {},
+        callAction: onLoadBridge.callAction,
+        onProgress: onLoadBridge.onProgress,
       });
 
       if (runIdRef.current !== myRunId) {
@@ -588,7 +700,7 @@ export function FormRunner({
       setFieldOverrides(onLoadRes.fieldOverrides);
       setComputedErrors(derived.errors);
       setHasSavedDraft(Boolean(storedDraft));
-      pushToasts(onLoadRes.toasts);
+      onLoadBridge.flushNewToasts(onLoadRes.toasts);
 
       const nextRuns: ScriptRunRecord[] = [];
       const now = Date.now();
@@ -619,7 +731,16 @@ export function FormRunner({
       }
 
       const hasClientScript = form.clientScript.trim().length > 0;
-      if (hasClientScript || onLoadRes.logs.length > 0 || onLoadRes.error) {
+      const onLoadActionCalls =
+        onLoadRes.actionCalls && onLoadRes.actionCalls.length > 0
+          ? onLoadRes.actionCalls
+          : undefined;
+      if (
+        hasClientScript ||
+        onLoadRes.logs.length > 0 ||
+        onLoadRes.error ||
+        Boolean(onLoadActionCalls)
+      ) {
         nextRuns.push({
           id: makeRunId('onLoad'),
           hook: 'onLoad',
@@ -627,6 +748,7 @@ export function FormRunner({
           durationMs: onLoadRes.durationMs,
           trigger: 'onLoad',
           ...trace,
+          ...(onLoadActionCalls ? { actionCalls: onLoadActionCalls } : {}),
           valuesSnapshot: cloneValuesSnapshot(derived.values),
           logs: onLoadRes.logs,
           error: onLoadRes.error,
@@ -641,7 +763,13 @@ export function FormRunner({
         setScriptRuns([]);
       }
     },
-    [form.blocks, form.clientScript, form.slug, pushToasts, urlParams]
+    [
+      createHookExecutionBridge,
+      form.blocks,
+      form.clientScript,
+      form.slug,
+      urlParams,
+    ]
   );
 
   useEffect(() => {
@@ -701,6 +829,10 @@ export function FormRunner({
       setSubmitBannerError(null);
 
       // Run async client onChange hook
+      const changeBridge = createHookExecutionBridge(
+        myRunId,
+        beforeDerived.values
+      );
       const hookResult = await runClientHookAsync(
         form.clientScript,
         'onChange',
@@ -711,6 +843,8 @@ export function FormRunner({
           fieldOverrides: prevOverrides,
           fieldKey,
           fieldValue,
+          callAction: changeBridge.callAction,
+          onProgress: changeBridge.onProgress,
         }
       );
 
@@ -753,7 +887,7 @@ export function FormRunner({
       setOptionsOverrides(hookResult.optionsOverrides);
       setFieldOverrides(hookResult.fieldOverrides);
       setComputedErrors(afterDerived.errors);
-      pushToasts(hookResult.toasts);
+      changeBridge.flushNewToasts(hookResult.toasts);
       scheduleDraftSave(afterDerived.values);
 
       const hasTraceChanges = Boolean(
@@ -762,12 +896,17 @@ export function FormRunner({
           trace.computedChanges?.length ||
           trace.overrideChanges?.length
       );
+      const changeActionCalls =
+        hookResult.actionCalls && hookResult.actionCalls.length > 0
+          ? hookResult.actionCalls
+          : undefined;
 
       if (
         form.clientScript.trim().length > 0 ||
         hookResult.logs.length > 0 ||
         hookResult.error ||
-        hasTraceChanges
+        hasTraceChanges ||
+        Boolean(changeActionCalls)
       ) {
         const changeRun: ScriptRunRecord = {
           id: makeRunId('onChange'),
@@ -777,6 +916,7 @@ export function FormRunner({
           fieldKey,
           trigger: formatTriggerLabel(fieldKey, fieldValue),
           ...trace,
+          ...(changeActionCalls ? { actionCalls: changeActionCalls } : {}),
           valuesSnapshot: cloneValuesSnapshot(afterDerived.values),
           logs: hookResult.logs,
           error: hookResult.error,
@@ -784,7 +924,12 @@ export function FormRunner({
         setScriptRuns((prev) => [...prev, changeRun]);
       }
     },
-    [form.blocks, form.clientScript, pushToasts, scheduleDraftSave]
+    [
+      createHookExecutionBridge,
+      form.blocks,
+      form.clientScript,
+      scheduleDraftSave,
+    ]
   );
 
   const handleRewind = useCallback(
@@ -982,6 +1127,10 @@ export function FormRunner({
     }
 
     // Run async client onBeforeSubmit hook
+    const beforeSubmitBridge = createHookExecutionBridge(
+      myRunId,
+      workingValues
+    );
     const beforeSubmitRes = await runClientHookAsync(
       form.clientScript,
       'onBeforeSubmit',
@@ -990,6 +1139,8 @@ export function FormRunner({
         errors: validationErrors,
         optionsOverrides: current.optionsOverrides,
         fieldOverrides: current.fieldOverrides,
+        callAction: beforeSubmitBridge.callAction,
+        onProgress: beforeSubmitBridge.onProgress,
       }
     );
 
@@ -1027,11 +1178,17 @@ export function FormRunner({
       nextOptions: beforeSubmitRes.optionsOverrides,
     });
 
+    const beforeSubmitActionCalls =
+      beforeSubmitRes.actionCalls && beforeSubmitRes.actionCalls.length > 0
+        ? beforeSubmitRes.actionCalls
+        : undefined;
+
     if (
       form.clientScript.trim().length > 0 ||
       beforeSubmitRes.logs.length > 0 ||
       beforeSubmitRes.error ||
-      beforeSubmitRes.blocked
+      beforeSubmitRes.blocked ||
+      Boolean(beforeSubmitActionCalls)
     ) {
       const beforeSubmitRun: ScriptRunRecord = {
         id: makeRunId('onBeforeSubmit'),
@@ -1040,6 +1197,9 @@ export function FormRunner({
         durationMs: beforeSubmitRes.durationMs,
         trigger: 'onBeforeSubmit',
         ...beforeSubmitTrace,
+        ...(beforeSubmitActionCalls
+          ? { actionCalls: beforeSubmitActionCalls }
+          : {}),
         valuesSnapshot: cloneValuesSnapshot(postDerived.values),
         logs: beforeSubmitRes.logs,
         error: beforeSubmitRes.error,
@@ -1059,7 +1219,7 @@ export function FormRunner({
     setOptionsOverrides(beforeSubmitRes.optionsOverrides);
     setFieldOverrides(beforeSubmitRes.fieldOverrides);
     setComputedErrors(postDerived.errors);
-    pushToasts(beforeSubmitRes.toasts);
+    beforeSubmitBridge.flushNewToasts(beforeSubmitRes.toasts);
 
     const visibleActiveErrors = Object.entries(finalErrors).filter(
       ([key, msg]) => {

@@ -4,6 +4,7 @@ import type {
   OutboundRequestLog,
   ScriptConfig,
   ScriptLogEntry,
+  ServerActionResult,
   ServerScriptResult,
 } from '@/lib/types';
 import {
@@ -21,12 +22,21 @@ export interface ServerScriptInput {
   scriptConfig?: ScriptConfig;
 }
 
+export interface ServerActionInput {
+  action: string;
+  params?: Record<string, unknown>;
+  values?: Record<string, unknown>;
+  formMeta: FormMeta;
+  scriptConfig?: ScriptConfig;
+}
+
 export interface ServerScriptOptions {
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
 
 const DEFAULT_TIMEOUT_MS = 2000;
+const DEFAULT_ACTION_TIMEOUT_MS = 4000;
 const MAX_RESPONSE_PREVIEW_CHARS = 500;
 
 const SHADOWED_SERVER_GLOBALS = [
@@ -379,6 +389,244 @@ export function runServerScript(
   }
 }
 
+const VM_FETCH_PREAMBLE = [
+  '    const __fetch = (url, init) => {',
+  '      let initJson = "null";',
+  '      if (init !== undefined && init !== null) {',
+  '        initJson = JSON.stringify({',
+  '          method: init.method,',
+  '          headers: init.headers,',
+  '          body: init.body,',
+  '        });',
+  '      }',
+  '      return new Promise((resolve, reject) => {',
+  '        __hostFetch(',
+  '          String(url),',
+  '          initJson,',
+  '          (payloadJson) => {',
+  '            try {',
+  '              const p = JSON.parse(payloadJson);',
+  '              resolve(Object.freeze({',
+  '                ok: Boolean(p.ok),',
+  '                status: Number(p.status),',
+  '                statusText: String(p.statusText || ""),',
+  '                text: () => Promise.resolve(String(p.bodyText || "")),',
+  '                json: () => Promise.resolve().then(() => JSON.parse(String(p.bodyText || ""))),',
+  '              }));',
+  '            } catch (e) {',
+  '              reject(new Error(String(e && e.message ? e.message : e)));',
+  '            }',
+  '          },',
+  '          (errMsg) => {',
+  '            reject(new Error(String(errMsg)));',
+  '          }',
+  '        );',
+  '      });',
+  '    };',
+].join('\n');
+
+function createHostEmitLog(
+  logs: ScriptLogEntry[],
+  hookName: string,
+  isSettled: () => boolean
+) {
+  return (level: unknown, serializedArgsJson: unknown) => {
+    if (isSettled()) return;
+    const normalizedLevel: ScriptLogEntry['level'] =
+      level === 'warn' || level === 'error' ? level : 'log';
+    let args: unknown[];
+    if (typeof serializedArgsJson === 'string') {
+      try {
+        const parsed = JSON.parse(serializedArgsJson);
+        args = Array.isArray(parsed) ? parsed : [parsed];
+      } catch {
+        args = [serializedArgsJson];
+      }
+    } else {
+      args = [String(serializedArgsJson)];
+    }
+    logs.push({
+      level: normalizedLevel,
+      args,
+      timestamp: Date.now(),
+      hook: hookName,
+    });
+  };
+}
+
+function createHostFetch(config: {
+  allowedDomains: string[];
+  outboundRequests: OutboundRequestLog[];
+  activeControllers: Set<AbortController>;
+  fetchFn: typeof fetch;
+  deadline: number;
+  timeoutMs: number;
+  isSettled: () => boolean;
+}) {
+  const {
+    allowedDomains,
+    outboundRequests,
+    activeControllers,
+    fetchFn,
+    deadline,
+    timeoutMs,
+    isSettled,
+  } = config;
+
+  return (
+    rawUrl: unknown,
+    rawInitJson: unknown,
+    onResolve: (payloadJson: string) => void,
+    onReject: (errMessage: string) => void
+  ) => {
+    const urlStr = String(rawUrl ?? '');
+    let parsedInit: {
+      method?: unknown;
+      headers?: unknown;
+      body?: unknown;
+    } = {};
+    if (typeof rawInitJson === 'string' && rawInitJson !== 'null') {
+      try {
+        const parsed = JSON.parse(rawInitJson);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          parsedInit = parsed as typeof parsedInit;
+        }
+      } catch {
+        // ignore malformed init JSON
+      }
+    }
+
+    const method = (
+      typeof parsedInit.method === 'string' && parsedInit.method.trim().length > 0
+        ? parsedInit.method.trim()
+        : 'GET'
+    ).toUpperCase();
+
+    const failRequest = (message: string, reqDuration = 0) => {
+      if (!isSettled()) {
+        outboundRequests.push({
+          method,
+          url: urlStr,
+          ok: false,
+          durationMs: roundMs(reqDuration),
+          error: message,
+        });
+      }
+      try {
+        onReject(message);
+      } catch {
+        // ignore if VM settled
+      }
+    };
+
+    if (isSettled()) {
+      failRequest(`Script execution timed out after ${timeoutMs}ms`);
+      return;
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(urlStr);
+    } catch {
+      failRequest(`Invalid fetch URL: "${urlStr}"`);
+      return;
+    }
+
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      failRequest(
+        `Blocked fetch protocol "${parsedUrl.protocol}" (only http/https allowed)`
+      );
+      return;
+    }
+
+    const hostname = normalizeHostname(parsedUrl.hostname);
+
+    if (isPrivateOrLoopbackHost(hostname)) {
+      if (!allowedDomains.includes(hostname)) {
+        failRequest(
+          `Blocked fetch to private or loopback address "${hostname}" (add "${hostname}" to allowedDomains to override)`
+        );
+        return;
+      }
+    } else if (
+      allowedDomains.length === 0 ||
+      !matchesAllowedDomain(hostname, allowedDomains)
+    ) {
+      failRequest(
+        `Blocked fetch to "${hostname}": domain is not in allowedDomains`
+      );
+      return;
+    }
+
+    const remainingMs = Math.floor(deadline - nowMs());
+    if (remainingMs <= 0) {
+      failRequest(`Fetch timed out after ${timeoutMs}ms`);
+      return;
+    }
+
+    const reqStart = nowMs();
+    const controller = new AbortController();
+    activeControllers.add(controller);
+
+    const reqTimeoutHandle = setTimeout(() => {
+      controller.abort();
+    }, remainingMs);
+
+    const headers = sanitizeHeaders(parsedInit.headers);
+    let body: string | undefined;
+    if (parsedInit.body !== undefined && parsedInit.body !== null) {
+      body =
+        typeof parsedInit.body === 'string'
+          ? parsedInit.body
+          : safeJsonStringify(parsedInit.body);
+    }
+
+    Promise.resolve()
+      .then(() =>
+        fetchFn(urlStr, {
+          method,
+          ...(headers ? { headers } : {}),
+          ...(body !== undefined ? { body } : {}),
+          signal: controller.signal,
+        })
+      )
+      .then(async (response) => {
+        const text = await response.text();
+        const durationMs = roundMs(nowMs() - reqStart);
+        if (!isSettled()) {
+          outboundRequests.push({
+            method,
+            url: urlStr,
+            status: response.status,
+            ok: response.ok,
+            durationMs,
+            responsePreview: text.slice(0, MAX_RESPONSE_PREVIEW_CHARS),
+          });
+        }
+        const payloadJson = JSON.stringify({
+          ok: response.ok,
+          status: response.status,
+          statusText: response.statusText ?? '',
+          bodyText: text,
+        });
+        if (!isSettled()) {
+          onResolve(payloadJson);
+        }
+      })
+      .catch((err) => {
+        const durationMs = roundMs(nowMs() - reqStart);
+        const msg = controller.signal.aborted
+          ? `Fetch to "${hostname}" timed out`
+          : formatError(err);
+        failRequest(msg, durationMs);
+      })
+      .finally(() => {
+        clearTimeout(reqTimeoutHandle);
+        activeControllers.delete(controller);
+      });
+  };
+}
+
 export async function runServerScriptAsync(
   script: string,
   input: ServerScriptInput,
@@ -447,183 +695,16 @@ export async function runServerScriptAsync(
     sandbox.__secretsJson = safeJsonStringify(
       sanitizeSecrets(input.scriptConfig?.secrets)
     );
-
-    sandbox.__emitLog = (level: unknown, serializedArgsJson: unknown) => {
-      if (settled) return;
-      const normalizedLevel: ScriptLogEntry['level'] =
-        level === 'warn' || level === 'error' ? level : 'log';
-      let args: unknown[];
-      if (typeof serializedArgsJson === 'string') {
-        try {
-          const parsed = JSON.parse(serializedArgsJson);
-          args = Array.isArray(parsed) ? parsed : [parsed];
-        } catch {
-          args = [serializedArgsJson];
-        }
-      } else {
-        args = [String(serializedArgsJson)];
-      }
-      logs.push({
-        level: normalizedLevel,
-        args,
-        timestamp: Date.now(),
-        hook: 'onSubmit',
-      });
-    };
-
-    sandbox.__hostFetch = (
-      rawUrl: unknown,
-      rawInitJson: unknown,
-      onResolve: (payloadJson: string) => void,
-      onReject: (errMessage: string) => void
-    ) => {
-      const urlStr = String(rawUrl ?? '');
-      let parsedInit: {
-        method?: unknown;
-        headers?: unknown;
-        body?: unknown;
-      } = {};
-      if (typeof rawInitJson === 'string' && rawInitJson !== 'null') {
-        try {
-          const parsed = JSON.parse(rawInitJson);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            parsedInit = parsed as typeof parsedInit;
-          }
-        } catch {
-          // ignore malformed init JSON
-        }
-      }
-
-      const method = (
-        typeof parsedInit.method === 'string' && parsedInit.method.trim().length > 0
-          ? parsedInit.method.trim()
-          : 'GET'
-      ).toUpperCase();
-
-      const failRequest = (message: string, reqDuration = 0) => {
-        if (!settled) {
-          outboundRequests.push({
-            method,
-            url: urlStr,
-            ok: false,
-            durationMs: roundMs(reqDuration),
-            error: message,
-          });
-        }
-        try {
-          onReject(message);
-        } catch {
-          // ignore if VM settled
-        }
-      };
-
-      if (settled) {
-        failRequest(`Script execution timed out after ${timeoutMs}ms`);
-        return;
-      }
-
-      let parsedUrl: URL;
-      try {
-        parsedUrl = new URL(urlStr);
-      } catch {
-        failRequest(`Invalid fetch URL: "${urlStr}"`);
-        return;
-      }
-
-      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-        failRequest(
-          `Blocked fetch protocol "${parsedUrl.protocol}" (only http/https allowed)`
-        );
-        return;
-      }
-
-      const hostname = normalizeHostname(parsedUrl.hostname);
-
-      if (isPrivateOrLoopbackHost(hostname)) {
-        if (!allowedDomains.includes(hostname)) {
-          failRequest(
-            `Blocked fetch to private or loopback address "${hostname}" (add "${hostname}" to allowedDomains to override)`
-          );
-          return;
-        }
-      } else if (
-        allowedDomains.length === 0 ||
-        !matchesAllowedDomain(hostname, allowedDomains)
-      ) {
-        failRequest(
-          `Blocked fetch to "${hostname}": domain is not in allowedDomains`
-        );
-        return;
-      }
-
-      const remainingMs = Math.floor(deadline - nowMs());
-      if (remainingMs <= 0) {
-        failRequest(`Fetch timed out after ${timeoutMs}ms`);
-        return;
-      }
-
-      const reqStart = nowMs();
-      const controller = new AbortController();
-      activeControllers.add(controller);
-
-      const reqTimeoutHandle = setTimeout(() => {
-        controller.abort();
-      }, remainingMs);
-
-      const headers = sanitizeHeaders(parsedInit.headers);
-      let body: string | undefined;
-      if (parsedInit.body !== undefined && parsedInit.body !== null) {
-        body =
-          typeof parsedInit.body === 'string'
-            ? parsedInit.body
-            : safeJsonStringify(parsedInit.body);
-      }
-
-      Promise.resolve()
-        .then(() =>
-          fetchFn(urlStr, {
-            method,
-            ...(headers ? { headers } : {}),
-            ...(body !== undefined ? { body } : {}),
-            signal: controller.signal,
-          })
-        )
-        .then(async (response) => {
-          const text = await response.text();
-          const durationMs = roundMs(nowMs() - reqStart);
-          if (!settled) {
-            outboundRequests.push({
-              method,
-              url: urlStr,
-              status: response.status,
-              ok: response.ok,
-              durationMs,
-              responsePreview: text.slice(0, MAX_RESPONSE_PREVIEW_CHARS),
-            });
-          }
-          const payloadJson = JSON.stringify({
-            ok: response.ok,
-            status: response.status,
-            statusText: response.statusText ?? '',
-            bodyText: text,
-          });
-          if (!settled) {
-            onResolve(payloadJson);
-          }
-        })
-        .catch((err) => {
-          const durationMs = roundMs(nowMs() - reqStart);
-          const msg =
-            controller.signal.aborted
-              ? `Fetch to "${hostname}" timed out`
-              : formatError(err);
-          failRequest(msg, durationMs);
-        })
-        .finally(() => {
-          clearTimeout(reqTimeoutHandle);
-          activeControllers.delete(controller);
-        });
-    };
+    sandbox.__emitLog = createHostEmitLog(logs, 'onSubmit', () => settled);
+    sandbox.__hostFetch = createHostFetch({
+      allowedDomains,
+      outboundRequests,
+      activeControllers,
+      fetchFn,
+      deadline,
+      timeoutMs,
+      isSettled: () => settled,
+    });
 
     const context = vm.createContext(sandbox, {
       codeGeneration: {
@@ -645,39 +726,7 @@ export async function runServerScriptAsync(
       VM_HELPER_PREAMBLE,
       '    const __parsed = JSON.parse(__inputJson);',
       '    const __secrets = __deepFreeze(JSON.parse(__secretsJson));',
-      '    const __fetch = (url, init) => {',
-      '      let initJson = "null";',
-      '      if (init !== undefined && init !== null) {',
-      '        initJson = JSON.stringify({',
-      '          method: init.method,',
-      '          headers: init.headers,',
-      '          body: init.body,',
-      '        });',
-      '      }',
-      '      return new Promise((resolve, reject) => {',
-      '        __hostFetch(',
-      '          String(url),',
-      '          initJson,',
-      '          (payloadJson) => {',
-      '            try {',
-      '              const p = JSON.parse(payloadJson);',
-      '              resolve(Object.freeze({',
-      '                ok: Boolean(p.ok),',
-      '                status: Number(p.status),',
-      '                statusText: String(p.statusText || ""),',
-      '                text: () => Promise.resolve(String(p.bodyText || "")),',
-      '                json: () => Promise.resolve().then(() => JSON.parse(String(p.bodyText || ""))),',
-      '              }));',
-      '            } catch (e) {',
-      '              reject(new Error(String(e && e.message ? e.message : e)));',
-      '            }',
-      '          },',
-      '          (errMsg) => {',
-      '            reject(new Error(String(errMsg)));',
-      '          }',
-      '        );',
-      '      });',
-      '    };',
+      VM_FETCH_PREAMBLE,
       '    const __input = {',
       '      values: __parsed.values,',
       '      formMeta: __parsed.formMeta,',
@@ -755,6 +804,243 @@ export async function runServerScriptAsync(
     return {
       ok: false,
       output: null,
+      logs,
+      outboundRequests,
+      durationMs,
+      error: errorMessage,
+    };
+  } finally {
+    settled = true;
+    if (timeoutHandle !== undefined) {
+      clearTimeout(timeoutHandle);
+    }
+    for (const controller of activeControllers) {
+      controller.abort();
+    }
+    activeControllers.clear();
+  }
+}
+
+export async function runServerActionAsync(
+  script: string,
+  input: ServerActionInput,
+  options?: ServerScriptOptions
+): Promise<ServerActionResult> {
+  const actionName = typeof input.action === 'string' ? input.action.trim() : '';
+  const hookLabel = actionName ? `action:${actionName}` : 'action';
+  const logs: ScriptLogEntry[] = [];
+  const outboundRequests: OutboundRequestLog[] = [];
+  const start = nowMs();
+
+  if (!actionName || isDangerousKey(actionName)) {
+    const error = 'Invalid server action name';
+    logs.push({
+      level: 'error',
+      args: [error],
+      timestamp: Date.now(),
+      hook: hookLabel,
+    });
+    return {
+      ok: false,
+      action: actionName,
+      data: null,
+      logs,
+      outboundRequests,
+      durationMs: roundMs(nowMs() - start),
+      error,
+    };
+  }
+
+  if (typeof script !== 'string' || script.trim().length === 0) {
+    const error = `Server action "${actionName}" is not defined in onSubmit.js`;
+    return {
+      ok: false,
+      action: actionName,
+      data: null,
+      logs,
+      outboundRequests,
+      durationMs: 0,
+      error,
+    };
+  }
+
+  const timeoutMs =
+    typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_ACTION_TIMEOUT_MS;
+  const deadline = start + timeoutMs;
+  let settled = false;
+
+  const recordHostErrorLog = (message: string) => {
+    if (settled) return;
+    logs.push({
+      level: 'error',
+      args: [message],
+      timestamp: Date.now(),
+      hook: hookLabel,
+    });
+  };
+
+  const unsafeReason = detectUnsafePattern(script);
+  if (unsafeReason) {
+    const durationMs = roundMs(nowMs() - start);
+    recordHostErrorLog(unsafeReason);
+    settled = true;
+    return {
+      ok: false,
+      action: actionName,
+      data: null,
+      logs,
+      outboundRequests,
+      durationMs,
+      error: unsafeReason,
+    };
+  }
+
+  const allowedDomains = normalizeAllowedDomains(
+    input.scriptConfig?.allowedDomains
+  );
+  const activeControllers = new Set<AbortController>();
+  const fetchFn = options?.fetchImpl ?? globalThis.fetch;
+
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    const sandbox: Record<string, unknown> = Object.create(null);
+
+    sandbox.__actionNameJson = safeJsonStringify(actionName);
+    sandbox.__paramsJson = safeJsonStringify(safeClone(input.params ?? {}));
+    sandbox.__inputJson = safeJsonStringify({
+      values: safeClone(input.values ?? {}),
+      formMeta: safeClone(input.formMeta),
+    });
+    sandbox.__secretsJson = safeJsonStringify(
+      sanitizeSecrets(input.scriptConfig?.secrets)
+    );
+    sandbox.__emitLog = createHostEmitLog(logs, hookLabel, () => settled);
+    sandbox.__hostFetch = createHostFetch({
+      allowedDomains,
+      outboundRequests,
+      activeControllers,
+      fetchFn,
+      deadline,
+      timeoutMs,
+      isSettled: () => settled,
+    });
+
+    const context = vm.createContext(sandbox, {
+      codeGeneration: {
+        strings: false,
+        wasm: false,
+      },
+    });
+
+    const shadowedParams = SHADOWED_SERVER_GLOBALS.join(', ');
+    const canCheckFallbackFn = /^[a-zA-Z0-9_$]+$/.test(actionName);
+    const fallbackResolverLine = canCheckFallbackFn
+      ? `      if (!__found && typeof action_${actionName} === "function") { __found = true; __invoke = () => action_${actionName}(__params, __ctx); }`
+      : '';
+
+    const wrapped = [
+      `(function(__actionNameJson, __paramsJson, __inputJson, __secretsJson, __emitLog, __hostFetch, ${shadowedParams}) {`,
+      '  delete this.__actionNameJson;',
+      '  delete this.__paramsJson;',
+      '  delete this.__inputJson;',
+      '  delete this.__secretsJson;',
+      '  delete this.__emitLog;',
+      '  delete this.__hostFetch;',
+      '  return (function() {',
+      '    "use strict";',
+      VM_HELPER_PREAMBLE,
+      '    const __actionName = JSON.parse(__actionNameJson);',
+      '    const __params = JSON.parse(__paramsJson);',
+      '    const __parsed = JSON.parse(__inputJson);',
+      '    const __secrets = __deepFreeze(JSON.parse(__secretsJson));',
+      VM_FETCH_PREAMBLE,
+      '    const __ctx = Object.freeze({',
+      '      values: __deepFreeze(__parsed.values),',
+      '      formMeta: __deepFreeze(__parsed.formMeta),',
+      '      secrets: __secrets,',
+      '      fetch: __fetch,',
+      '    });',
+      '    const __result = (function() {',
+      '      "use strict";',
+      script,
+      '      let __found = false;',
+      '      let __invoke = null;',
+      '      if (typeof actions === "object" && actions !== null && Object.prototype.hasOwnProperty.call(actions, __actionName) && typeof actions[__actionName] === "function") {',
+      '        __found = true;',
+      '        __invoke = () => actions[__actionName](__params, __ctx);',
+      '      }',
+      fallbackResolverLine,
+      '      if (!__found || typeof __invoke !== "function") {',
+      '        throw new Error(\'Server action "\' + __actionName + \'" is not defined in onSubmit.js\');',
+      '      }',
+      '      return __invoke();',
+      '    })();',
+      '    if (__result !== null && (typeof __result === "object" || typeof __result === "function") && typeof __result.then === "function") {',
+      '      return __result.then((resolved) => {',
+      '        const __json = JSON.stringify(resolved === undefined ? null : resolved);',
+      '        return __json === undefined ? "null" : __json;',
+      '      });',
+      '    }',
+      '    const __json = JSON.stringify(__result === undefined ? null : __result);',
+      '    return __json === undefined ? "null" : __json;',
+      '  })();',
+      '})(__actionNameJson, __paramsJson, __inputJson, __secretsJson, __emitLog, __hostFetch);',
+    ].join('\n');
+
+    const compiled = new vm.Script(wrapped, { filename: 'onSubmit.js' });
+    const rawResult = compiled.runInContext(context, { timeout: timeoutMs });
+
+    let rawJson: unknown;
+    if (
+      rawResult !== null &&
+      (typeof rawResult === 'object' || typeof rawResult === 'function') &&
+      typeof (rawResult as PromiseLike<unknown>).then === 'function'
+    ) {
+      const remaining = Math.max(1, Math.floor(deadline - nowMs()));
+      const vmPromise = Promise.resolve(rawResult);
+      // Prevent unhandled rejection if timeout triggers first
+      vmPromise.catch(() => {});
+
+      const timeoutPromise = new Promise<never>((_resolve, reject) => {
+        timeoutHandle = setTimeout(() => {
+          reject(
+            new Error(
+              `Server action "${actionName}" timed out after ${timeoutMs}ms`
+            )
+          );
+        }, remaining);
+      });
+
+      rawJson = await Promise.race([vmPromise, timeoutPromise]);
+    } else {
+      rawJson = rawResult;
+    }
+
+    const data = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+    const durationMs = roundMs(nowMs() - start);
+    settled = true;
+
+    return {
+      ok: true,
+      action: actionName,
+      data,
+      logs,
+      outboundRequests,
+      durationMs,
+    };
+  } catch (err) {
+    const durationMs = roundMs(nowMs() - start);
+    const errorMessage = formatError(err);
+    recordHostErrorLog(errorMessage);
+    settled = true;
+
+    return {
+      ok: false,
+      action: actionName,
+      data: null,
       logs,
       outboundRequests,
       durationMs,

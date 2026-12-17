@@ -6,6 +6,7 @@ import {
   PATCH as patchFormRoute,
   PUT as putFormRoute,
 } from '@/app/api/forms/[id]/route';
+import { POST as actionRoute } from '@/app/api/forms/[id]/action/route';
 import { POST as duplicateFormRoute } from '@/app/api/forms/[id]/duplicate/route';
 import { POST as dryRunRoute } from '@/app/api/forms/[id]/dry-run/route';
 import { GET as listRevisionsRoute } from '@/app/api/forms/[id]/revisions/route';
@@ -479,6 +480,131 @@ describe('REST API routes (/api/forms/**)', () => {
         { params: Promise.resolve({ id: 'missing-id' }) }
       );
       expect(missingRevs.status).toBe(404);
+    } finally {
+      for (const id of createdIds) {
+        await deleteFormRoute(
+          new Request(`http://localhost/api/forms/${id}`, { method: 'DELETE' }),
+          { params: Promise.resolve({ id }) }
+        );
+      }
+    }
+  });
+
+  it('supports POST /api/forms/[id]/action (valid, missing 422, dryRun draft, zero DB writes) and template scriptConfig preservation', async () => {
+    const createdIds: string[] = [];
+
+    try {
+      // 1. Instantiating address-lookup template preserves scriptConfig.allowedDomains
+      const addrRes = await createFormRoute(
+        makeJsonRequest('http://localhost/api/forms', 'POST', {
+          templateId: 'address-lookup',
+        })
+      );
+      expect(addrRes.status).toBe(201);
+      const addrForm = (await addrRes.json()).form;
+      createdIds.push(addrForm.id);
+      expect(addrForm.title).toBe('Live Address & API Lookup');
+      expect(addrForm.scriptConfig).toEqual({
+        allowedDomains: ['api.zippopotam.us'],
+        secrets: {},
+      });
+
+      // 2. Valid saved action (loadCountries) returns 200 with actionResult
+      const validActionRes = await actionRoute(
+        makeJsonRequest(`http://localhost/api/forms/${addrForm.id}/action`, 'POST', {
+          action: 'loadCountries',
+          params: {},
+          values: {},
+        }),
+        { params: Promise.resolve({ id: addrForm.id }) }
+      );
+      expect(validActionRes.status).toBe(200);
+      const validActionData = await validActionRes.json();
+      expect(validActionData.actionResult.ok).toBe(true);
+      expect(validActionData.actionResult.action).toBe('loadCountries');
+      expect(Array.isArray(validActionData.actionResult.data)).toBe(true);
+      expect(validActionData.actionResult.data.length).toBeGreaterThanOrEqual(5);
+
+      // 3. Unknown action returns 422 with actionResult
+      const missingActionRes = await actionRoute(
+        makeJsonRequest(`http://localhost/api/forms/${addrForm.id}/action`, 'POST', {
+          action: 'nonExistentAction',
+        }),
+        { params: Promise.resolve({ id: addrForm.id }) }
+      );
+      expect(missingActionRes.status).toBe(422);
+      const missingActionData = await missingActionRes.json();
+      expect(missingActionData.error).toContain('nonExistentAction');
+      expect(missingActionData.actionResult.ok).toBe(false);
+
+      // 4. Empty action name returns 400
+      const invalidReqRes = await actionRoute(
+        makeJsonRequest(`http://localhost/api/forms/${addrForm.id}/action`, 'POST', {
+          action: '   ',
+        }),
+        { params: Promise.resolve({ id: addrForm.id }) }
+      );
+      expect(invalidReqRes.status).toBe(400);
+
+      // 5. dryRun: true executes unsaved draft serverScript & draft secrets without leaking secrets
+      const draftActionRes = await actionRoute(
+        makeJsonRequest(`http://localhost/api/forms/${addrForm.id}/action`, 'POST', {
+          action: 'draftEcho',
+          params: { code: 'BE' },
+          values: { city: 'Brussels' },
+          dryRun: true,
+          serverScript: `const actions = {
+            async draftEcho(params, ctx) {
+              return {
+                code: params.code,
+                city: ctx.values.city,
+                secretMatches: ctx.secrets.DRAFT_TOKEN === 'super-secret',
+              };
+            }
+          };`,
+          scriptConfig: {
+            allowedDomains: ['api.example.com'],
+            secrets: { DRAFT_TOKEN: 'super-secret' },
+          },
+        }),
+        { params: Promise.resolve({ id: addrForm.id }) }
+      );
+      expect(draftActionRes.status).toBe(200);
+      const draftActionData = await draftActionRes.json();
+      expect(draftActionData.actionResult.ok).toBe(true);
+      expect(draftActionData.actionResult.data).toEqual({
+        code: 'BE',
+        city: 'Brussels',
+        secretMatches: true,
+      });
+      expect(JSON.stringify(draftActionData)).not.toContain('super-secret');
+
+      // 6. Without dryRun: true, supplied serverScript override is ignored (security)
+      const ignoredOverrideRes = await actionRoute(
+        makeJsonRequest(`http://localhost/api/forms/${addrForm.id}/action`, 'POST', {
+          action: 'draftEcho',
+          serverScript: `const actions = { draftEcho() { return 'hacked'; } };`,
+        }),
+        { params: Promise.resolve({ id: addrForm.id }) }
+      );
+      expect(ignoredOverrideRes.status).toBe(422);
+
+      // 7. Missing form returns 404
+      const missingFormRes = await actionRoute(
+        makeJsonRequest('http://localhost/api/forms/missing-id/action', 'POST', {
+          action: 'loadCountries',
+        }),
+        { params: Promise.resolve({ id: 'missing-id' }) }
+      );
+      expect(missingFormRes.status).toBe(404);
+
+      // 8. Confirm ZERO submissions were written to DB by action calls
+      const getAfterActions = await getFormRoute(
+        new Request(`http://localhost/api/forms/${addrForm.id}`),
+        { params: Promise.resolve({ id: addrForm.id }) }
+      );
+      const getAfterData = await getAfterActions.json();
+      expect(getAfterData.submissions).toHaveLength(0);
     } finally {
       for (const id of createdIds) {
         await deleteFormRoute(

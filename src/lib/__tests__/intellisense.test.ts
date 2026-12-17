@@ -3,6 +3,7 @@ import { SHOWCASE_BLOCKS, SHOWCASE_CLIENT_SCRIPT, SHOWCASE_SERVER_SCRIPT } from 
 import {
   buildOnChangeStub,
   extractFieldSchemas,
+  extractServerActionNames,
   findKeyReferences,
   generateTypedExport,
   getSchemaCompletions,
@@ -106,6 +107,7 @@ describe('schema-driven script intellisense, linter, codegen, and recipes', () =
       });
       expect(allFormApi?.items.map((i) => i.label)).toContain('toast');
       expect(allFormApi?.items.map((i) => i.label)).toContain('values');
+      expect(allFormApi?.items.map((i) => i.label)).toContain('callAction');
 
       const setErrorKey = getSchemaCompletions(SHOWCASE_BLOCKS, 'client', {
         prefix: 'va',
@@ -154,6 +156,66 @@ describe('schema-driven script intellisense, linter, codegen, and recipes', () =
         beforeCursor: 'const x = 123',
       });
       expect(none).toBeNull();
+    });
+
+    it('extracts server action names and autocompletes form.callAction("...") in client mode', () => {
+      const serverScript = `
+        // comment with fake actions = { bogus() {} }
+        const actions = {
+          async loadCountries(_p, ctx) {
+            const nested = { innerKey: 1, otherInner: 2 };
+            return [nested];
+          },
+          lookupPostalCode: async ({ postalCode }, ctx) => {
+            return { city: 'Brussels', state: 'Capital' };
+          },
+          verifyVat: function(params) {
+            return { ok: true };
+          },
+          'check-zip'(params) {
+            return params;
+          },
+        };
+
+        async function action_legacyPing(params) {
+          return 'pong';
+        }
+      `;
+
+      const extracted = extractServerActionNames(serverScript);
+      expect(extracted).toEqual([
+        'loadCountries',
+        'lookupPostalCode',
+        'verifyVat',
+        'check-zip',
+        'legacyPing',
+      ]);
+      expect(extracted).not.toContain('innerKey');
+      expect(extracted).not.toContain('city');
+      expect(extracted).not.toContain('bogus');
+
+      const allActions = getSchemaCompletions(
+        SHOWCASE_BLOCKS,
+        'client',
+        { prefix: '', beforeCursor: "await form.callAction('" },
+        serverScript
+      );
+      expect(allActions?.fromOffset).toBe("await form.callAction('".length);
+      expect(allActions?.items.map((i) => i.label)).toEqual([
+        'loadCountries',
+        'lookupPostalCode',
+        'verifyVat',
+        'check-zip',
+        'legacyPing',
+      ]);
+
+      const filtered = getSchemaCompletions(
+        SHOWCASE_BLOCKS,
+        'client',
+        { prefix: 'look', beforeCursor: 'await form.callAction("look' },
+        serverScript
+      );
+      expect(filtered?.items.map((i) => i.label)).toEqual(['lookupPostalCode']);
     });
   });
 
@@ -265,6 +327,44 @@ describe('schema-driven script intellisense, linter, codegen, and recipes', () =
       expect(serverDiags.some((d) => d.message.includes('"require"'))).toBe(true);
       expect(serverDiags.some((d) => d.message.includes('"fs"'))).toBe(true);
     });
+
+    it('warns when form.callAction references an unknown server action and suggests closest match', () => {
+      const serverScript = `
+        const actions = {
+          async loadCountries() { return []; },
+          async lookupPostalCode() { return {}; },
+        };
+      `;
+
+      const validClient = `
+        async function onLoad(form) {
+          await form.callAction('loadCountries');
+          await form.callAction('lookupPostalCode', { postalCode: '90210' });
+        }
+      `;
+      expect(
+        lintFormScript(validClient, SHOWCASE_BLOCKS, 'client', serverScript)
+      ).toEqual([]);
+
+      const typoClient = `
+        async function onLoad(form) {
+          await form.callAction('lookupPostalCod');
+          await form.callAction('completelyMissing');
+        }
+      `;
+      const diags = lintFormScript(
+        typoClient,
+        SHOWCASE_BLOCKS,
+        'client',
+        serverScript
+      );
+      expect(diags).toHaveLength(2);
+      expect(diags[0]?.severity).toBe('warning');
+      expect(diags[0]?.message).toContain('lookupPostalCod');
+      expect(diags[0]?.message).toContain('Did you mean "lookupPostalCode"?');
+      expect(diags[1]?.severity).toBe('warning');
+      expect(diags[1]?.message).toContain('completelyMissing');
+    });
   });
 
   describe('generateTypedExport, findKeyReferences, buildOnChangeStub, SCRIPT_RECIPES', () => {
@@ -300,10 +400,16 @@ describe('schema-driven script intellisense, linter, codegen, and recipes', () =
       expect(stub).toContain("if (fieldKey === 'vatNumber')");
     });
 
-    it('provides 9 valid script recipes (5 client, 4 server) with zero syntax errors', () => {
-      expect(SCRIPT_RECIPES).toHaveLength(9);
-      expect(SCRIPT_RECIPES.filter((r) => r.mode === 'client')).toHaveLength(5);
-      expect(SCRIPT_RECIPES.filter((r) => r.mode === 'server')).toHaveLength(4);
+    it('provides 11 valid script recipes (6 client, 5 server) with zero syntax errors', () => {
+      expect(SCRIPT_RECIPES).toHaveLength(11);
+      expect(SCRIPT_RECIPES.filter((r) => r.mode === 'client')).toHaveLength(6);
+      expect(SCRIPT_RECIPES.filter((r) => r.mode === 'server')).toHaveLength(5);
+      expect(SCRIPT_RECIPES.some((r) => r.id === 'address-lookup-action')).toBe(
+        true
+      );
+      expect(SCRIPT_RECIPES.some((r) => r.id === 'server-actions-fetch')).toBe(
+        true
+      );
 
       for (const recipe of SCRIPT_RECIPES) {
         const diags = lintFormScript(recipe.code, [], recipe.mode);

@@ -546,6 +546,256 @@ function onSubmit({ values, formMeta }) {
 }
 `;
 
+const ADDRESS_LOOKUP_BLOCKS: Block[] = [
+  {
+    id: 'blk-addr-heading',
+    key: 'heading',
+    type: 'heading',
+    label: 'Live Address & API Lookup',
+  },
+  {
+    id: 'blk-addr-intro',
+    key: 'intro',
+    type: 'paragraph',
+    label:
+      'Select a country and enter a postal code (try 90210 for US or 1000 for Belgium) to auto-fill city and state via a sandboxed server action.',
+  },
+  {
+    id: 'blk-addr-country',
+    key: 'country',
+    type: 'select',
+    label: 'Country',
+    options: [],
+    defaultValue: 'us',
+    required: true,
+  },
+  {
+    id: 'blk-addr-postal',
+    key: 'postalCode',
+    type: 'text',
+    label: 'Postal Code',
+    placeholder: 'e.g. 90210 or 1000',
+    required: true,
+  },
+  {
+    id: 'blk-addr-city',
+    key: 'city',
+    type: 'text',
+    label: 'City',
+    placeholder: 'Auto-filled from postal code',
+    required: true,
+  },
+  {
+    id: 'blk-addr-state',
+    key: 'state',
+    type: 'text',
+    label: 'State / Region',
+    placeholder: 'Auto-filled from postal code',
+  },
+  {
+    id: 'blk-addr-street',
+    key: 'street',
+    type: 'text',
+    label: 'Street Address',
+    placeholder: '123 Rodeo Drive',
+    required: true,
+  },
+  {
+    id: 'blk-addr-notes',
+    key: 'notes',
+    type: 'textarea',
+    label: 'Delivery Notes',
+    placeholder: 'Apartment, gate code, or special instructions...',
+  },
+];
+
+const ADDRESS_LOOKUP_CLIENT_SCRIPT = `async function onLoad(form) {
+  form.setLoading('country', true);
+  try {
+    const countries = await form.callAction('loadCountries');
+    if (Array.isArray(countries) && countries.length > 0) {
+      form.setOptions('country', countries);
+      if (!form.values.country) {
+        form.setValue('country', countries[0].value || 'us');
+      }
+    }
+    form.setHint('postalCode', 'Enter a postal code to auto-fill city and state.');
+    console.log('[onLoad] Loaded', Array.isArray(countries) ? countries.length : 0, 'countries');
+  } catch (err) {
+    console.warn('[onLoad] Failed to load countries:', err && err.message ? err.message : err);
+    form.toast('Could not load country list', 'warning');
+  } finally {
+    form.setLoading('country', false);
+  }
+}
+
+async function onChange(fieldKey, value, form) {
+  if (fieldKey !== 'postalCode' && fieldKey !== 'country') {
+    return;
+  }
+
+  const postalCode = String(form.values.postalCode || '').trim();
+  const country = String(form.values.country || 'us').trim().toLowerCase();
+
+  if (postalCode.length < 4) {
+    form.setError('postalCode', null);
+    form.setHint('postalCode', 'Enter at least 4 characters to look up your address.');
+    return;
+  }
+
+  form.setLoading('postalCode', true);
+  form.setError('postalCode', null);
+  form.setHint('postalCode', 'Looking up ' + postalCode + ' (' + country.toUpperCase() + ')...');
+
+  try {
+    const match = await form.callAction('lookupPostalCode', {
+      postalCode,
+      country,
+    });
+    if (match && match.city) {
+      form.setValue('city', match.city);
+    }
+    if (match && typeof match.state === 'string') {
+      form.setValue('state', match.state);
+    }
+    const summary = [match && match.city, match && match.state]
+      .filter(Boolean)
+      .join(', ');
+    form.setHint('postalCode', summary ? 'Verified: ' + summary : 'Postal code verified');
+    if (summary) {
+      form.toast('Matched ' + summary, 'success');
+    }
+    console.log('[onChange] Postal lookup matched:', summary);
+  } catch (err) {
+    const msg = err && err.message ? err.message : 'Postal code lookup failed';
+    form.setHint('postalCode', null);
+    form.setError('postalCode', msg);
+    form.toast(msg, 'warning');
+  } finally {
+    form.setLoading('postalCode', false);
+  }
+}
+
+function onBeforeSubmit(form) {
+  const postalCode = String(form.values.postalCode || '').trim();
+  const city = String(form.values.city || '').trim();
+  const street = String(form.values.street || '').trim();
+
+  let valid = true;
+  if (!postalCode) {
+    form.setError('postalCode', 'Postal code is required.');
+    valid = false;
+  }
+  if (!city) {
+    form.setError('city', 'City is required.');
+    valid = false;
+  }
+  if (!street) {
+    form.setError('street', 'Street address is required.');
+    valid = false;
+  }
+  return valid;
+}
+`;
+
+const ADDRESS_LOOKUP_SERVER_SCRIPT = `function hash8(input) {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).toUpperCase().padStart(8, '0');
+}
+
+const SUPPORTED_COUNTRIES = [
+  { label: 'United States', value: 'us' },
+  { label: 'Belgium', value: 'be' },
+  { label: 'Netherlands', value: 'nl' },
+  { label: 'France', value: 'fr' },
+  { label: 'Germany', value: 'de' },
+  { label: 'United Kingdom', value: 'gb' },
+  { label: 'Canada', value: 'ca' },
+];
+
+const actions = {
+  async loadCountries(_params, ctx) {
+    console.log('[action:loadCountries] Serving countries for', ctx.formMeta.slug);
+    return SUPPORTED_COUNTRIES;
+  },
+
+  async lookupPostalCode({ postalCode, country }, ctx) {
+    const code = String(postalCode || '').trim();
+    const cc = String(country || 'us').trim().toLowerCase();
+    if (!code) {
+      throw new Error('Please enter a postal code.');
+    }
+
+    const url =
+      'https://api.zippopotam.us/' +
+      encodeURIComponent(cc) +
+      '/' +
+      encodeURIComponent(code);
+
+    console.log('[action:lookupPostalCode] Fetching', url);
+    const response = await ctx.fetch(url);
+    if (!response.ok) {
+      throw new Error(
+        'Postal code "' + code + '" was not found for ' + cc.toUpperCase()
+      );
+    }
+
+    const data = await response.json();
+    const place =
+      Array.isArray(data.places) && data.places.length > 0
+        ? data.places[0]
+        : null;
+
+    return {
+      postalCode: data['post code'] || code,
+      country: data.country || cc.toUpperCase(),
+      countryCode: cc,
+      city: place ? place['place name'] || '' : '',
+      state: place ? place.state || '' : '',
+    };
+  },
+};
+
+function onSubmit({ values, formMeta }) {
+  const country = String(values.country || 'us').trim().toLowerCase();
+  const postalCode = String(values.postalCode || '').trim();
+  const city = String(values.city || '').trim();
+  const state = String(values.state || '').trim();
+  const street = String(values.street || '').trim();
+  const notes = String(values.notes || '').trim();
+
+  const seed =
+    formMeta.slug +
+    '|' +
+    country +
+    '|' +
+    postalCode +
+    '|' +
+    city +
+    '|' +
+    street;
+  const confirmationCode = 'ADDR-' + hash8(seed);
+
+  console.log('[onSubmit] Confirmed address', confirmationCode, city, postalCode);
+
+  return {
+    message: 'Address verified and saved!',
+    confirmationCode,
+    country: country.toUpperCase(),
+    postalCode,
+    city,
+    state: state || null,
+    street,
+    notes: notes || null,
+    form: formMeta.title,
+  };
+}
+`;
+
 export const FORM_TEMPLATES: FormTemplate[] = [
   {
     id: 'blank',
@@ -664,6 +914,38 @@ export const FORM_TEMPLATES: FormTemplate[] = [
         icon: '🐞',
         accentColor: '#BE185D',
         submitLabel: 'Submit bug report',
+      },
+    },
+  },
+  {
+    id: 'address-lookup',
+    name: 'Live Address & API Lookup',
+    category: 'Developer',
+    description:
+      'Dynamic country loading on mount and live postal code lookup via form.callAction() through the server allowlisted ctx.fetch sandbox.',
+    icon: '📍',
+    highlights: [
+      'onLoad dynamic options via callAction',
+      'Live Zippopotam.us postal lookup',
+      'Deterministic ADDR-XXXXXXXX confirmation',
+    ],
+    form: {
+      slugPrefix: 'live-address-lookup',
+      title: 'Live Address & API Lookup',
+      description:
+        'Look up city and state in real time from a postal code using Named Server Actions and allowlisted ctx.fetch.',
+      blocks: ADDRESS_LOOKUP_BLOCKS,
+      clientScript: ADDRESS_LOOKUP_CLIENT_SCRIPT,
+      serverScript: ADDRESS_LOOKUP_SERVER_SCRIPT,
+      scriptConfig: {
+        allowedDomains: ['api.zippopotam.us'],
+        secrets: {},
+      },
+      theme: {
+        cover: 'preset:sage',
+        icon: '📍',
+        accentColor: '#0F766E',
+        submitLabel: 'Confirm address',
       },
     },
   },

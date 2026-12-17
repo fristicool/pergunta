@@ -220,6 +220,14 @@ export interface ScriptLogEntry {
   durationMs?: number;
 }
 
+export interface ActionCallLog {
+  action: string;
+  ok: boolean;
+  durationMs: number;
+  error?: string;
+  outboundRequests?: OutboundRequestLog[];
+}
+
 export interface ClientHookResult {
   values: Record<string, unknown>;
   errors: Record<string, string | null>;
@@ -227,6 +235,7 @@ export interface ClientHookResult {
   fieldOverrides: Record<string, FieldUiOverride>;
   toasts: ScriptToast[];
   logs: ScriptLogEntry[];
+  actionCalls?: ActionCallLog[];
   durationMs: number;
   blocked?: boolean;
   error?: string;
@@ -237,6 +246,16 @@ export interface ServerScriptResult {
   output: Record<string, unknown> | null;
   logs: ScriptLogEntry[];
   outboundRequests?: OutboundRequestLog[];
+  durationMs: number;
+  error?: string;
+}
+
+export interface ServerActionResult {
+  ok: boolean;
+  action: string;
+  data: unknown;
+  logs: ScriptLogEntry[];
+  outboundRequests: OutboundRequestLog[];
   durationMs: number;
   error?: string;
 }

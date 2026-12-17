@@ -27,6 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  extractServerActionNames,
   generateTypedExport,
   lintFormScript,
   type LintDiagnostic,
@@ -362,13 +363,24 @@ export function ScriptsDrawer({
 
   // Live lint diagnostics for client.js & onSubmit.js
   const clientDiagnostics = useMemo(
-    () => lintFormScript(draft.clientScript, draft.blocks, 'client'),
-    [draft.clientScript, draft.blocks]
+    () =>
+      lintFormScript(
+        draft.clientScript,
+        draft.blocks,
+        'client',
+        draft.serverScript
+      ),
+    [draft.clientScript, draft.blocks, draft.serverScript]
   );
 
   const serverDiagnostics = useMemo(
     () => lintFormScript(draft.serverScript, draft.blocks, 'server'),
     [draft.serverScript, draft.blocks]
+  );
+
+  const detectedServerActions = useMemo(
+    () => extractServerActionNames(draft.serverScript),
+    [draft.serverScript]
   );
 
   // Compute active highlight line for client.js (prefer most recent token between Canvas Jump and Lint click)
@@ -853,6 +865,13 @@ export function ScriptsDrawer({
                   <code>form.setLoading(k, bool)</code>
                   <code>form.toast(msg, tone?)</code>
                 </div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="font-medium text-[#37352F]">Actions:</span>
+                  <code>await form.callAction(name, params)</code>
+                  <span className="text-[#9B9A97]">
+                    (fetch APIs on load or while typing via server actions)
+                  </span>
+                </div>
               </div>
             )}
           </div>
@@ -865,6 +884,7 @@ export function ScriptsDrawer({
               language="javascript"
               blocks={draft.blocks}
               scriptMode="client"
+              serverScript={draft.serverScript}
               highlightLine={clientHighlightLine}
               ariaLabel="Client script editor"
               placeholder="// Define onLoad(form), onChange(fieldKey, value, form), onBeforeSubmit(form)"
@@ -1160,21 +1180,56 @@ export function ScriptsDrawer({
               </div>
             )}
 
+            {/* Detected Server Action Chips */}
+            {detectedServerActions.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-[#EBEBEA] pt-1.5 text-[10.5px]">
+                <span className="font-medium text-[#787774]">Actions:</span>
+                {detectedServerActions.map((name) => (
+                  <span
+                    key={name}
+                    className="inline-flex items-center rounded border border-[#DFDFDE] bg-white px-1.5 py-0.5 font-mono text-[10.5px] text-[#37352F]"
+                  >
+                    {name}
+                  </span>
+                ))}
+              </div>
+            )}
+
             {/* Collapsible Server API Cheat-Sheet */}
             {showServerApiRef && (
               <div className="mt-2 space-y-1 border-t border-[#EBEBEA] pt-2 text-[11px] text-[#787774]">
                 <code className="block text-[#37352F]">
                   {'async function onSubmit({ values, formMeta, ctx }) { return { ... }; }'}
                 </code>
+                <code className="block text-[#37352F]">
+                  {'const actions = { async myAction(params, ctx) { return { ... }; } };'}
+                </code>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="font-medium text-[#37352F]">Context:</span>
                   <code>formMeta.slug</code>
+                  <code>ctx.values</code>
                   <code>ctx.secrets</code>
                   <code>await ctx.fetch(url, init)</code>
                 </div>
+                {detectedServerActions.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                    <span className="font-medium text-[#37352F]">
+                      Detected actions:
+                    </span>
+                    {detectedServerActions.map((name) => (
+                      <span
+                        key={name}
+                        className="rounded border border-[#DFDFDE] bg-white px-1.5 py-0.5 font-mono text-[10px] text-[#37352F]"
+                      >
+                        {name}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <p className="text-[#9B9A97]">
-                  Runs in an isolated Node VM. Returned JSON is saved with the
-                  submission and rendered on the Thank You screen.
+                  Runs in an isolated Node VM. Call named actions from{' '}
+                  <code>client.js</code> via{' '}
+                  <code>await form.callAction(name, params)</code>.
                 </p>
               </div>
             )}

@@ -17,6 +17,7 @@ import { json } from '@codemirror/lang-json';
 import { linter, lintGutter, type Diagnostic } from '@codemirror/lint';
 import { oneDark } from '@codemirror/theme-one-dark';
 import {
+  extractServerActionNames,
   getSchemaCompletions,
   lintFormScript,
 } from '@/lib/script-intellisense';
@@ -35,6 +36,7 @@ export interface CodeEditorProps {
   language: 'javascript' | 'json';
   blocks?: Block[];
   scriptMode?: 'client' | 'server';
+  serverScript?: string;
   highlightLine?: HighlightLineTarget | null;
   placeholder?: string;
   ariaLabel?: string;
@@ -62,6 +64,7 @@ export function CodeEditor({
   language,
   blocks,
   scriptMode,
+  serverScript,
   highlightLine,
   placeholder,
   ariaLabel,
@@ -77,12 +80,22 @@ export function CodeEditor({
   const scriptModeRef = useRef<'client' | 'server' | undefined>(scriptMode);
   scriptModeRef.current = scriptMode;
 
+  const serverScriptRef = useRef<string | undefined>(serverScript);
+  serverScriptRef.current = serverScript;
+
   const highlightLineRef = useRef<HighlightLineTarget | null | undefined>(
     highlightLine
   );
   highlightLineRef.current = highlightLine;
 
   const schemaSignature = useMemo(() => buildSchemaSignature(blocks), [blocks]);
+  const serverActionsSignature = useMemo(
+    () =>
+      scriptMode === 'client' && serverScript
+        ? extractServerActionNames(serverScript).join('|')
+        : '',
+    [scriptMode, serverScript]
+  );
 
   const applyHighlight = useCallback(
     (view: EditorView, target: HighlightLineTarget) => {
@@ -160,10 +173,17 @@ export function CodeEditor({
         const wordMatch = context.matchBefore(/[\w$]*/);
         const prefix = wordMatch ? wordMatch.text : '';
 
-        const result = getSchemaCompletions(activeBlocks, activeMode, {
-          prefix,
-          beforeCursor,
-        });
+        const activeServerScript =
+          activeMode === 'client' ? serverScriptRef.current : undefined;
+        const result = getSchemaCompletions(
+          activeBlocks,
+          activeMode,
+          {
+            prefix,
+            beforeCursor,
+          },
+          activeServerScript
+        );
 
         if (!result || result.items.length === 0) {
           return null;
@@ -201,7 +221,14 @@ export function CodeEditor({
 
           const code = view.state.doc.toString();
           const docLen = view.state.doc.length;
-          const rawDiagnostics = lintFormScript(code, activeBlocks, activeMode);
+          const activeServerScript =
+            activeMode === 'client' ? serverScriptRef.current : undefined;
+          const rawDiagnostics = lintFormScript(
+            code,
+            activeBlocks,
+            activeMode,
+            activeServerScript
+          );
 
           return rawDiagnostics.map((d) => {
             const from = Math.max(0, Math.min(d.from, docLen));
@@ -222,9 +249,9 @@ export function CodeEditor({
     }
 
     return list;
-    // schemaSignature triggers linter re-evaluation when form block keys/types change
+    // schemaSignature & serverActionsSignature trigger linter re-evaluation when blocks or server actions change
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [language, scriptMode, Boolean(blocks), schemaSignature]);
+  }, [language, scriptMode, Boolean(blocks), schemaSignature, serverActionsSignature]);
 
   return (
     <div
