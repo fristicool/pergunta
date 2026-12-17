@@ -5,14 +5,17 @@ import {
   Check,
   Focus,
   Image as ImageIcon,
+  Loader2,
   Moon,
   PanelLeft,
   ScrollText,
   SlidersHorizontal,
   Smile,
   Sun,
+  Upload,
   X,
 } from 'lucide-react';
+import { uploadBuilderAsset } from '@/lib/upload-client';
 import {
   ACCENT_PRESETS,
   COVER_PRESETS,
@@ -129,6 +132,7 @@ export function CoverBanner({
 }
 
 interface HeaderCustomizerProps {
+  formId?: string;
   theme: FormTheme;
   slug: string;
   openPopover: HeaderPopover;
@@ -138,6 +142,7 @@ interface HeaderCustomizerProps {
 }
 
 export function HeaderCustomizer({
+  formId,
   theme,
   slug,
   openPopover,
@@ -146,6 +151,8 @@ export function HeaderCustomizer({
   onSlugChange,
 }: HeaderCustomizerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const coverFileRef = useRef<HTMLInputElement>(null);
+  const [uploadingCover, setUploadingCover] = useState(false);
   const [customIcon, setCustomIcon] = useState(theme.icon ?? '');
   const [customCoverUrl, setCustomCoverUrl] = useState(() => {
     if (!theme.cover || resolveCoverPreset(theme.cover)) return '';
@@ -188,6 +195,26 @@ export function HeaderCustomizer({
 
   const togglePopover = (target: Exclude<HeaderPopover, null>) => {
     onOpenPopoverChange(openPopover === target ? null : target);
+  };
+
+  const handleUploadCover = async (file: File) => {
+    if (!formId || uploadingCover) return;
+    setUploadingCover(true);
+    setCoverUrlError(null);
+    try {
+      const { publicUrl } = await uploadBuilderAsset(formId, 'cover', file);
+      onThemeChange((prev) => ({ ...prev, cover: publicUrl }));
+      setCustomCoverUrl(publicUrl);
+    } catch (err) {
+      setCoverUrlError(
+        err instanceof Error ? err.message : 'Cover upload failed'
+      );
+    } finally {
+      setUploadingCover(false);
+      if (coverFileRef.current) {
+        coverFileRef.current.value = '';
+      }
+    }
   };
 
   const handleApplyCoverUrl = (e: React.FormEvent) => {
@@ -433,12 +460,41 @@ export function HeaderCustomizer({
             onSubmit={handleApplyCoverUrl}
             className="mt-3 border-t border-[var(--border-hairline)] pt-2.5"
           >
-            <label className="block text-[11px] font-medium text-[var(--text-secondary)]">
-              Image URL
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="block text-[11px] font-medium text-[var(--text-secondary)]">
+                Image URL
+              </label>
+              {formId && (
+                <>
+                  <input
+                    ref={coverFileRef}
+                    type="file"
+                    accept="image/*"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0];
+                      if (picked) void handleUploadCover(picked);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingCover}
+                    onClick={() => coverFileRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                  >
+                    {uploadingCover ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Upload className="h-3 w-3" />
+                    )}
+                    <span>{uploadingCover ? 'Uploading…' : 'Upload'}</span>
+                  </button>
+                </>
+              )}
+            </div>
             <div className="mt-1 flex items-center gap-1.5">
               <input
-                type="url"
+                type="text"
                 value={customCoverUrl}
                 onChange={(e) => {
                   setCustomCoverUrl(e.target.value);

@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  useEffect,
   useRef,
   useState,
   type DragEvent as ReactDragEvent,
@@ -35,7 +36,8 @@ export interface UploadedFileValue {
   name: string;
   size: number;
   type: string;
-  dataUrl: string;
+  key?: string;
+  dataUrl?: string;
 }
 
 export interface BlockInputRendererProps {
@@ -503,6 +505,7 @@ function ChoiceCardsField({
 
 function FileUploadField({
   id,
+  formId,
   block,
   value,
   disabled,
@@ -511,6 +514,7 @@ function FileUploadField({
   onBlur,
 }: {
   id: string;
+  formId: string;
   block: Block;
   value: unknown;
   disabled: boolean;
@@ -520,7 +524,17 @@ function FileUploadField({
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (localPreviewUrl) {
+        URL.revokeObjectURL(localPreviewUrl);
+      }
+    };
+  }, [localPreviewUrl]);
 
   const maxMb =
     typeof block.maxFileSizeMb === 'number' && block.maxFileSizeMb > 0
@@ -528,29 +542,17 @@ function FileUploadField({
       : 5;
   const maxBytes = maxMb * 1024 * 1024;
 
+  const candidateFile =
+    value && typeof value === 'object' ? (value as UploadedFileValue) : null;
   const fileObj: UploadedFileValue | null =
-    value &&
-    typeof value === 'object' &&
-    typeof (value as UploadedFileValue).dataUrl === 'string' &&
-    (value as UploadedFileValue).dataUrl.length > 0
-      ? (value as UploadedFileValue)
+    candidateFile &&
+    ((typeof candidateFile.dataUrl === 'string' &&
+      candidateFile.dataUrl.length > 0) ||
+      (typeof candidateFile.key === 'string' && candidateFile.key.length > 0))
+      ? candidateFile
       : null;
 
-  const processFile = (file: File) => {
-    setLocalError(null);
-    if (!matchesAccept(file, block.accept)) {
-      setLocalError(
-        `Unsupported file type. Allowed: ${block.accept || 'any'}`
-      );
-      return;
-    }
-    if (file.size > maxBytes) {
-      setLocalError(
-        `File exceeds maximum size of ${maxMb} MB (${formatFileSize(file.size)}).`
-      );
-      return;
-    }
-
+  const readInlineFile = (file: File) => {
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
@@ -573,19 +575,101 @@ function FileUploadField({
     reader.readAsDataURL(file);
   };
 
+  const processFile = async (file: File) => {
+    setLocalError(null);
+    if (!matchesAccept(file, block.accept)) {
+      setLocalError(
+        `Unsupported file type. Allowed: ${block.accept || 'any'}`
+      );
+      return;
+    }
+    if (file.size > maxBytes) {
+      setLocalError(
+        `File exceeds maximum size of ${maxMb} MB (${formatFileSize(file.size)}).`
+      );
+      return;
+    }
+
+    const contentType = file.type || 'application/octet-stream';
+    setIsUploading(true);
+    try {
+      const presignRes = await fetch(`/api/forms/${formId}/uploads/presign`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          blockKey: block.key,
+          filename: file.name,
+          contentType,
+          size: file.size,
+        }),
+      });
+
+      const presignData = (await presignRes.json().catch(() => null)) as {
+        mode?: string;
+        uploadUrl?: string;
+        key?: string;
+        error?: string;
+      } | null;
+
+      if (!presignRes.ok) {
+        throw new Error(presignData?.error || 'Could not prepare upload');
+      }
+
+      if (
+        presignData?.mode === 'r2' &&
+        presignData.uploadUrl &&
+        presignData.key
+      ) {
+        const putRes = await fetch(presignData.uploadUrl, {
+          method: 'PUT',
+          headers: { 'Content-Type': contentType },
+          body: file,
+        });
+        if (!putRes.ok) {
+          throw new Error(`Cloud upload failed (HTTP ${putRes.status})`);
+        }
+        if (contentType.startsWith('image/')) {
+          if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+          setLocalPreviewUrl(URL.createObjectURL(file));
+        }
+        const uploaded: UploadedFileValue = {
+          name: file.name,
+          size: file.size,
+          type: contentType,
+          key: presignData.key,
+        };
+        onChange(uploaded);
+        onBlur?.(uploaded);
+        return;
+      }
+
+      readInlineFile(file);
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Failed to upload selected file.'
+      );
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
   const handleDrop = (e: ReactDragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
-    if (disabled) return;
+    if (disabled || isUploading) return;
     const dropped = e.dataTransfer?.files?.[0];
     if (dropped) {
-      processFile(dropped);
+      void processFile(dropped);
     }
   };
 
   const handleRemove = () => {
-    if (disabled) return;
+    if (disabled || isUploading) return;
     setLocalError(null);
+    if (localPreviewUrl) {
+      URL.revokeObjectURL(localPreviewUrl);
+      setLocalPreviewUrl(null);
+    }
     if (inputRef.current) {
       inputRef.current.value = '';
     }
@@ -594,6 +678,7 @@ function FileUploadField({
   };
 
   const isImage = Boolean(fileObj && fileObj.type.startsWith('image/'));
+  const previewSrc = fileObj?.dataUrl || localPreviewUrl || '';
 
   return (
     <div className="space-y-2">
@@ -601,21 +686,21 @@ function FileUploadField({
         ref={inputRef}
         id={id}
         type="file"
-        disabled={disabled}
+        disabled={disabled || isUploading}
         accept={block.accept || undefined}
         onChange={(e) => {
           const picked = e.target.files?.[0];
-          if (picked) processFile(picked);
+          if (picked) void processFile(picked);
         }}
         className="sr-only"
       />
 
       {fileObj ? (
         <div className="flex items-center gap-3 rounded-md border border-[var(--runner-input-border)] bg-[var(--runner-surface)] p-3">
-          {isImage ? (
+          {isImage && previewSrc ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
-              src={fileObj.dataUrl}
+              src={previewSrc}
               alt={fileObj.name}
               className="h-12 w-12 shrink-0 rounded border border-[var(--runner-border)] object-cover"
             />
@@ -677,11 +762,17 @@ function FileUploadField({
           } ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}
         >
           <div className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--runner-border)] bg-[var(--runner-input)] text-[var(--runner-muted)]">
-            <Upload className="h-4 w-4" />
+            {isUploading ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Upload className="h-4 w-4" />
+            )}
           </div>
           <div className="space-y-0.5">
             <p className="text-[14px] font-medium text-[var(--runner-text)]">
-              {block.placeholder || 'Click to upload or drag and drop'}
+              {isUploading
+                ? 'Uploading file…'
+                : block.placeholder || 'Click to upload or drag and drop'}
             </p>
             <p className="text-[12px] text-[var(--runner-subtle-text)]">
               {block.accept ? `${block.accept} · ` : ''}Max {maxMb} MB
@@ -1355,6 +1446,7 @@ export function BlockInputRenderer({
         />
         <FileUploadField
           id={inputId}
+          formId={formId}
           block={block}
           value={value}
           disabled={effectiveDisabled}

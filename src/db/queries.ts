@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import {
+  decryptScriptConfigSecrets,
+  encryptScriptConfigSecrets,
+} from '@/lib/crypto';
 import {
   slugify,
   type Block,
@@ -15,7 +19,7 @@ import {
   type SubmissionRecord,
   type WebhookDeliveryRecord,
 } from '@/lib/types';
-import { db, ensureSeeded, sqlite } from './index';
+import { ensureSeeded, type AppDatabase } from './index';
 import {
   formKv,
   forms,
@@ -27,6 +31,7 @@ import {
   type SubmissionRow,
   type WebhookDeliveryRow,
 } from './schema';
+import { buildShowcaseFormRow, SHOWCASE_FORM_SLUG } from './seed';
 
 const MAX_REVISIONS_PER_FORM = 30;
 
@@ -43,7 +48,9 @@ function normalizeFixtures(raw: unknown): ScriptFixture[] {
   if (!Array.isArray(raw)) return [];
   return raw.filter(
     (item): item is ScriptFixture =>
-      Boolean(item) && typeof item === 'object' && typeof (item as ScriptFixture).id === 'string'
+      Boolean(item) &&
+      typeof item === 'object' &&
+      typeof (item as ScriptFixture).id === 'string'
   );
 }
 
@@ -71,10 +78,13 @@ function normalizeScriptConfig(raw: unknown): ScriptConfig {
 function toFormRecord(row: FormRow): FormRecord {
   const parsedTheme = safeJsonParse<FormTheme>(row.themeJson, {});
   const parsedFixtures = safeJsonParse<unknown>(row.fixturesJson, []);
-  const parsedScriptConfig = safeJsonParse<unknown>(row.scriptConfigJson, {});
+  const parsedScriptConfig = normalizeScriptConfig(
+    safeJsonParse<unknown>(row.scriptConfigJson, {})
+  );
 
   return {
     id: row.id,
+    ownerId: row.ownerId ?? null,
     slug: row.slug,
     title: row.title,
     description: row.description,
@@ -86,7 +96,7 @@ function toFormRecord(row: FormRow): FormRecord {
         ? parsedTheme
         : {},
     fixtures: normalizeFixtures(parsedFixtures),
-    scriptConfig: normalizeScriptConfig(parsedScriptConfig),
+    scriptConfig: decryptScriptConfigSecrets(parsedScriptConfig),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -115,55 +125,58 @@ function toScriptRevision(row: ScriptRevisionRow): ScriptRevision {
   };
 }
 
-function recordScriptRevision(input: {
-  formId: string;
-  clientScript: string;
-  serverScript: string;
-  note: string;
-  createdAt: string;
-}): void {
-  db.insert(scriptRevisions)
-    .values({
-      id: crypto.randomUUID(),
-      formId: input.formId,
-      clientScript: input.clientScript,
-      serverScript: input.serverScript,
-      note: input.note,
-      createdAt: input.createdAt,
-    })
-    .run();
+async function recordScriptRevision(
+  db: AppDatabase,
+  input: {
+    formId: string;
+    clientScript: string;
+    serverScript: string;
+    note: string;
+    createdAt?: string;
+  }
+): Promise<void> {
+  const createdAt = input.createdAt ?? new Date().toISOString();
+  await db.insert(scriptRevisions).values({
+    id: crypto.randomUUID(),
+    formId: input.formId,
+    clientScript: input.clientScript,
+    serverScript: input.serverScript,
+    note: input.note,
+    createdAt,
+  });
 
-  // Keep only the latest MAX_REVISIONS_PER_FORM revisions for this form
-  const allIds = db
+  const allRevs = await db
     .select({ id: scriptRevisions.id })
     .from(scriptRevisions)
     .where(eq(scriptRevisions.formId, input.formId))
-    .orderBy(desc(scriptRevisions.createdAt), desc(sql`rowid`))
-    .all();
+    .orderBy(desc(scriptRevisions.createdAt), desc(scriptRevisions.id));
 
-  if (allIds.length > MAX_REVISIONS_PER_FORM) {
-    const staleIds = allIds
-      .slice(MAX_REVISIONS_PER_FORM)
-      .map((entry) => entry.id);
+  if (allRevs.length > MAX_REVISIONS_PER_FORM) {
+    const staleIds = allRevs.slice(MAX_REVISIONS_PER_FORM).map((r) => r.id);
     if (staleIds.length > 0) {
-      db.delete(scriptRevisions)
-        .where(inArray(scriptRevisions.id, staleIds))
-        .run();
+      await db
+        .delete(scriptRevisions)
+        .where(inArray(scriptRevisions.id, staleIds));
     }
   }
 }
 
-function generateUniqueSlug(desiredSlug: string, excludeId?: string): string {
+async function generateUniqueSlug(
+  db: AppDatabase,
+  desiredSlug: string,
+  excludeId?: string
+): Promise<string> {
   let candidate = desiredSlug;
   let suffix = 2;
 
   while (true) {
-    const existing = db
+    const rows = await db
       .select({ id: forms.id })
       .from(forms)
       .where(eq(forms.slug, candidate))
-      .get();
+      .limit(1);
 
+    const existing = rows[0];
     if (!existing || (excludeId && existing.id === excludeId)) {
       return candidate;
     }
@@ -173,19 +186,82 @@ function generateUniqueSlug(desiredSlug: string, excludeId?: string): string {
   }
 }
 
-export function listFormsWithCounts(): FormWithCount[] {
-  ensureSeeded();
+export async function claimUnownedFormsForUser(ownerId: string): Promise<void> {
+  const db = await ensureSeeded();
+  await db.update(forms).set({ ownerId }).where(isNull(forms.ownerId));
+}
 
-  const rows = db
+export async function ensureUserHasStarterForm(ownerId: string): Promise<void> {
+  const db = await ensureSeeded();
+
+  const existing = await db
+    .select({ id: forms.id })
+    .from(forms)
+    .where(eq(forms.ownerId, ownerId))
+    .limit(1);
+
+  if (existing.length > 0) {
+    return;
+  }
+
+  const unowned = await db
+    .select({ id: forms.id })
+    .from(forms)
+    .where(isNull(forms.ownerId))
+    .limit(1);
+
+  if (unowned.length > 0) {
+    await db.update(forms).set({ ownerId }).where(isNull(forms.ownerId));
+    return;
+  }
+
+  const baseRow = buildShowcaseFormRow();
+  const slug = await generateUniqueSlug(db, SHOWCASE_FORM_SLUG);
+  const row: FormRow = {
+    id: baseRow.id ?? crypto.randomUUID(),
+    ownerId,
+    slug,
+    title: baseRow.title,
+    description: baseRow.description ?? '',
+    blocksJson: baseRow.blocksJson,
+    clientScript: baseRow.clientScript ?? '',
+    serverScript: baseRow.serverScript ?? '',
+    themeJson: baseRow.themeJson ?? '{}',
+    fixturesJson: baseRow.fixturesJson ?? '[]',
+    scriptConfigJson: baseRow.scriptConfigJson ?? '{}',
+    createdAt: baseRow.createdAt,
+    updatedAt: baseRow.updatedAt,
+  };
+
+  await db.insert(forms).values(row);
+  await recordScriptRevision(db, {
+    formId: row.id,
+    clientScript: row.clientScript,
+    serverScript: row.serverScript,
+    note: 'Initial showcase scripts',
+    createdAt: row.createdAt,
+  });
+}
+
+export async function listFormsWithCounts(
+  ownerId?: string
+): Promise<FormWithCount[]> {
+  const db = await ensureSeeded();
+
+  const baseQuery = db
     .select({
       form: forms,
       submissionCount: sql<number>`count(${submissions.id})`,
     })
     .from(forms)
-    .leftJoin(submissions, eq(submissions.formId, forms.id))
-    .groupBy(forms.id)
-    .orderBy(desc(forms.updatedAt))
-    .all();
+    .leftJoin(submissions, eq(submissions.formId, forms.id));
+
+  const rows = ownerId
+    ? await baseQuery
+        .where(eq(forms.ownerId, ownerId))
+        .groupBy(forms.id)
+        .orderBy(desc(forms.updatedAt))
+    : await baseQuery.groupBy(forms.id).orderBy(desc(forms.updatedAt));
 
   return rows.map((row) => ({
     ...toFormRecord(row.form),
@@ -193,26 +269,32 @@ export function listFormsWithCounts(): FormWithCount[] {
   }));
 }
 
-export function getFormById(id: string): FormRecord | null {
-  ensureSeeded();
+export async function getFormById(id: string): Promise<FormRecord | null> {
+  const db = await ensureSeeded();
 
-  const row = db.select().from(forms).where(eq(forms.id, id)).get();
-  return row ? toFormRecord(row) : null;
+  const rows = await db.select().from(forms).where(eq(forms.id, id)).limit(1);
+  return rows[0] ? toFormRecord(rows[0]) : null;
 }
 
-export function getFormBySlug(slug: string): FormRecord | null {
-  ensureSeeded();
+export async function getFormBySlug(slug: string): Promise<FormRecord | null> {
+  const db = await ensureSeeded();
 
-  const row = db.select().from(forms).where(eq(forms.slug, slug)).get();
-  return row ? toFormRecord(row) : null;
+  const rows = await db
+    .select()
+    .from(forms)
+    .where(eq(forms.slug, slug))
+    .limit(1);
+  return rows[0] ? toFormRecord(rows[0]) : null;
 }
 
 /**
  * Returns a form by slug with `scriptConfig` stripped so secrets and domain
  * rules are never exposed to public runner pages or public API callers.
  */
-export function getPublicFormBySlug(slug: string): FormRecord | null {
-  const form = getFormBySlug(slug);
+export async function getPublicFormBySlug(
+  slug: string
+): Promise<FormRecord | null> {
+  const form = await getFormBySlug(slug);
   if (!form) return null;
   return {
     ...form,
@@ -220,17 +302,23 @@ export function getPublicFormBySlug(slug: string): FormRecord | null {
   };
 }
 
-export function createForm(input: FormInput): FormRecord {
-  ensureSeeded();
+export async function createForm(
+  input: FormInput,
+  options?: { ownerId?: string | null }
+): Promise<FormRecord> {
+  const db = await ensureSeeded();
 
   const now = new Date().toISOString();
   const baseSlug = input.slug ? input.slug : slugify(input.title);
-  const slug = input.slug ? input.slug : generateUniqueSlug(baseSlug);
-  const normalizedConfig = normalizeScriptConfig(input.scriptConfig);
+  const slug = input.slug ? input.slug : await generateUniqueSlug(db, baseSlug);
+  const normalizedConfig = encryptScriptConfigSecrets(
+    normalizeScriptConfig(input.scriptConfig)
+  );
   const normalizedFixtures = normalizeFixtures(input.fixtures);
 
   const row: FormRow = {
     id: crypto.randomUUID(),
+    ownerId: options?.ownerId ?? null,
     slug,
     title: input.title,
     description: input.description ?? '',
@@ -244,13 +332,13 @@ export function createForm(input: FormInput): FormRecord {
     updatedAt: now,
   };
 
-  db.insert(forms).values(row).run();
+  await db.insert(forms).values(row);
 
   if (
     row.clientScript.trim().length > 0 ||
     row.serverScript.trim().length > 0
   ) {
-    recordScriptRevision({
+    await recordScriptRevision(db, {
       formId: row.id,
       clientScript: row.clientScript,
       serverScript: row.serverScript,
@@ -262,20 +350,33 @@ export function createForm(input: FormInput): FormRecord {
   return toFormRecord(row);
 }
 
-export function updateForm(
+export async function updateForm(
   id: string,
   input: FormUpdateInput
-): FormRecord | null {
-  ensureSeeded();
+): Promise<FormRecord | null> {
+  const db = await ensureSeeded();
 
-  const existing = db.select().from(forms).where(eq(forms.id, id)).get();
+  const existingRows = await db
+    .select()
+    .from(forms)
+    .where(eq(forms.id, id))
+    .limit(1);
+  const existing = existingRows[0];
   if (!existing) {
     return null;
   }
 
   const now = new Date().toISOString();
+  const nextScriptConfigJson =
+    input.scriptConfig !== undefined
+      ? JSON.stringify(
+          encryptScriptConfigSecrets(normalizeScriptConfig(input.scriptConfig))
+        )
+      : existing.scriptConfigJson;
+
   const updated: FormRow = {
     id: existing.id,
+    ownerId: existing.ownerId,
     slug: input.slug !== undefined ? input.slug : existing.slug,
     title: input.title !== undefined ? input.title : existing.title,
     description:
@@ -300,15 +401,13 @@ export function updateForm(
       input.fixtures !== undefined
         ? JSON.stringify(normalizeFixtures(input.fixtures))
         : existing.fixturesJson,
-    scriptConfigJson:
-      input.scriptConfig !== undefined
-        ? JSON.stringify(normalizeScriptConfig(input.scriptConfig))
-        : existing.scriptConfigJson,
+    scriptConfigJson: nextScriptConfigJson,
     createdAt: existing.createdAt,
     updatedAt: now,
   };
 
-  db.update(forms)
+  await db
+    .update(forms)
     .set({
       slug: updated.slug,
       title: updated.title,
@@ -321,8 +420,7 @@ export function updateForm(
       scriptConfigJson: updated.scriptConfigJson,
       updatedAt: updated.updatedAt,
     })
-    .where(eq(forms.id, id))
-    .run();
+    .where(eq(forms.id, id));
 
   const clientChanged = updated.clientScript !== existing.clientScript;
   const serverChanged = updated.serverScript !== existing.serverScript;
@@ -334,7 +432,7 @@ export function updateForm(
         : clientChanged
           ? 'Updated client.js'
           : 'Updated server.js';
-    recordScriptRevision({
+    await recordScriptRevision(db, {
       formId: updated.id,
       clientScript: updated.clientScript,
       serverScript: updated.serverScript,
@@ -346,20 +444,32 @@ export function updateForm(
   return toFormRecord(updated);
 }
 
-export function duplicateForm(id: string): FormRecord | null {
-  ensureSeeded();
+export async function duplicateForm(
+  id: string,
+  options?: { ownerId?: string | null }
+): Promise<FormRecord | null> {
+  const db = await ensureSeeded();
 
-  const existing = db.select().from(forms).where(eq(forms.id, id)).get();
+  const existingRows = await db
+    .select()
+    .from(forms)
+    .where(eq(forms.id, id))
+    .limit(1);
+  const existing = existingRows[0];
   if (!existing) {
     return null;
   }
 
   const now = new Date().toISOString();
   const baseSlug = `${existing.slug.slice(0, 100)}-copy`.replace(/-+/g, '-');
-  const slug = generateUniqueSlug(baseSlug);
+  const slug = await generateUniqueSlug(db, baseSlug);
 
   const row: FormRow = {
     id: crypto.randomUUID(),
+    ownerId:
+      options?.ownerId !== undefined
+        ? options.ownerId
+        : existing.ownerId ?? null,
     slug,
     title: `${existing.title} (Copy)`,
     description: existing.description,
@@ -373,13 +483,13 @@ export function duplicateForm(id: string): FormRecord | null {
     updatedAt: now,
   };
 
-  db.insert(forms).values(row).run();
+  await db.insert(forms).values(row);
 
   if (
     row.clientScript.trim().length > 0 ||
     row.serverScript.trim().length > 0
   ) {
-    recordScriptRevision({
+    await recordScriptRevision(db, {
       formId: row.id,
       clientScript: row.clientScript,
       serverScript: row.serverScript,
@@ -391,58 +501,66 @@ export function duplicateForm(id: string): FormRecord | null {
   return toFormRecord(row);
 }
 
-export function listScriptRevisions(formId: string): ScriptRevision[] {
-  ensureSeeded();
+export async function listScriptRevisions(
+  formId: string
+): Promise<ScriptRevision[]> {
+  const db = await ensureSeeded();
 
-  const rows = db
+  const rows = await db
     .select()
     .from(scriptRevisions)
     .where(eq(scriptRevisions.formId, formId))
-    .orderBy(desc(scriptRevisions.createdAt), desc(sql`rowid`))
-    .limit(MAX_REVISIONS_PER_FORM)
-    .all();
+    .orderBy(desc(scriptRevisions.createdAt), desc(scriptRevisions.id))
+    .limit(MAX_REVISIONS_PER_FORM);
 
   return rows.map(toScriptRevision);
 }
 
-export function deleteForm(id: string): boolean {
-  ensureSeeded();
+export async function deleteForm(id: string): Promise<boolean> {
+  const db = await ensureSeeded();
 
-  const result = db.delete(forms).where(eq(forms.id, id)).run();
-  return result.changes > 0;
+  const deleted = await db
+    .delete(forms)
+    .where(eq(forms.id, id))
+    .returning({ id: forms.id });
+  return deleted.length > 0;
 }
 
-export function deleteSubmission(formId: string, submissionId: string): boolean {
-  ensureSeeded();
+export async function deleteSubmission(
+  formId: string,
+  submissionId: string
+): Promise<boolean> {
+  const db = await ensureSeeded();
 
-  const result = db
+  const deleted = await db
     .delete(submissions)
     .where(
       and(eq(submissions.id, submissionId), eq(submissions.formId, formId))
     )
-    .run();
-  return result.changes > 0;
+    .returning({ id: submissions.id });
+  return deleted.length > 0;
 }
 
-export function listSubmissionsByFormId(formId: string): SubmissionRecord[] {
-  ensureSeeded();
+export async function listSubmissionsByFormId(
+  formId: string
+): Promise<SubmissionRecord[]> {
+  const db = await ensureSeeded();
 
-  const rows = db
+  const rows = await db
     .select()
     .from(submissions)
     .where(eq(submissions.formId, formId))
-    .orderBy(desc(submissions.createdAt))
-    .all();
+    .orderBy(desc(submissions.createdAt));
 
   return rows.map(toSubmissionRecord);
 }
 
-export function createSubmission(input: {
+export async function createSubmission(input: {
   formId: string;
   values: Record<string, unknown>;
   serverOutput: Record<string, unknown> | null;
-}): SubmissionRecord {
-  ensureSeeded();
+}): Promise<SubmissionRecord> {
+  const db = await ensureSeeded();
 
   const now = new Date().toISOString();
   const row: SubmissionRow = {
@@ -454,7 +572,7 @@ export function createSubmission(input: {
     createdAt: now,
   };
 
-  db.insert(submissions).values(row).run();
+  await db.insert(submissions).values(row);
   return toSubmissionRecord(row);
 }
 
@@ -467,23 +585,28 @@ function serializeKvValue(value: unknown): string {
   return json === undefined ? 'null' : json;
 }
 
-export function kvGet(formId: string, key: string): unknown {
-  ensureSeeded();
-  const row = db
+export async function kvGet(formId: string, key: string): Promise<unknown> {
+  const db = await ensureSeeded();
+  const rows = await db
     .select()
     .from(formKv)
     .where(and(eq(formKv.formId, formId), eq(formKv.key, key)))
-    .get();
-  if (!row) return undefined;
-  return safeJsonParse<unknown>(row.valueJson, null);
+    .limit(1);
+  if (!rows[0]) return undefined;
+  return safeJsonParse<unknown>(rows[0].valueJson, null);
 }
 
-export function kvSet(formId: string, key: string, value: unknown): KvEntry {
-  ensureSeeded();
+export async function kvSet(
+  formId: string,
+  key: string,
+  value: unknown
+): Promise<KvEntry> {
+  const db = await ensureSeeded();
   const now = new Date().toISOString();
   const valueJson = serializeKvValue(value);
 
-  db.insert(formKv)
+  await db
+    .insert(formKv)
     .values({
       formId,
       key,
@@ -496,8 +619,7 @@ export function kvSet(formId: string, key: string, value: unknown): KvEntry {
         valueJson,
         updatedAt: now,
       },
-    })
-    .run();
+    });
 
   return {
     key,
@@ -506,58 +628,71 @@ export function kvSet(formId: string, key: string, value: unknown): KvEntry {
   };
 }
 
-const atomicIncrTx = sqlite.transaction(
-  (formId: string, key: string, delta: number): number => {
-    const existing = sqlite
-      .prepare('SELECT value_json FROM form_kv WHERE form_id = ? AND key = ?')
-      .get(formId, key) as { value_json: string } | undefined;
+export async function kvIncr(
+  formId: string,
+  key: string,
+  delta = 1
+): Promise<number> {
+  const db = await ensureSeeded();
+  const safeDelta = Number.isFinite(delta) ? delta : 1;
+  const now = new Date().toISOString();
+
+  return await db.transaction(async (tx) => {
+    const existingRows = await tx
+      .select({ valueJson: formKv.valueJson })
+      .from(formKv)
+      .where(and(eq(formKv.formId, formId), eq(formKv.key, key)))
+      .limit(1);
 
     let current = 0;
-    if (existing) {
-      const parsed = safeJsonParse<unknown>(existing.value_json, 0);
+    if (existingRows[0]) {
+      const parsed = safeJsonParse<unknown>(existingRows[0].valueJson, 0);
       const numeric = typeof parsed === 'number' ? parsed : Number(parsed);
       current = Number.isFinite(numeric) ? numeric : 0;
     }
 
-    const next = current + delta;
-    const now = new Date().toISOString();
-    sqlite
-      .prepare(
-        `INSERT INTO form_kv (form_id, key, value_json, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(form_id, key) DO UPDATE SET
-           value_json = excluded.value_json,
-           updated_at = excluded.updated_at`
-      )
-      .run(formId, key, JSON.stringify(next), now);
+    const next = current + safeDelta;
+    const nextJson = JSON.stringify(next);
+
+    await tx
+      .insert(formKv)
+      .values({
+        formId,
+        key,
+        valueJson: nextJson,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [formKv.formId, formKv.key],
+        set: {
+          valueJson: nextJson,
+          updatedAt: now,
+        },
+      });
 
     return next;
-  }
-);
-
-export function kvIncr(formId: string, key: string, delta = 1): number {
-  ensureSeeded();
-  const safeDelta = Number.isFinite(delta) ? delta : 1;
-  return atomicIncrTx(formId, key, safeDelta);
+  });
 }
 
-export function kvDelete(formId: string, key: string): boolean {
-  ensureSeeded();
-  const res = db
+export async function kvDelete(formId: string, key: string): Promise<boolean> {
+  const db = await ensureSeeded();
+  const deleted = await db
     .delete(formKv)
     .where(and(eq(formKv.formId, formId), eq(formKv.key, key)))
-    .run();
-  return res.changes > 0;
+    .returning({ key: formKv.key });
+  return deleted.length > 0;
 }
 
-export function kvList(formId: string, prefix?: string): KvEntry[] {
-  ensureSeeded();
-  const rows = db
+export async function kvList(
+  formId: string,
+  prefix?: string
+): Promise<KvEntry[]> {
+  const db = await ensureSeeded();
+  const rows = await db
     .select()
     .from(formKv)
     .where(eq(formKv.formId, formId))
-    .orderBy(asc(formKv.key))
-    .all();
+    .orderBy(asc(formKv.key));
 
   const entries = rows.map((row) => ({
     key: row.key,
@@ -575,7 +710,9 @@ export function kvList(formId: string, prefix?: string): KvEntry[] {
 // Webhook Deliveries (webhook_deliveries)
 // ---------------------------------------------------------------------------
 
-function toWebhookDeliveryRecord(row: WebhookDeliveryRow): WebhookDeliveryRecord {
+function toWebhookDeliveryRecord(
+  row: WebhookDeliveryRow
+): WebhookDeliveryRecord {
   const parsedPayload = safeJsonParse<unknown>(row.payloadJson, {});
   const payload =
     parsedPayload &&
@@ -601,13 +738,13 @@ function toWebhookDeliveryRecord(row: WebhookDeliveryRow): WebhookDeliveryRecord
   };
 }
 
-export function createWebhookDelivery(
+export async function createWebhookDelivery(
   record: Omit<WebhookDeliveryRecord, 'id' | 'createdAt'> & {
     id?: string;
     createdAt?: string;
   }
-): WebhookDeliveryRecord {
-  ensureSeeded();
+): Promise<WebhookDeliveryRecord> {
+  const db = await ensureSeeded();
   const now = record.createdAt ?? new Date().toISOString();
   const row: WebhookDeliveryRow = {
     id: record.id ?? crypto.randomUUID(),
@@ -617,7 +754,7 @@ export function createWebhookDelivery(
     payloadJson: JSON.stringify(record.payload ?? {}),
     signature: record.signature,
     statusCode: record.statusCode ?? null,
-    ok: record.ok ? 1 : 0,
+    ok: Boolean(record.ok),
     attempts: Math.max(1, Math.floor(record.attempts ?? 1)),
     durationMs: Number.isFinite(record.durationMs) ? record.durationMs : 0,
     responsePreview: record.responsePreview ?? null,
@@ -625,28 +762,29 @@ export function createWebhookDelivery(
     createdAt: now,
   };
 
-  db.insert(webhookDeliveries).values(row).run();
+  await db.insert(webhookDeliveries).values(row);
   return toWebhookDeliveryRecord(row);
 }
 
-export function listWebhookDeliveries(formId: string): WebhookDeliveryRecord[] {
-  ensureSeeded();
-  const rows = db
+export async function listWebhookDeliveries(
+  formId: string
+): Promise<WebhookDeliveryRecord[]> {
+  const db = await ensureSeeded();
+  const rows = await db
     .select()
     .from(webhookDeliveries)
     .where(eq(webhookDeliveries.formId, formId))
-    .orderBy(desc(webhookDeliveries.createdAt), desc(sql`rowid`))
-    .all();
+    .orderBy(desc(webhookDeliveries.createdAt), desc(webhookDeliveries.id));
 
   return rows.map(toWebhookDeliveryRecord);
 }
 
-export function getWebhookDeliveryById(
+export async function getWebhookDeliveryById(
   formId: string,
   deliveryId: string
-): WebhookDeliveryRecord | null {
-  ensureSeeded();
-  const row = db
+): Promise<WebhookDeliveryRecord | null> {
+  const db = await ensureSeeded();
+  const rows = await db
     .select()
     .from(webhookDeliveries)
     .where(
@@ -655,7 +793,7 @@ export function getWebhookDeliveryById(
         eq(webhookDeliveries.formId, formId)
       )
     )
-    .get();
+    .limit(1);
 
-  return row ? toWebhookDeliveryRecord(row) : null;
+  return rows[0] ? toWebhookDeliveryRecord(rows[0]) : null;
 }

@@ -96,6 +96,24 @@ function formatFullSignature(signature: string): string {
   return trimmed.startsWith('sha256=') ? trimmed : `sha256=${trimmed}`;
 }
 
+function parseR2FileValue(
+  value: unknown
+): { name: string; key: string; size?: number; type?: string } | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  const rec = value as Record<string, unknown>;
+  if (typeof rec.name === 'string' && typeof rec.key === 'string' && rec.key) {
+    return {
+      name: rec.name,
+      key: rec.key,
+      size: typeof rec.size === 'number' ? rec.size : undefined,
+      type: typeof rec.type === 'string' ? rec.type : undefined,
+    };
+  }
+  return null;
+}
+
 function formatCellValue(value: unknown): string {
   if (value === null || value === undefined || value === '') return '—';
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
@@ -108,7 +126,10 @@ function formatCellValue(value: unknown): string {
   }
   if (typeof value === 'object') {
     const rec = value as Record<string, unknown>;
-    if (typeof rec.name === 'string' && typeof rec.dataUrl === 'string') {
+    if (
+      typeof rec.name === 'string' &&
+      (typeof rec.dataUrl === 'string' || typeof rec.key === 'string')
+    ) {
       return rec.name;
     }
     return JSON.stringify(value);
@@ -1151,6 +1172,7 @@ export function ResponsesTab({
                       ([key, val]) => {
                         const block = blockByKey.get(key);
                         const label = block?.label?.trim() || key;
+                        const r2File = parseR2FileValue(val);
 
                         return (
                           <div key={key} className="py-2.5">
@@ -1163,7 +1185,24 @@ export function ResponsesTab({
                               </span>
                             </div>
                             <div className="mt-1 text-[13.5px] text-[#37352F]">
-                              {Array.isArray(val) ? (
+                              {r2File ? (
+                                <div className="flex items-center justify-between gap-2 rounded border border-[#EBEBEA] bg-[#FBFBFB] px-2.5 py-1.5 text-[12.5px]">
+                                  <span className="truncate font-medium text-[#37352F]">
+                                    {r2File.name}
+                                  </span>
+                                  <a
+                                    href={`/api/forms/${formId}/uploads/sign?key=${encodeURIComponent(
+                                      r2File.key
+                                    )}&filename=${encodeURIComponent(
+                                      r2File.name
+                                    )}&redirect=1`}
+                                    className="inline-flex shrink-0 items-center gap-1 rounded border border-[#DFDFDE] bg-white px-2 py-0.5 text-[11.5px] font-medium text-[#37352F] transition-colors hover:bg-[#F5F5F4]"
+                                  >
+                                    <Download className="h-3 w-3 text-[#787774]" />
+                                    Download
+                                  </a>
+                                </div>
+                              ) : Array.isArray(val) ? (
                                 <div className="space-y-1.5 pt-0.5">
                                   {val.map((item, idx) => (
                                     <div

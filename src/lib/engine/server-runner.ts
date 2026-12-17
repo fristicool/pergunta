@@ -13,6 +13,7 @@ import type {
   FormMeta,
   KvChangeLog,
   OutboundRequestLog,
+  PublicAuthUser,
   ScriptConfig,
   ScriptLogEntry,
   SelectOption,
@@ -30,6 +31,18 @@ import {
 } from './sandbox';
 
 export interface ServerKvAdapter {
+  get: (key: string) => unknown | Promise<unknown>;
+  set: (key: string, value: unknown) => void | Promise<void>;
+  incr: (key: string, delta?: number) => number | Promise<number>;
+  delete: (key: string) => boolean | Promise<boolean>;
+  list: (
+    prefix?: string
+  ) =>
+    | Array<{ key: string; value: unknown; updatedAt?: string }>
+    | Promise<Array<{ key: string; value: unknown; updatedAt?: string }>>;
+}
+
+export interface SyncServerKvAdapter {
   get: (key: string) => unknown;
   set: (key: string, value: unknown) => void;
   incr: (key: string, delta?: number) => number;
@@ -43,6 +56,7 @@ export interface ServerScriptInput {
   values: Record<string, unknown>;
   formMeta: FormMeta;
   scriptConfig?: ScriptConfig;
+  user?: PublicAuthUser | null;
 }
 
 export interface ServerActionInput {
@@ -51,12 +65,14 @@ export interface ServerActionInput {
   values?: Record<string, unknown>;
   formMeta: FormMeta;
   scriptConfig?: ScriptConfig;
+  user?: PublicAuthUser | null;
 }
 
 export interface ServerBeforeLoadInput {
   formMeta: FormMeta;
   urlParams?: Record<string, string | string[] | undefined>;
   scriptConfig?: ScriptConfig;
+  user?: PublicAuthUser | null;
 }
 
 export type WebhookDeliveryRecorder = (
@@ -125,7 +141,7 @@ const SHADOWED_SERVER_GLOBALS = [
 
 export function createInMemoryKvAdapter(
   initial?: Record<string, unknown>
-): ServerKvAdapter {
+): SyncServerKvAdapter {
   const store = new Map<string, { value: unknown; updatedAt: string }>();
   if (initial && typeof initial === 'object') {
     const now = new Date().toISOString();
@@ -182,8 +198,8 @@ export function createKvAdapter(
   if (!dryRun) {
     return {
       get: (key) => kvGet(formId, key),
-      set: (key, value) => {
-        kvSet(formId, key, value);
+      set: async (key, value) => {
+        await kvSet(formId, key, value);
       },
       incr: (key, delta = 1) => kvIncr(formId, key, delta),
       delete: (key) => kvDelete(formId, key),
@@ -191,16 +207,16 @@ export function createKvAdapter(
     };
   }
 
-  // Dry-run overlay: reads fall through to SQLite, writes & deletes stay in memory
+  // Dry-run overlay: reads fall through to PostgreSQL, writes & deletes stay in memory
   const overlay = new Map<string, { value: unknown; updatedAt: string }>();
   const deleted = new Set<string>();
 
-  const readKey = (key: string): unknown => {
+  const readKey = async (key: string): Promise<unknown> => {
     if (deleted.has(key)) return undefined;
     if (overlay.has(key)) {
       return safeClone(overlay.get(key)!.value);
     }
-    return kvGet(formId, key);
+    return await kvGet(formId, key);
   };
 
   return {
@@ -212,9 +228,9 @@ export function createKvAdapter(
         updatedAt: new Date().toISOString(),
       });
     },
-    incr(key: string, delta = 1): number {
+    async incr(key: string, delta = 1): Promise<number> {
       const safeDelta = Number.isFinite(delta) ? delta : 1;
-      const currentRaw = readKey(key);
+      const currentRaw = await readKey(key);
       const numeric =
         typeof currentRaw === 'number'
           ? currentRaw
@@ -227,18 +243,19 @@ export function createKvAdapter(
       overlay.set(key, { value: next, updatedAt: new Date().toISOString() });
       return next;
     },
-    delete(key: string): boolean {
-      const existed = readKey(key) !== undefined;
+    async delete(key: string): Promise<boolean> {
+      const existed = (await readKey(key)) !== undefined;
       overlay.delete(key);
       deleted.add(key);
       return existed;
     },
-    list(prefix?: string) {
+    async list(prefix?: string) {
       const merged = new Map<
         string,
         { key: string; value: unknown; updatedAt: string }
       >();
-      for (const entry of kvList(formId, prefix)) {
+      const baseEntries = await kvList(formId, prefix);
+      for (const entry of baseEntries) {
         if (!deleted.has(entry.key)) {
           merged.set(entry.key, entry);
         }
@@ -683,7 +700,7 @@ const VM_FETCH_PREAMBLE = [
   '    };',
 ].join('\n');
 
-const VM_KV_PREAMBLE = [
+const VM_SYNC_KV_PREAMBLE = [
   '    const __kv = Object.freeze({',
   '      get: (key) => {',
   '        const raw = __hostKvGet(String(key));',
@@ -704,6 +721,28 @@ const VM_KV_PREAMBLE = [
   '        const raw = __hostKvList(prefix === undefined || prefix === null ? "" : String(prefix));',
   '        return JSON.parse(raw);',
   '      },',
+  '    });',
+].join('\n');
+
+const VM_KV_PREAMBLE = [
+  '    const __kvCall = (fn, ...args) => new Promise((resolve, reject) => {',
+  '      fn(...args, (json) => {',
+  '        try {',
+  '          resolve(json === null || json === undefined ? undefined : JSON.parse(json));',
+  '        } catch (e) {',
+  '          reject(new Error(String(e && e.message ? e.message : e)));',
+  '        }',
+  '      }, (errMsg) => reject(new Error(String(errMsg))));',
+  '    });',
+  '    const __kv = Object.freeze({',
+  '      get: (key) => __kvCall(__hostKvGet, String(key)),',
+  '      set: (key, value) => {',
+  '        const encoded = JSON.stringify(value === undefined ? null : value);',
+  '        return __kvCall(__hostKvSet, String(key), encoded === undefined ? "null" : encoded);',
+  '      },',
+  '      incr: (key, delta) => __kvCall(__hostKvIncr, String(key), delta === undefined ? 1 : Number(delta)),',
+  '      delete: (key) => __kvCall(__hostKvDelete, String(key)),',
+  '      list: (prefix) => __kvCall(__hostKvList, prefix === undefined || prefix === null ? "" : String(prefix)),',
   '    });',
 ].join('\n');
 
@@ -767,6 +806,20 @@ function createHostEmitLog(
   };
 }
 
+function sanitizeAuthUser(
+  user?: PublicAuthUser | null
+): PublicAuthUser | null {
+  if (!user || typeof user.sub !== 'string' || !user.sub) {
+    return null;
+  }
+  return {
+    sub: user.sub,
+    name: typeof user.name === 'string' ? user.name : null,
+    email: typeof user.email === 'string' ? user.email : null,
+    picture: typeof user.picture === 'string' ? user.picture : null,
+  };
+}
+
 function normalizeKvKey(rawKey: unknown): string {
   const key = String(rawKey ?? '').trim();
   if (key.length === 0) {
@@ -778,9 +831,9 @@ function normalizeKvKey(rawKey: unknown): string {
   return key;
 }
 
-function attachHostKv(
+function attachSyncHostKv(
   sandbox: Record<string, unknown>,
-  kvStore: ServerKvAdapter,
+  kvStore: SyncServerKvAdapter,
   kvChanges: KvChangeLog[],
   isSettled: () => boolean
 ) {
@@ -828,6 +881,126 @@ function attachHostKv(
         ? rawPrefix
         : undefined;
     return safeJsonStringify(kvStore.list(prefix));
+  };
+}
+
+function attachHostKv(
+  sandbox: Record<string, unknown>,
+  kvStore: ServerKvAdapter,
+  kvChanges: KvChangeLog[],
+  isSettled: () => boolean
+) {
+  const runAsync = (
+    fn: () => Promise<string | null>,
+    onResolve: (json: string | null) => void,
+    onReject: (err: string) => void
+  ) => {
+    Promise.resolve()
+      .then(fn)
+      .then((res) => {
+        if (!isSettled()) {
+          onResolve(res);
+        }
+      })
+      .catch((err) => {
+        if (!isSettled()) {
+          onReject(formatError(err));
+        }
+      });
+  };
+
+  sandbox.__hostKvGet = (
+    rawKey: unknown,
+    onResolve: (json: string | null) => void,
+    onReject: (err: string) => void
+  ): void => {
+    runAsync(
+      async () => {
+        const key = normalizeKvKey(rawKey);
+        const val = await kvStore.get(key);
+        return val === undefined ? null : safeJsonStringify(val);
+      },
+      onResolve,
+      onReject
+    );
+  };
+
+  sandbox.__hostKvSet = (
+    rawKey: unknown,
+    rawValueJson: unknown,
+    onResolve: (json: string | null) => void,
+    onReject: (err: string) => void
+  ): void => {
+    runAsync(
+      async () => {
+        const key = normalizeKvKey(rawKey);
+        const parsed =
+          typeof rawValueJson === 'string' ? JSON.parse(rawValueJson) : null;
+        await kvStore.set(key, parsed);
+        kvChanges.push({ op: 'set', key, value: safeClone(parsed) });
+        return 'null';
+      },
+      onResolve,
+      onReject
+    );
+  };
+
+  sandbox.__hostKvIncr = (
+    rawKey: unknown,
+    rawDelta: unknown,
+    onResolve: (json: string | null) => void,
+    onReject: (err: string) => void
+  ): void => {
+    runAsync(
+      async () => {
+        const key = normalizeKvKey(rawKey);
+        const delta =
+          typeof rawDelta === 'number' && Number.isFinite(rawDelta)
+            ? rawDelta
+            : 1;
+        const next = await kvStore.incr(key, delta);
+        kvChanges.push({ op: 'incr', key, value: next });
+        return safeJsonStringify(next);
+      },
+      onResolve,
+      onReject
+    );
+  };
+
+  sandbox.__hostKvDelete = (
+    rawKey: unknown,
+    onResolve: (json: string | null) => void,
+    onReject: (err: string) => void
+  ): void => {
+    runAsync(
+      async () => {
+        const key = normalizeKvKey(rawKey);
+        const deleted = await kvStore.delete(key);
+        kvChanges.push({ op: 'delete', key });
+        return safeJsonStringify(Boolean(deleted));
+      },
+      onResolve,
+      onReject
+    );
+  };
+
+  sandbox.__hostKvList = (
+    rawPrefix: unknown,
+    onResolve: (json: string | null) => void,
+    onReject: (err: string) => void
+  ): void => {
+    runAsync(
+      async () => {
+        const prefix =
+          typeof rawPrefix === 'string' && rawPrefix.length > 0
+            ? rawPrefix
+            : undefined;
+        const entries = await kvStore.list(prefix);
+        return safeJsonStringify(entries);
+      },
+      onResolve,
+      onReject
+    );
   };
 }
 
@@ -1167,14 +1340,15 @@ export function runServerScript(
     sandbox.__inputJson = safeJsonStringify({
       values: safeClone(input.values ?? {}),
       formMeta: safeClone(input.formMeta),
+      user: sanitizeAuthUser(input.user),
     });
     sandbox.__secretsJson = safeJsonStringify(
       sanitizeSecrets(input.scriptConfig?.secrets)
     );
     sandbox.__emitLog = createHostEmitLog(logs, 'onSubmit', () => settled);
-    attachHostKv(
+    attachSyncHostKv(
       sandbox,
-      options?.kvStore ?? createInMemoryKvAdapter(),
+      createInMemoryKvAdapter(),
       kvChanges,
       () => settled
     );
@@ -1201,7 +1375,7 @@ export function runServerScript(
       '  return (function() {',
       '    "use strict";',
       VM_HELPER_PREAMBLE,
-      VM_KV_PREAMBLE,
+      VM_SYNC_KV_PREAMBLE,
       '    const __parsed = JSON.parse(__inputJson);',
       '    const __input = {',
       '      values: __parsed.values,',
@@ -1209,6 +1383,7 @@ export function runServerScript(
       '      ctx: Object.freeze({',
       '        secrets: __deepFreeze(JSON.parse(__secretsJson)),',
       '        kv: __kv,',
+      '        user: __deepFreeze(__parsed.user ?? null),',
       '      }),',
       '    };',
       '    const __result = (function() {',
@@ -1333,6 +1508,7 @@ export async function runServerScriptAsync(
     sandbox.__inputJson = safeJsonStringify({
       values: safeClone(input.values ?? {}),
       formMeta: safeClone(input.formMeta),
+      user: sanitizeAuthUser(input.user),
     });
     sandbox.__secretsJson = safeJsonStringify(secrets);
     sandbox.__emitLog = createHostEmitLog(logs, 'onSubmit', () => settled);
@@ -1398,6 +1574,7 @@ export async function runServerScriptAsync(
       '        fetch: __fetch,',
       '        kv: __kv,',
       '        webhook: __webhook,',
+      '        user: __deepFreeze(__parsed.user ?? null),',
       '      }),',
       '    };',
       '    const __result = (function() {',
@@ -1593,6 +1770,7 @@ export async function runServerActionAsync(
     sandbox.__inputJson = safeJsonStringify({
       values: safeClone(input.values ?? {}),
       formMeta: safeClone(input.formMeta),
+      user: sanitizeAuthUser(input.user),
     });
     sandbox.__secretsJson = safeJsonStringify(secrets);
     sandbox.__emitLog = createHostEmitLog(logs, hookLabel, () => settled);
@@ -1665,6 +1843,7 @@ export async function runServerActionAsync(
       '      fetch: __fetch,',
       '      kv: __kv,',
       '      webhook: __webhook,',
+      '      user: __deepFreeze(__parsed.user ?? null),',
       '    });',
       '    const __result = (function() {',
       '      "use strict";',
@@ -1867,6 +2046,7 @@ export async function runBeforeLoadAsync(
     sandbox.__inputJson = safeJsonStringify({
       formMeta: safeClone(input.formMeta),
       urlParams: safeClone(input.urlParams ?? {}),
+      user: sanitizeAuthUser(input.user),
     });
     sandbox.__secretsJson = safeJsonStringify(secrets);
     sandbox.__emitLog = createHostEmitLog(logs, 'onBeforeLoad', () => settled);
@@ -1915,6 +2095,7 @@ export async function runBeforeLoadAsync(
       '        secrets: __secrets,',
       '        fetch: __fetch,',
       '        kv: __kv,',
+      '        user: __deepFreeze(__parsed.user ?? null),',
       '      }),',
       '    };',
       '    const __result = (function() {',

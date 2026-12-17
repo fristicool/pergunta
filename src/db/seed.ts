@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { count } from 'drizzle-orm';
 import {
   SHOWCASE_BLOCKS,
@@ -8,6 +7,7 @@ import {
   SHOWCASE_THEME,
 } from '@/lib/templates';
 import type { ScriptFixture } from '@/lib/types';
+import type { AppDatabase } from './index';
 import * as schema from './schema';
 
 export const SHOWCASE_FORM_SLUG = 'event-ticket-vat-checkout';
@@ -72,17 +72,18 @@ export function buildShowcaseFormRow(): schema.NewFormRow {
   };
 }
 
-export function seedShowcaseFormIfEmpty(
-  db: BetterSQLite3Database<typeof schema>
-): boolean {
-  const result = db.select({ total: count() }).from(schema.forms).get();
-  if (result && result.total > 0) {
+export async function seedShowcaseFormIfEmpty(
+  db: AppDatabase
+): Promise<boolean> {
+  const result = await db.select({ total: count() }).from(schema.forms);
+  if (result[0] && Number(result[0].total) > 0) {
     return false;
   }
 
   const row = buildShowcaseFormRow();
-  db.insert(schema.forms).values(row).onConflictDoNothing().run();
-  db.insert(schema.scriptRevisions)
+  await db.insert(schema.forms).values(row).onConflictDoNothing();
+  await db
+    .insert(schema.scriptRevisions)
     .values({
       id: crypto.randomUUID(),
       formId: row.id,
@@ -91,7 +92,6 @@ export function seedShowcaseFormIfEmpty(
       note: 'Initial showcase scripts',
       createdAt: row.createdAt,
     })
-    .onConflictDoNothing()
-    .run();
+    .onConflictDoNothing();
   return true;
 }

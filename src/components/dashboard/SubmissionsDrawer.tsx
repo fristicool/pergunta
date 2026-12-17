@@ -8,6 +8,7 @@ import {
   Check,
   Clock,
   Copy,
+  Download,
   ExternalLink,
   Inbox,
   Loader2,
@@ -16,6 +17,25 @@ import {
   X,
 } from 'lucide-react';
 import type { FormWithCount, SubmissionRecord } from '@/lib/types';
+
+function extractR2Files(
+  values: Record<string, unknown>
+): Array<{ field: string; name: string; key: string }> {
+  const result: Array<{ field: string; name: string; key: string }> = [];
+  for (const [field, val] of Object.entries(values ?? {})) {
+    if (val && typeof val === 'object' && !Array.isArray(val)) {
+      const rec = val as Record<string, unknown>;
+      if (
+        typeof rec.name === 'string' &&
+        typeof rec.key === 'string' &&
+        rec.key.length > 0
+      ) {
+        result.push({ field, name: rec.name, key: rec.key });
+      }
+    }
+  }
+  return result;
+}
 
 interface SubmissionsDrawerProps {
   form: FormWithCount | null;
@@ -286,6 +306,32 @@ export function SubmissionsDrawer({
                     </div>
 
                     <div className="divide-y divide-[#EFEFEE]">
+                      {extractR2Files(sub.values).length > 0 && (
+                        <div className="space-y-1.5 p-3.5">
+                          <span className="block text-[11px] font-medium uppercase tracking-wider text-[#9B9A97]">
+                            Files
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {extractR2Files(sub.values).map((file) => (
+                              <a
+                                key={`${file.field}:${file.key}`}
+                                href={`/api/forms/${form.id}/uploads/sign?key=${encodeURIComponent(
+                                  file.key
+                                )}&filename=${encodeURIComponent(
+                                  file.name
+                                )}&redirect=1`}
+                                className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-[#FBFBFB] px-2 py-1 text-[11.5px] font-medium text-[#37352F] transition-colors hover:bg-[#F3F3F1]"
+                              >
+                                <Download className="h-3 w-3 text-[#787774]" />
+                                <span className="max-w-[180px] truncate">
+                                  {file.name}
+                                </span>
+                              </a>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
                       {/* Submitted Values */}
                       <div className="p-3.5">
                         <div className="mb-1.5 flex items-center justify-between">

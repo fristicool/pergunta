@@ -4,10 +4,12 @@ import {
   createWebhookDelivery,
   getFormById,
 } from '@/db/queries';
+import { getCurrentUser } from '@/lib/auth';
 import {
   createKvAdapter,
   runServerScriptAsync,
 } from '@/lib/engine/server-runner';
+import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
 import { submissionInputSchema, type ServerScriptResult } from '@/lib/types';
 import { parseJsonBody, validationErrorResponse } from '../../../_lib';
 
@@ -20,9 +22,20 @@ type RouteContext = {
 export async function POST(request: Request, context: RouteContext) {
   const { id } = await context.params;
 
+  const rate = checkRateLimit(request, `submit:${id}`, {
+    limit: 30,
+    windowMs: 60_000,
+  });
+  if (!rate.allowed) {
+    return rateLimitResponse(rate);
+  }
+
   const parsedBody = await parseJsonBody(request);
   if (!parsedBody.ok) {
-    return NextResponse.json({ error: parsedBody.error }, { status: 400 });
+    return NextResponse.json(
+      { error: parsedBody.error },
+      { status: parsedBody.status }
+    );
   }
 
   if (
@@ -41,10 +54,12 @@ export async function POST(request: Request, context: RouteContext) {
     return validationErrorResponse(validated.error);
   }
 
-  const form = getFormById(id);
+  const form = await getFormById(id);
   if (!form) {
     return NextResponse.json({ error: 'Form not found' }, { status: 404 });
   }
+
+  const user = await getCurrentUser();
 
   let serverResult: ServerScriptResult;
   try {
@@ -59,6 +74,7 @@ export async function POST(request: Request, context: RouteContext) {
           description: form.description,
         },
         scriptConfig: form.scriptConfig,
+        user,
       },
       {
         kvStore: createKvAdapter(form.id, { dryRun: false }),
@@ -91,8 +107,8 @@ export async function POST(request: Request, context: RouteContext) {
       Array.isArray(serverResult.webhookDeliveries) &&
       serverResult.webhookDeliveries.length > 0
     ) {
-      serverResult.webhookDeliveries = serverResult.webhookDeliveries.map(
-        (delivery) =>
+      serverResult.webhookDeliveries = await Promise.all(
+        serverResult.webhookDeliveries.map((delivery) =>
           createWebhookDelivery({
             formId: form.id,
             submissionId: null,
@@ -106,6 +122,7 @@ export async function POST(request: Request, context: RouteContext) {
             responsePreview: delivery.responsePreview,
             error: delivery.error,
           })
+        )
       );
     }
 
@@ -119,7 +136,7 @@ export async function POST(request: Request, context: RouteContext) {
   }
 
   try {
-    const submission = createSubmission({
+    const submission = await createSubmission({
       formId: form.id,
       values: validated.data.values,
       serverOutput: serverResult.output,
@@ -129,8 +146,8 @@ export async function POST(request: Request, context: RouteContext) {
       Array.isArray(serverResult.webhookDeliveries) &&
       serverResult.webhookDeliveries.length > 0
     ) {
-      serverResult.webhookDeliveries = serverResult.webhookDeliveries.map(
-        (delivery) =>
+      serverResult.webhookDeliveries = await Promise.all(
+        serverResult.webhookDeliveries.map((delivery) =>
           createWebhookDelivery({
             formId: form.id,
             submissionId: submission.id,
@@ -144,6 +161,7 @@ export async function POST(request: Request, context: RouteContext) {
             responsePreview: delivery.responsePreview,
             error: delivery.error,
           })
+        )
       );
     }
 

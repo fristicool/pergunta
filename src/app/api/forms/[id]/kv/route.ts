@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { getFormById, kvDelete, kvList, kvSet } from '@/db/queries';
+import { kvDelete, kvList, kvSet } from '@/db/queries';
+import { requireOwnedForm } from '@/lib/auth';
 import { parseJsonBody, validationErrorResponse } from '../../../_lib';
 
 export const dynamic = 'force-dynamic';
@@ -16,27 +17,30 @@ const kvPutSchema = z.object({
 
 export async function GET(request: Request, context: RouteContext) {
   const { id } = await context.params;
-  const form = getFormById(id);
-  if (!form) {
-    return NextResponse.json({ error: 'Form not found' }, { status: 404 });
+  const ownership = await requireOwnedForm(id);
+  if (!ownership.ok) {
+    return ownership.response;
   }
 
   const url = new URL(request.url);
   const prefix = url.searchParams.get('prefix') ?? undefined;
-  const entries = kvList(form.id, prefix);
+  const entries = await kvList(ownership.form.id, prefix);
   return NextResponse.json({ entries }, { status: 200 });
 }
 
 export async function PUT(request: Request, context: RouteContext) {
   const { id } = await context.params;
-  const form = getFormById(id);
-  if (!form) {
-    return NextResponse.json({ error: 'Form not found' }, { status: 404 });
+  const ownership = await requireOwnedForm(id);
+  if (!ownership.ok) {
+    return ownership.response;
   }
 
   const parsedBody = await parseJsonBody(request);
   if (!parsedBody.ok) {
-    return NextResponse.json({ error: parsedBody.error }, { status: 400 });
+    return NextResponse.json(
+      { error: parsedBody.error },
+      { status: parsedBody.status }
+    );
   }
 
   if (
@@ -55,15 +59,19 @@ export async function PUT(request: Request, context: RouteContext) {
     return validationErrorResponse(validated.error);
   }
 
-  const entry = kvSet(form.id, validated.data.key, validated.data.value);
+  const entry = await kvSet(
+    ownership.form.id,
+    validated.data.key,
+    validated.data.value
+  );
   return NextResponse.json({ entry }, { status: 200 });
 }
 
 export async function DELETE(request: Request, context: RouteContext) {
   const { id } = await context.params;
-  const form = getFormById(id);
-  if (!form) {
-    return NextResponse.json({ error: 'Form not found' }, { status: 404 });
+  const ownership = await requireOwnedForm(id);
+  if (!ownership.ok) {
+    return ownership.response;
   }
 
   const url = new URL(request.url);
@@ -75,6 +83,6 @@ export async function DELETE(request: Request, context: RouteContext) {
     );
   }
 
-  const deleted = kvDelete(form.id, key);
+  const deleted = await kvDelete(ownership.form.id, key);
   return NextResponse.json({ deleted }, { status: 200 });
 }

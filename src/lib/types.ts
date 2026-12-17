@@ -107,6 +107,7 @@ export function resolveCoverPreset(cover?: string): CoverPreset | undefined {
 export function isValidCoverValue(value: string): boolean {
   if (value === '') return true;
   if (COVER_PRESET_MAP.has(value)) return true;
+  if (value.startsWith('/api/uploads/asset?')) return true;
   return /^(https?:\/\/|data:)/i.test(value);
 }
 
@@ -223,8 +224,16 @@ export interface ScriptRevision {
   createdAt: string;
 }
 
+export interface PublicAuthUser {
+  sub: string;
+  name?: string | null;
+  email?: string | null;
+  picture?: string | null;
+}
+
 export interface FormRecord {
   id: string;
+  ownerId?: string | null;
   slug: string;
   title: string;
   description: string;

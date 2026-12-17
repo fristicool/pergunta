@@ -308,37 +308,43 @@ const SERVER_CTX_COMPLETIONS: CompletionItem[] = [
     detail: '(url: string, payload: Record<string, unknown>, options?: { secret?, maxRetries?, headers? }) => Promise<WebhookDelivery>',
     info: 'Send an HMAC-SHA256 signed webhook with automatic retries and delivery logging.',
   },
+  {
+    label: 'user',
+    type: 'property',
+    detail: '{ sub: string; name?: string | null; email?: string | null; picture?: string | null } | null',
+    info: 'Currently authenticated Auth0 user (or null for anonymous respondents).',
+  },
 ];
 
 const SERVER_KV_COMPLETIONS: CompletionItem[] = [
   {
     label: 'get',
     type: 'method',
-    detail: '(key: string) => unknown',
+    detail: '(key: string) => Promise<unknown>',
     info: 'Read a JSON value by key from this form KV store.',
   },
   {
     label: 'set',
     type: 'method',
-    detail: '(key: string, value: unknown) => void',
+    detail: '(key: string, value: unknown) => Promise<void>',
     info: 'Persist a JSON value under key in this form KV store.',
   },
   {
     label: 'incr',
     type: 'method',
-    detail: '(key: string, delta?: number) => number',
+    detail: '(key: string, delta?: number) => Promise<number>',
     info: 'Atomically increment (or decrement) a numeric counter and return the new value.',
   },
   {
     label: 'delete',
     type: 'method',
-    detail: '(key: string) => boolean',
+    detail: '(key: string) => Promise<boolean>',
     info: 'Delete a key from this form KV store.',
   },
   {
     label: 'list',
     type: 'method',
-    detail: '(prefix?: string) => Array<{ key: string; value: unknown; updatedAt: string }>',
+    detail: '(prefix?: string) => Promise<Array<{ key: string; value: unknown; updatedAt: string }>>',
     info: 'List KV entries for this form, optionally filtered by key prefix.',
   },
 ];

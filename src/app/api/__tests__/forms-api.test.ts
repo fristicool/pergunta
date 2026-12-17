@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { setTestAuthSession } from '@/lib/auth';
 import { GET as listForms, POST as createFormRoute } from '@/app/api/forms/route';
 import {
   DELETE as deleteFormRoute,
@@ -18,8 +19,10 @@ import {
 } from '@/app/api/forms/[id]/kv/route';
 import { GET as listRevisionsRoute } from '@/app/api/forms/[id]/revisions/route';
 import { DELETE as deleteSubmissionRoute } from '@/app/api/forms/[id]/submissions/[submissionId]/route';
+import { POST as presignUploadRoute } from '@/app/api/forms/[id]/uploads/presign/route';
 import { GET as getBySlugRoute } from '@/app/api/forms/by-slug/[slug]/route';
 import { POST as submitFormRoute } from '@/app/api/forms/[id]/submit/route';
+import { GET as healthRoute } from '@/app/api/health/route';
 import { SHOWCASE_FORM_SLUG } from '@/db/seed';
 
 function makeJsonRequest(url: string, method: string, body?: unknown): Request {
@@ -31,6 +34,20 @@ function makeJsonRequest(url: string, method: string, body?: unknown): Request {
 }
 
 describe('REST API routes (/api/forms/**)', () => {
+  const OWNER_USER = {
+    sub: 'auth0|test-owner',
+    email: 'owner@scriptform.dev',
+    name: 'Test Owner',
+  };
+
+  beforeEach(() => {
+    setTestAuthSession(OWNER_USER);
+  });
+
+  afterEach(() => {
+    setTestAuthSession(undefined);
+  });
+
   it('lists forms including the seeded showcase form and resolves by slug', async () => {
     const res = await listForms();
     expect(res.status).toBe(200);
@@ -635,8 +652,8 @@ describe('REST API routes (/api/forms/**)', () => {
             secrets: { WEBHOOK_SECRET: 'api-test-secret' },
           },
           serverScript: `
-            function onBeforeLoad({ urlParams, ctx }) {
-              const seats = ctx.kv.get('seats_left');
+            async function onBeforeLoad({ urlParams, ctx }) {
+              const seats = await ctx.kv.get('seats_left');
               return {
                 initialValues: {
                   seatsLeft: typeof seats === 'number' ? seats : 12,
@@ -647,13 +664,13 @@ describe('REST API routes (/api/forms/**)', () => {
             }
 
             const actions = {
-              bump(_p, ctx) {
-                return { counter: ctx.kv.incr('action_hits', 1) };
+              async bump(_p, ctx) {
+                return { counter: await ctx.kv.incr('action_hits', 1) };
               },
             };
 
             async function onSubmit({ values, ctx }) {
-              const left = ctx.kv.incr('seats_left', -(Number(values.seats || 1)));
+              const left = await ctx.kv.incr('seats_left', -(Number(values.seats || 1)));
               const wh = await ctx.webhook(
                 'https://hooks.api-test.example/webhook',
                 { buyer: values.name, seatsLeft: left },
@@ -840,6 +857,319 @@ describe('REST API routes (/api/forms/**)', () => {
           { params: Promise.resolve({ id }) }
         );
       }
+    }
+  });
+
+  it('enforces Auth0 authentication (401) and ownership (403) while keeping public form submission/actions open', async () => {
+    const createdIds: string[] = [];
+
+    try {
+      // Owner creates a form with a stored server action & onSubmit
+      const createRes = await createFormRoute(
+        makeJsonRequest('http://localhost/api/forms', 'POST', {
+          title: 'Auth0 Ownership Test',
+          blocks: [{ id: 'b1', key: 'name', type: 'text', label: 'Name' }],
+          serverScript: `
+            const actions = {
+              ping(_params, ctx) {
+                return { pong: true, viewer: ctx.user ? ctx.user.email : null };
+              }
+            };
+            function onSubmit({ values, ctx }) {
+              return { received: values.name || 'anon', viewer: ctx.user ? ctx.user.sub : null };
+            }
+          `,
+        })
+      );
+      expect(createRes.status).toBe(201);
+      const { form } = await createRes.json();
+      createdIds.push(form.id);
+      expect(form.ownerId).toBe(OWNER_USER.sub);
+
+      // 1. Unauthenticated caller gets 401 on all protected builder/admin routes
+      setTestAuthSession(null);
+
+      expect((await listForms()).status).toBe(401);
+      expect(
+        (
+          await createFormRoute(
+            makeJsonRequest('http://localhost/api/forms', 'POST', {})
+          )
+        ).status
+      ).toBe(401);
+      expect(
+        (
+          await getFormRoute(
+            new Request(`http://localhost/api/forms/${form.id}`),
+            { params: Promise.resolve({ id: form.id }) }
+          )
+        ).status
+      ).toBe(401);
+      expect(
+        (
+          await patchFormRoute(
+            makeJsonRequest(`http://localhost/api/forms/${form.id}`, 'PATCH', {
+              title: 'Hijacked',
+            }),
+            { params: Promise.resolve({ id: form.id }) }
+          )
+        ).status
+      ).toBe(401);
+      expect(
+        (
+          await deleteFormRoute(
+            new Request(`http://localhost/api/forms/${form.id}`, {
+              method: 'DELETE',
+            }),
+            { params: Promise.resolve({ id: form.id }) }
+          )
+        ).status
+      ).toBe(401);
+      expect(
+        (
+          await dryRunRoute(
+            makeJsonRequest(
+              `http://localhost/api/forms/${form.id}/dry-run`,
+              'POST',
+              { values: {} }
+            ),
+            { params: Promise.resolve({ id: form.id }) }
+          )
+        ).status
+      ).toBe(401);
+      expect(
+        (
+          await getKvRoute(
+            new Request(`http://localhost/api/forms/${form.id}/kv`),
+            { params: Promise.resolve({ id: form.id }) }
+          )
+        ).status
+      ).toBe(401);
+      expect(
+        (
+          await listDeliveriesRoute(
+            new Request(`http://localhost/api/forms/${form.id}/deliveries`),
+            { params: Promise.resolve({ id: form.id }) }
+          )
+        ).status
+      ).toBe(401);
+      expect(
+        (
+          await actionRoute(
+            makeJsonRequest(
+              `http://localhost/api/forms/${form.id}/action`,
+              'POST',
+              {
+                action: 'ping',
+                dryRun: true,
+                serverScript: 'const actions = { ping() { return 1; } };',
+              }
+            ),
+            { params: Promise.resolve({ id: form.id }) }
+          )
+        ).status
+      ).toBe(401);
+
+      // 2. Public respondent routes STILL work when unauthenticated
+      const pubSlugRes = await getBySlugRoute(
+        new Request(`http://localhost/api/forms/by-slug/${form.slug}`),
+        { params: Promise.resolve({ slug: form.slug }) }
+      );
+      expect(pubSlugRes.status).toBe(200);
+
+      const pubActionRes = await actionRoute(
+        makeJsonRequest(
+          `http://localhost/api/forms/${form.id}/action`,
+          'POST',
+          { action: 'ping' }
+        ),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(pubActionRes.status).toBe(200);
+      expect((await pubActionRes.json()).actionResult.data).toEqual({
+        pong: true,
+        viewer: null,
+      });
+
+      const pubSubmitRes = await submitFormRoute(
+        makeJsonRequest(
+          `http://localhost/api/forms/${form.id}/submit`,
+          'POST',
+          { values: { name: 'Public User' } }
+        ),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(pubSubmitRes.status).toBe(201);
+      expect((await pubSubmitRes.json()).serverResult.output).toEqual({
+        received: 'Public User',
+        viewer: null,
+      });
+
+      // 3. Different authenticated user gets 403 on owner's form
+      setTestAuthSession({
+        sub: 'auth0|other-user',
+        email: 'other@scriptform.dev',
+        name: 'Other User',
+      });
+
+      expect(
+        (
+          await getFormRoute(
+            new Request(`http://localhost/api/forms/${form.id}`),
+            { params: Promise.resolve({ id: form.id }) }
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await patchFormRoute(
+            makeJsonRequest(`http://localhost/api/forms/${form.id}`, 'PATCH', {
+              title: 'Cross-tenant edit',
+            }),
+            { params: Promise.resolve({ id: form.id }) }
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await dryRunRoute(
+            makeJsonRequest(
+              `http://localhost/api/forms/${form.id}/dry-run`,
+              'POST',
+              { values: {} }
+            ),
+            { params: Promise.resolve({ id: form.id }) }
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await actionRoute(
+            makeJsonRequest(
+              `http://localhost/api/forms/${form.id}/action`,
+              'POST',
+              {
+                action: 'ping',
+                dryRun: true,
+                serverScript: 'const actions = { ping() { return 1; } };',
+              }
+            ),
+            { params: Promise.resolve({ id: form.id }) }
+          )
+        ).status
+      ).toBe(403);
+
+      // Authenticated respondent on stored public action sees ctx.user
+      const authedPublicAction = await actionRoute(
+        makeJsonRequest(
+          `http://localhost/api/forms/${form.id}/action`,
+          'POST',
+          { action: 'ping' }
+        ),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(authedPublicAction.status).toBe(200);
+      expect((await authedPublicAction.json()).actionResult.data).toEqual({
+        pong: true,
+        viewer: 'other@scriptform.dev',
+      });
+    } finally {
+      setTestAuthSession(OWNER_USER);
+      for (const id of createdIds) {
+        await deleteFormRoute(
+          new Request(`http://localhost/api/forms/${id}`, { method: 'DELETE' }),
+          { params: Promise.resolve({ id }) }
+        );
+      }
+    }
+  });
+
+  it('reports health status and handles R2 upload presign inline fallback + constraints', async () => {
+    const healthRes = await healthRoute();
+    expect(healthRes.status).toBe(200);
+    const healthData = await healthRes.json();
+    expect(healthData).toMatchObject({
+      ok: true,
+      db: 'pglite',
+      r2Configured: false,
+    });
+
+    const createRes = await createFormRoute(
+      makeJsonRequest('http://localhost/api/forms', 'POST', {
+        title: 'Upload Presign Test',
+        blocks: [
+          {
+            id: 'b-file',
+            key: 'attachment',
+            type: 'file',
+            label: 'Attachment',
+            accept: '.pdf,image/*',
+            maxFileSizeMb: 2,
+          },
+        ],
+      })
+    );
+    expect(createRes.status).toBe(201);
+    const { form } = await createRes.json();
+
+    try {
+      // Unauthenticated respondent gets inline mode when R2 env vars are unset
+      setTestAuthSession(null);
+      const okPresign = await presignUploadRoute(
+        makeJsonRequest(
+          `http://localhost/api/forms/${form.id}/uploads/presign`,
+          'POST',
+          {
+            blockKey: 'attachment',
+            filename: 'spec.pdf',
+            contentType: 'application/pdf',
+            size: 2048,
+          }
+        ),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(okPresign.status).toBe(200);
+      expect(await okPresign.json()).toEqual({ mode: 'inline' });
+
+      // Invalid file type rejected with 400
+      const badType = await presignUploadRoute(
+        makeJsonRequest(
+          `http://localhost/api/forms/${form.id}/uploads/presign`,
+          'POST',
+          {
+            blockKey: 'attachment',
+            filename: 'script.exe',
+            contentType: 'application/x-msdownload',
+            size: 512,
+          }
+        ),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(badType.status).toBe(400);
+
+      // Oversized file rejected with 413
+      const tooLarge = await presignUploadRoute(
+        makeJsonRequest(
+          `http://localhost/api/forms/${form.id}/uploads/presign`,
+          'POST',
+          {
+            blockKey: 'attachment',
+            filename: 'huge.pdf',
+            contentType: 'application/pdf',
+            size: 5 * 1024 * 1024,
+          }
+        ),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(tooLarge.status).toBe(413);
+    } finally {
+      setTestAuthSession(OWNER_USER);
+      await deleteFormRoute(
+        new Request(`http://localhost/api/forms/${form.id}`, {
+          method: 'DELETE',
+        }),
+        { params: Promise.resolve({ id: form.id }) }
+      );
     }
   });
 });

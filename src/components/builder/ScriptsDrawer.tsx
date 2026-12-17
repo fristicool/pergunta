@@ -1548,11 +1548,11 @@ export function ScriptsDrawer({
                 </code>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="font-medium text-[#37352F]">KV Store:</span>
-                  <code>ctx.kv.get(k)</code>
-                  <code>ctx.kv.set(k, v)</code>
-                  <code>ctx.kv.incr(k, delta?)</code>
-                  <code>ctx.kv.delete(k)</code>
-                  <code>ctx.kv.list(prefix?)</code>
+                  <code>await ctx.kv.get(k)</code>
+                  <code>await ctx.kv.set(k, v)</code>
+                  <code>await ctx.kv.incr(k, delta?)</code>
+                  <code>await ctx.kv.delete(k)</code>
+                  <code>await ctx.kv.list(prefix?)</code>
                 </div>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   <span className="font-medium text-[#37352F]">

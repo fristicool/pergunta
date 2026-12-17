@@ -10,9 +10,10 @@ out/
 # production
 build
 
-# sqlite database files
+# local database files
 data/*.db
 data/*.db-*
+data/pglite/
 
 # misc
 .DS_Store
@@ -25,6 +26,7 @@ yarn-error.log*
 
 # env files
 .env*
+!.env.example
 
 # typescript
 *.tsbuildinfo

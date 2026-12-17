@@ -1,9 +1,9 @@
 import { NextResponse } from 'next/server';
 import {
   createWebhookDelivery,
-  getFormById,
   getWebhookDeliveryById,
 } from '@/db/queries';
+import { requireOwnedForm } from '@/lib/auth';
 import { deliverSignedWebhook } from '@/lib/engine/server-runner';
 
 export const dynamic = 'force-dynamic';
@@ -14,12 +14,13 @@ type RouteContext = {
 
 export async function POST(_request: Request, context: RouteContext) {
   const { id, deliveryId } = await context.params;
-  const form = getFormById(id);
-  if (!form) {
-    return NextResponse.json({ error: 'Form not found' }, { status: 404 });
+  const ownership = await requireOwnedForm(id);
+  if (!ownership.ok) {
+    return ownership.response;
   }
+  const form = ownership.form;
 
-  const original = getWebhookDeliveryById(form.id, deliveryId);
+  const original = await getWebhookDeliveryById(form.id, deliveryId);
   if (!original) {
     return NextResponse.json(
       { error: 'Webhook delivery not found' },
@@ -36,6 +37,6 @@ export async function POST(_request: Request, context: RouteContext) {
     allowedDomains: form.scriptConfig?.allowedDomains ?? [],
   });
 
-  const delivery = createWebhookDelivery(outcome.record);
+  const delivery = await createWebhookDelivery(outcome.record);
   return NextResponse.json({ delivery }, { status: 200 });
 }

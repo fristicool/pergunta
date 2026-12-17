@@ -63,6 +63,7 @@ interface FormRunnerProps {
   ssrBootstrap?: BeforeLoadResult;
   initialDebug?: boolean;
   isEmbed?: boolean;
+  canEdit?: boolean;
   urlParams?: Record<string, string | string[] | undefined>;
 }
 
@@ -474,11 +475,16 @@ function validateVisibleBlocks(
         }
       }
     } else if (block.type === 'file') {
+      const fileCandidate =
+        val && typeof val === 'object'
+          ? (val as { dataUrl?: unknown; key?: unknown })
+          : null;
       const hasFile = Boolean(
-        val &&
-          typeof val === 'object' &&
-          typeof (val as { dataUrl?: unknown }).dataUrl === 'string' &&
-          (val as { dataUrl: string }).dataUrl.length > 0
+        fileCandidate &&
+          ((typeof fileCandidate.dataUrl === 'string' &&
+            fileCandidate.dataUrl.length > 0) ||
+            (typeof fileCandidate.key === 'string' &&
+              fileCandidate.key.length > 0))
       );
       if (isRequired && !hasFile) {
         if (!hasNonEmptyError(validationErrors[block.key])) {
@@ -486,8 +492,13 @@ function validateVisibleBlocks(
         }
       }
     } else if (block.type === 'signature') {
+      const sigObj =
+        val && typeof val === 'object'
+          ? (val as { key?: unknown })
+          : null;
       const hasSig =
-        typeof val === 'string' && val.trim().startsWith('data:image/');
+        (typeof val === 'string' && val.trim().startsWith('data:image/')) ||
+        Boolean(sigObj && typeof sigObj.key === 'string' && sigObj.key.length > 0);
       if (isRequired && !hasSig) {
         if (!hasNonEmptyError(validationErrors[block.key])) {
           validationErrors[block.key] = `${fieldLabel} is required.`;
@@ -868,6 +879,7 @@ export function FormRunner({
   ssrBootstrap,
   initialDebug = false,
   isEmbed = false,
+  canEdit = false,
   urlParams = EMPTY_URL_PARAMS,
 }: FormRunnerProps) {
   const layout = form.theme?.layout || 'doc';
@@ -2339,15 +2351,67 @@ export function FormRunner({
       return;
     }
 
-    // Submit to server
+    // Submit to server (uploading signature PNGs to R2 if configured)
     setIsSubmitting(true);
     try {
+      const submitValues = { ...postDerived.values };
+      for (const blk of flattenAllBlocks(form.blocks)) {
+        if (blk.type !== 'signature') continue;
+        const sigVal = submitValues[blk.key];
+        if (
+          typeof sigVal === 'string' &&
+          sigVal.startsWith('data:image/')
+        ) {
+          const blob = await (await fetch(sigVal)).blob();
+          const presignRes = await fetch(
+            `/api/forms/${form.id}/uploads/presign`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                blockKey: blk.key,
+                filename: `${blk.key}-signature.png`,
+                contentType: blob.type || 'image/png',
+                size: blob.size,
+              }),
+            }
+          );
+          if (presignRes.ok) {
+            const presignData = (await presignRes.json().catch(() => null)) as {
+              mode?: string;
+              uploadUrl?: string;
+              key?: string;
+            } | null;
+            if (
+              presignData?.mode === 'r2' &&
+              presignData.uploadUrl &&
+              presignData.key
+            ) {
+              const putRes = await fetch(presignData.uploadUrl, {
+                method: 'PUT',
+                headers: { 'Content-Type': blob.type || 'image/png' },
+                body: blob,
+              });
+              if (!putRes.ok) {
+                throw new Error('Failed to upload signature to cloud storage.');
+              }
+              submitValues[blk.key] = {
+                name: `${blk.key}-signature.png`,
+                size: blob.size,
+                type: blob.type || 'image/png',
+                key: presignData.key,
+              };
+            }
+          }
+        }
+      }
+
       const response = await fetch(`/api/forms/${form.id}/submit`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ values: postDerived.values }),
+        body: JSON.stringify({ values: submitValues }),
       });
 
       const payload = (await response.json().catch(() => null)) as
@@ -3144,18 +3208,22 @@ export function FormRunner({
               : 'right-4 flex'
           }`}
         >
-          <Link
-            href={`/builder/${form.id}`}
-            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-[var(--runner-hover)] hover:text-[var(--runner-text)]"
-          >
-            <Pencil className="h-3 w-3" />
-            <span>Edit</span>
-          </Link>
+          {canEdit && (
+            <>
+              <Link
+                href={`/builder/${form.id}`}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-[var(--runner-hover)] hover:text-[var(--runner-text)]"
+              >
+                <Pencil className="h-3 w-3" />
+                <span>Edit</span>
+              </Link>
 
-          <span
-            className="h-3.5 w-px bg-[var(--runner-border)]"
-            aria-hidden="true"
-          />
+              <span
+                className="h-3.5 w-px bg-[var(--runner-border)]"
+                aria-hidden="true"
+              />
+            </>
+          )}
 
           <button
             type="button"

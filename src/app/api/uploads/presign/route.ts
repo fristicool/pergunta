@@ -1,0 +1,86 @@
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { requireOwnedForm } from '@/lib/auth';
+import {
+  buildAssetObjectKey,
+  createPresignedUploadUrl,
+  isR2Configured,
+  resolvePublicAssetUrl,
+} from '@/lib/r2';
+import { parseJsonBody, validationErrorResponse } from '../../_lib';
+
+export const dynamic = 'force-dynamic';
+
+const MAX_ASSET_BYTES = 10 * 1024 * 1024; // 10MB
+
+const assetPresignSchema = z.object({
+  formId: z.string().trim().min(1),
+  kind: z.enum(['cover', 'image']),
+  filename: z.string().trim().min(1).max(255),
+  contentType: z
+    .string()
+    .trim()
+    .refine((val) => /^image\/[a-z0-9.+-]+$/i.test(val), {
+      message: 'Only image uploads are allowed for covers and image blocks',
+    }),
+  size: z.number().finite().positive().max(MAX_ASSET_BYTES),
+});
+
+export async function POST(request: Request) {
+  const parsedBody = await parseJsonBody(request, { maxBytes: 16 * 1024 });
+  if (!parsedBody.ok) {
+    return NextResponse.json(
+      { error: parsedBody.error },
+      { status: parsedBody.status }
+    );
+  }
+
+  const validated = assetPresignSchema.safeParse(parsedBody.data);
+  if (!validated.success) {
+    return validationErrorResponse(validated.error);
+  }
+
+  const ownership = await requireOwnedForm(validated.data.formId);
+  if (!ownership.ok) {
+    return ownership.response;
+  }
+
+  if (!isR2Configured()) {
+    return NextResponse.json(
+      {
+        configured: false,
+        error: 'Cloudflare R2 storage is not configured',
+      },
+      { status: 501 }
+    );
+  }
+
+  try {
+    const key = buildAssetObjectKey(
+      ownership.form.id,
+      validated.data.kind,
+      validated.data.filename
+    );
+    const { uploadUrl } = await createPresignedUploadUrl({
+      key,
+      contentType: validated.data.contentType,
+      contentLength: validated.data.size,
+    });
+
+    return NextResponse.json(
+      {
+        configured: true,
+        uploadUrl,
+        key,
+        publicUrl: resolvePublicAssetUrl(key),
+      },
+      { status: 200 }
+    );
+  } catch (err) {
+    console.error('POST /api/uploads/presign failed:', err);
+    return NextResponse.json(
+      { error: 'Failed to prepare asset upload' },
+      { status: 500 }
+    );
+  }
+}

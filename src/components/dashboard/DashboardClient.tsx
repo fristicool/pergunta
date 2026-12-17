@@ -9,13 +9,14 @@ import {
   Home,
   LayoutTemplate,
   Loader2,
+  LogOut,
   Menu,
   Plus,
   Search,
   X,
 } from 'lucide-react';
 import { FORM_TEMPLATES } from '@/lib/templates';
-import type { FormWithCount } from '@/lib/types';
+import type { FormWithCount, PublicAuthUser } from '@/lib/types';
 import { FormRow } from './FormRow';
 import { SubmissionsDrawer } from './SubmissionsDrawer';
 import { TemplatesGallery } from './TemplatesGallery';
@@ -25,6 +26,7 @@ export type DashboardView = 'forms' | 'templates';
 interface DashboardClientProps {
   initialForms: FormWithCount[];
   initialView?: DashboardView;
+  user?: PublicAuthUser | null;
 }
 
 function BrandMark() {
@@ -51,6 +53,7 @@ function BrandMark() {
 export function DashboardClient({
   initialForms,
   initialView = 'forms',
+  user = null,
 }: DashboardClientProps) {
   const router = useRouter();
   const [forms, setForms] = useState<FormWithCount[]>(initialForms);
@@ -369,6 +372,46 @@ export function DashboardClient({
           )}
         </div>
       </div>
+
+      {user && (
+        <div className="border-t border-[#EBEBEA] px-3 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              {user.picture ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={user.picture}
+                  alt={user.name || user.email || 'Account avatar'}
+                  className="h-6 w-6 shrink-0 rounded-full border border-[#EBEBEA] object-cover"
+                />
+              ) : (
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#EFEFEE] text-[11px] font-semibold text-[#37352F]">
+                  {(user.name || user.email || 'U').slice(0, 1).toUpperCase()}
+                </span>
+              )}
+              <div className="min-w-0">
+                <div className="truncate text-[12px] font-medium text-[#37352F]">
+                  {user.name || user.email || 'Signed in'}
+                </div>
+                {user.name && user.email && (
+                  <div className="truncate text-[11px] text-[#9B9A97]">
+                    {user.email}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <a
+              href="/auth/logout"
+              title="Log out"
+              aria-label="Log out"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#787774] transition-colors hover:bg-[#EFEFEE] hover:text-[#37352F]"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+            </a>
+          </div>
+        </div>
+      )}
     </div>
   );
 

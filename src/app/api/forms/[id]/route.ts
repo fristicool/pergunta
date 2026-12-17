@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server';
 import {
   deleteForm,
-  getFormById,
   listScriptRevisions,
   listSubmissionsByFormId,
   updateForm,
 } from '@/db/queries';
+import { requireOwnedForm } from '@/lib/auth';
 import { formUpdateSchema } from '@/lib/types';
 import {
   isUniqueConstraintError,
@@ -21,16 +21,20 @@ type RouteContext = {
 
 export async function GET(_request: Request, context: RouteContext) {
   const { id } = await context.params;
+  const ownership = await requireOwnedForm(id);
+  if (!ownership.ok) {
+    return ownership.response;
+  }
 
   try {
-    const form = getFormById(id);
-    if (!form) {
-      return NextResponse.json({ error: 'Form not found' }, { status: 404 });
-    }
-
-    const submissions = listSubmissionsByFormId(id);
-    const revisions = listScriptRevisions(id);
-    return NextResponse.json({ form, submissions, revisions }, { status: 200 });
+    const [submissions, revisions] = await Promise.all([
+      listSubmissionsByFormId(id),
+      listScriptRevisions(id),
+    ]);
+    return NextResponse.json(
+      { form: ownership.form, submissions, revisions },
+      { status: 200 }
+    );
   } catch (err) {
     console.error(`GET /api/forms/${id} failed:`, err);
     return NextResponse.json(
@@ -42,10 +46,17 @@ export async function GET(_request: Request, context: RouteContext) {
 
 export async function PATCH(request: Request, context: RouteContext) {
   const { id } = await context.params;
+  const ownership = await requireOwnedForm(id);
+  if (!ownership.ok) {
+    return ownership.response;
+  }
 
   const parsedBody = await parseJsonBody(request);
   if (!parsedBody.ok) {
-    return NextResponse.json({ error: parsedBody.error }, { status: 400 });
+    return NextResponse.json(
+      { error: parsedBody.error },
+      { status: parsedBody.status }
+    );
   }
 
   if (
@@ -65,7 +76,7 @@ export async function PATCH(request: Request, context: RouteContext) {
   }
 
   try {
-    const form = updateForm(id, validated.data);
+    const form = await updateForm(id, validated.data);
     if (!form) {
       return NextResponse.json({ error: 'Form not found' }, { status: 404 });
     }
@@ -90,9 +101,13 @@ export const PUT = PATCH;
 
 export async function DELETE(_request: Request, context: RouteContext) {
   const { id } = await context.params;
+  const ownership = await requireOwnedForm(id);
+  if (!ownership.ok) {
+    return ownership.response;
+  }
 
   try {
-    const deleted = deleteForm(id);
+    const deleted = await deleteForm(id);
     if (!deleted) {
       return NextResponse.json({ error: 'Form not found' }, { status: 404 });
     }

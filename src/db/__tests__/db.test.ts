@@ -1,9 +1,7 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import Database from 'better-sqlite3';
-import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { PGlite } from '@electric-sql/pglite';
+import { drizzle } from 'drizzle-orm/pglite';
 import { describe, expect, it } from 'vitest';
-import { ensureSeeded, initSchema } from '@/db';
+import { ensureSeeded, getDbMode, initSchema, type AppDatabase } from '@/db';
 import {
   createForm,
   createSubmission,
@@ -11,6 +9,7 @@ import {
   deleteForm,
   deleteSubmission,
   duplicateForm,
+  ensureUserHasStarterForm,
   getFormById,
   getFormBySlug,
   getPublicFormBySlug,
@@ -44,11 +43,11 @@ import {
 } from '@/lib/types';
 
 describe('Database seeding, schemas, migrations, and queries', () => {
-  it('migrates legacy databases missing theme_json idempotently and seeds fresh showcase with utm_source + theme', () => {
-    const mem = new Database(':memory:');
+  it('migrates legacy PostgreSQL databases missing new columns idempotently and seeds fresh showcase with utm_source + theme', async () => {
+    const mem = new PGlite('memory://');
     try {
-      // Simulate pre-upgrade database without theme_json column
-      mem.exec(`
+      // Simulate pre-upgrade forms table without theme_json / owner_id
+      await mem.exec(`
         CREATE TABLE forms (
           id TEXT PRIMARY KEY NOT NULL,
           slug TEXT NOT NULL UNIQUE,
@@ -62,28 +61,36 @@ describe('Database seeding, schemas, migrations, and queries', () => {
         );
       `);
 
-      initSchema(mem);
-      initSchema(mem); // idempotent second run
+      await initSchema(async (statement) => {
+        await mem.exec(statement);
+      });
+      await initSchema(async (statement) => {
+        await mem.exec(statement);
+      }); // idempotent second run
 
-      const cols = mem
-        .prepare('PRAGMA table_info(forms)')
-        .all() as Array<{ name: string }>;
-      expect(cols.some((c) => c.name === 'theme_json')).toBe(true);
-      expect(cols.some((c) => c.name === 'fixtures_json')).toBe(true);
-      expect(cols.some((c) => c.name === 'script_config_json')).toBe(true);
+      const colsRes = await mem.query<{ column_name: string }>(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'forms'"
+      );
+      const colNames = colsRes.rows.map((r) => r.column_name);
+      expect(colNames).toContain('theme_json');
+      expect(colNames).toContain('fixtures_json');
+      expect(colNames).toContain('script_config_json');
+      expect(colNames).toContain('owner_id');
 
-      const tables = mem
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
-        .all() as Array<{ name: string }>;
-      expect(tables.some((t) => t.name === 'script_revisions')).toBe(true);
-      expect(tables.some((t) => t.name === 'form_kv')).toBe(true);
-      expect(tables.some((t) => t.name === 'webhook_deliveries')).toBe(true);
+      const tablesRes = await mem.query<{ table_name: string }>(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
+      );
+      const tableNames = tablesRes.rows.map((r) => r.table_name);
+      expect(tableNames).toContain('script_revisions');
+      expect(tableNames).toContain('form_kv');
+      expect(tableNames).toContain('webhook_deliveries');
 
-      const memDb = drizzle(mem, { schema });
-      expect(seedShowcaseFormIfEmpty(memDb)).toBe(true);
-      expect(seedShowcaseFormIfEmpty(memDb)).toBe(false);
+      const memDb = drizzle(mem, { schema }) as unknown as AppDatabase;
+      expect(await seedShowcaseFormIfEmpty(memDb)).toBe(true);
+      expect(await seedShowcaseFormIfEmpty(memDb)).toBe(false);
 
-      const seededRow = memDb.select().from(schema.forms).get();
+      const seededRows = await memDb.select().from(schema.forms).limit(1);
+      const seededRow = seededRows[0];
       expect(seededRow).toBeDefined();
       const blocks = JSON.parse(seededRow!.blocksJson);
       expect(blocks).toHaveLength(SHOWCASE_BLOCKS.length);
@@ -96,21 +103,20 @@ describe('Database seeding, schemas, migrations, and queries', () => {
       expect(JSON.parse(seededRow!.themeJson)).toEqual(SHOWCASE_THEME);
       expect(JSON.parse(seededRow!.fixturesJson)).toEqual(SHOWCASE_FIXTURES);
       expect(SHOWCASE_FIXTURES).toHaveLength(2);
-      const revRows = memDb.select().from(schema.scriptRevisions).all();
+      const revRows = await memDb.select().from(schema.scriptRevisions);
       expect(revRows).toHaveLength(1);
     } finally {
-      mem.close();
+      await mem.close();
     }
   });
 
-  it('creates data/scriptform.db and idempotently seeds the showcase form', () => {
-    ensureSeeded();
-    ensureSeeded();
+  it('initializes PGlite in test mode and idempotently seeds the showcase form', async () => {
+    await ensureSeeded();
+    await ensureSeeded();
 
-    const dbPath = path.resolve(process.cwd(), 'data', 'scriptform.db');
-    expect(fs.existsSync(dbPath)).toBe(true);
+    expect(getDbMode()).toBe('pglite');
 
-    const showcase = getFormBySlug(SHOWCASE_FORM_SLUG);
+    const showcase = await getFormBySlug(SHOWCASE_FORM_SLUG);
     expect(showcase).not.toBeNull();
     expect(showcase?.title).toBe('Event Ticket & VAT Checkout');
     expect(showcase?.slug).toBe('event-ticket-vat-checkout');
@@ -136,7 +142,7 @@ describe('Database seeding, schemas, migrations, and queries', () => {
     ]);
   });
 
-  it('validates Zod schemas (new block types & theme) and supports CRUD, duplicateForm, and deleteSubmission', () => {
+  it('validates Zod schemas (new block types & theme) and supports CRUD, duplicateForm, and deleteSubmission', async () => {
     const validTheme = formThemeSchema.parse({
       cover: 'preset:sage',
       icon: '🧪',
@@ -195,7 +201,7 @@ describe('Database seeding, schemas, migrations, and queries', () => {
       ],
     });
 
-    const created = createForm(validInput);
+    const created = await createForm(validInput);
     const idsToClean = [created.id];
 
     try {
@@ -204,7 +210,7 @@ describe('Database seeding, schemas, migrations, and queries', () => {
       expect(created.theme).toEqual(validTheme);
       expect(created.blocks).toHaveLength(6);
 
-      const fetched = getFormById(created.id);
+      const fetched = await getFormById(created.id);
       expect(fetched?.title).toBe('Smoke Test Form');
       expect(fetched?.theme).toEqual(validTheme);
 
@@ -212,13 +218,13 @@ describe('Database seeding, schemas, migrations, and queries', () => {
         title: 'Smoke Test Form Updated',
         theme: { ...validTheme, accentColor: '#0070D7', submitLabel: 'Save' },
       });
-      const updated = updateForm(created.id, updatePayload);
+      const updated = await updateForm(created.id, updatePayload);
       expect(updated?.title).toBe('Smoke Test Form Updated');
       expect(updated?.theme.accentColor).toBe('#0070D7');
       expect(updated?.theme.submitLabel).toBe('Save');
 
       // Duplicate form clones title, blocks, scripts, theme, and unique slug
-      const copy1 = duplicateForm(created.id);
+      const copy1 = await duplicateForm(created.id);
       expect(copy1).not.toBeNull();
       idsToClean.push(copy1!.id);
       expect(copy1?.id).not.toBe(created.id);
@@ -227,20 +233,20 @@ describe('Database seeding, schemas, migrations, and queries', () => {
       expect(copy1?.blocks).toEqual(updated?.blocks);
       expect(copy1?.theme).toEqual(updated?.theme);
 
-      const copy2 = duplicateForm(created.id);
+      const copy2 = await duplicateForm(created.id);
       expect(copy2).not.toBeNull();
       idsToClean.push(copy2!.id);
       expect(copy2?.slug).not.toBe(copy1?.slug);
 
-      expect(duplicateForm('non-existent-form-id')).toBeNull();
+      expect(await duplicateForm('non-existent-form-id')).toBeNull();
 
       // Submissions & deleteSubmission
-      const sub1 = createSubmission({
+      const sub1 = await createSubmission({
         formId: created.id,
         values: { name: 'Grace Hopper', score: 5, campaign: 'launch' },
         serverOutput: { ok: true, greeting: 'Hello Grace' },
       });
-      const sub2 = createSubmission({
+      const sub2 = await createSubmission({
         formId: created.id,
         values: { name: 'Ada Lovelace', score: 4 },
         serverOutput: { ok: true },
@@ -248,35 +254,38 @@ describe('Database seeding, schemas, migrations, and queries', () => {
       expect(sub1.formId).toBe(created.id);
       expect(sub1.serverOutput).toEqual({ ok: true, greeting: 'Hello Grace' });
 
-      expect(listSubmissionsByFormId(created.id)).toHaveLength(2);
+      expect(await listSubmissionsByFormId(created.id)).toHaveLength(2);
 
       // Cannot delete submission under a mismatched formId
-      expect(deleteSubmission(copy1!.id, sub1.id)).toBe(false);
-      expect(listSubmissionsByFormId(created.id)).toHaveLength(2);
+      expect(await deleteSubmission(copy1!.id, sub1.id)).toBe(false);
+      expect(await listSubmissionsByFormId(created.id)).toHaveLength(2);
 
       // Deleting under the owning formId succeeds
-      expect(deleteSubmission(created.id, sub1.id)).toBe(true);
-      expect(deleteSubmission(created.id, sub1.id)).toBe(false);
+      expect(await deleteSubmission(created.id, sub1.id)).toBe(true);
+      expect(await deleteSubmission(created.id, sub1.id)).toBe(false);
 
-      const remainingSubs = listSubmissionsByFormId(created.id);
+      const remainingSubs = await listSubmissionsByFormId(created.id);
       expect(remainingSubs).toHaveLength(1);
       expect(remainingSubs[0]?.id).toBe(sub2.id);
 
-      const allForms = listFormsWithCounts();
+      const allForms = await listFormsWithCounts();
       const entry = allForms.find((f) => f.id === created.id);
       expect(entry?.submissionCount).toBe(1);
       expect(entry?.theme.icon).toBe('🧪');
     } finally {
       for (const id of idsToClean) {
-        deleteForm(id);
+        await deleteForm(id);
       }
-      expect(getFormById(created.id)).toBeNull();
-      expect(listSubmissionsByFormId(created.id)).toHaveLength(0);
+      expect(await getFormById(created.id)).toBeNull();
+      expect(await listSubmissionsByFormId(created.id)).toHaveLength(0);
     }
   });
 
-  it('persists fixtures and scriptConfig, strips secrets in getPublicFormBySlug & formJsonSchema, and snapshots script revisions', () => {
-    const created = createForm({
+  it('persists fixtures and scriptConfig (with encrypted secrets), strips secrets in getPublicFormBySlug & formJsonSchema, and snapshots script revisions', async () => {
+    const prevEncKey = process.env.SCRIPTFORM_ENCRYPTION_KEY;
+    process.env.SCRIPTFORM_ENCRYPTION_KEY = 'test-db-encryption-key-32-bytes!';
+
+    const created = await createForm({
       title: 'Revision & Secrets Form',
       description: '',
       blocks: [],
@@ -304,7 +313,7 @@ describe('Database seeding, schemas, migrations, and queries', () => {
       });
 
       // Public lookup strips secrets & allowedDomains
-      const pub = getPublicFormBySlug(created.slug);
+      const pub = await getPublicFormBySlug(created.slug);
       expect(pub).not.toBeNull();
       expect(pub?.scriptConfig).toEqual({ allowedDomains: [], secrets: {} });
 
@@ -314,36 +323,41 @@ describe('Database seeding, schemas, migrations, and queries', () => {
       expect('secrets' in (exported.scriptConfig ?? {})).toBe(false);
 
       // Initial revision was created on createForm
-      expect(listScriptRevisions(created.id)).toHaveLength(1);
+      expect(await listScriptRevisions(created.id)).toHaveLength(1);
 
       // Non-script update does NOT create a new revision
-      updateForm(created.id, { title: 'Renamed Only' });
-      expect(listScriptRevisions(created.id)).toHaveLength(1);
+      await updateForm(created.id, { title: 'Renamed Only' });
+      expect(await listScriptRevisions(created.id)).toHaveLength(1);
 
       // Client script edit creates revision #2
-      updateForm(created.id, {
+      await updateForm(created.id, {
         clientScript: 'function onLoad() { console.log("v2"); }',
       });
-      const revsAfterClient = listScriptRevisions(created.id);
+      const revsAfterClient = await listScriptRevisions(created.id);
       expect(revsAfterClient).toHaveLength(2);
       expect(revsAfterClient[0]?.clientScript).toContain('v2');
       expect(revsAfterClient[0]?.note).toContain('client.js');
 
       // Server script edit creates revision #3
-      updateForm(created.id, {
+      await updateForm(created.id, {
         serverScript: 'function onSubmit() { return { v: 2 }; }',
       });
-      const revsAfterServer = listScriptRevisions(created.id);
+      const revsAfterServer = await listScriptRevisions(created.id);
       expect(revsAfterServer).toHaveLength(3);
       expect(revsAfterServer[0]?.serverScript).toContain('v: 2');
       expect(revsAfterServer[0]?.note).toContain('server.js');
     } finally {
-      deleteForm(created.id);
-      expect(listScriptRevisions(created.id)).toHaveLength(0);
+      await deleteForm(created.id);
+      expect(await listScriptRevisions(created.id)).toHaveLength(0);
+      if (prevEncKey === undefined) {
+        delete process.env.SCRIPTFORM_ENCRYPTION_KEY;
+      } else {
+        process.env.SCRIPTFORM_ENCRYPTION_KEY = prevEncKey;
+      }
     }
   });
 
-  it('supports form_kv CRUD & atomic kvIncr, webhook_deliveries persistence, cascade deletes, and expanded 27-block / FormTheme Zod schemas', () => {
+  it('supports form_kv CRUD & atomic kvIncr, webhook_deliveries persistence, cascade deletes, and expanded 27-block / FormTheme Zod schemas', async () => {
     const proTheme = formThemeSchema.parse({
       cover: 'preset:ink',
       icon: '⚡',
@@ -418,7 +432,7 @@ describe('Database seeding, schemas, migrations, and queries', () => {
     });
     expect(proBlock.children).toHaveLength(5);
 
-    const created = createForm({
+    const created = await createForm({
       title: 'KV & Deliveries Test Form',
       description: '',
       blocks: [proBlock],
@@ -429,34 +443,34 @@ describe('Database seeding, schemas, migrations, and queries', () => {
 
     try {
       // KV CRUD & atomic incr
-      expect(kvGet(created.id, 'seats_left')).toBeUndefined();
-      const setRes = kvSet(created.id, 'seats_left', 12);
+      expect(await kvGet(created.id, 'seats_left')).toBeUndefined();
+      const setRes = await kvSet(created.id, 'seats_left', 12);
       expect(setRes.key).toBe('seats_left');
       expect(setRes.value).toBe(12);
-      expect(kvGet(created.id, 'seats_left')).toBe(12);
+      expect(await kvGet(created.id, 'seats_left')).toBe(12);
 
-      expect(kvIncr(created.id, 'seats_left', -2)).toBe(10);
-      expect(kvIncr(created.id, 'invoice_seq')).toBe(1);
-      expect(kvIncr(created.id, 'invoice_seq', 4)).toBe(5);
-      kvSet(created.id, 'meta:cohort', { name: 'Spring', active: true });
+      expect(await kvIncr(created.id, 'seats_left', -2)).toBe(10);
+      expect(await kvIncr(created.id, 'invoice_seq')).toBe(1);
+      expect(await kvIncr(created.id, 'invoice_seq', 4)).toBe(5);
+      await kvSet(created.id, 'meta:cohort', { name: 'Spring', active: true });
 
-      expect(kvList(created.id).map((e) => e.key)).toEqual([
+      expect((await kvList(created.id)).map((e) => e.key)).toEqual([
         'invoice_seq',
         'meta:cohort',
         'seats_left',
       ]);
-      expect(kvList(created.id, 'meta:')).toHaveLength(1);
-      expect(kvGet(created.id, 'meta:cohort')).toEqual({
+      expect(await kvList(created.id, 'meta:')).toHaveLength(1);
+      expect(await kvGet(created.id, 'meta:cohort')).toEqual({
         name: 'Spring',
         active: true,
       });
 
-      expect(kvDelete(created.id, 'meta:cohort')).toBe(true);
-      expect(kvDelete(created.id, 'meta:cohort')).toBe(false);
-      expect(kvGet(created.id, 'meta:cohort')).toBeUndefined();
+      expect(await kvDelete(created.id, 'meta:cohort')).toBe(true);
+      expect(await kvDelete(created.id, 'meta:cohort')).toBe(false);
+      expect(await kvGet(created.id, 'meta:cohort')).toBeUndefined();
 
       // Webhook deliveries CRUD
-      const d1 = createWebhookDelivery({
+      const d1 = await createWebhookDelivery({
         formId: created.id,
         submissionId: null,
         url: 'https://hooks.example.com/events',
@@ -468,8 +482,9 @@ describe('Database seeding, schemas, migrations, and queries', () => {
         durationMs: 42.5,
         responsePreview: '{"received":true}',
         error: null,
+        createdAt: '2026-01-01T00:00:01.000Z',
       });
-      const d2 = createWebhookDelivery({
+      const d2 = await createWebhookDelivery({
         formId: created.id,
         submissionId: 'sub-42',
         url: 'https://hooks.example.com/events',
@@ -481,14 +496,15 @@ describe('Database seeding, schemas, migrations, and queries', () => {
         durationMs: 320,
         responsePreview: 'Unavailable',
         error: 'HTTP 503',
+        createdAt: '2026-01-01T00:00:02.000Z',
       });
 
-      const list = listWebhookDeliveries(created.id);
+      const list = await listWebhookDeliveries(created.id);
       expect(list).toHaveLength(2);
       expect(list[0]?.id).toBe(d2.id);
       expect(list[1]?.id).toBe(d1.id);
 
-      const fetched = getWebhookDeliveryById(created.id, d2.id);
+      const fetched = await getWebhookDeliveryById(created.id, d2.id);
       expect(fetched).toMatchObject({
         id: d2.id,
         submissionId: 'sub-42',
@@ -497,11 +513,51 @@ describe('Database seeding, schemas, migrations, and queries', () => {
         attempts: 3,
         error: 'HTTP 503',
       });
-      expect(getWebhookDeliveryById('other-form', d2.id)).toBeNull();
+      expect(await getWebhookDeliveryById('other-form', d2.id)).toBeNull();
     } finally {
-      deleteForm(created.id);
-      expect(kvList(created.id)).toHaveLength(0);
-      expect(listWebhookDeliveries(created.id)).toHaveLength(0);
+      await deleteForm(created.id);
+      expect(await kvList(created.id)).toHaveLength(0);
+      expect(await listWebhookDeliveries(created.id)).toHaveLength(0);
+    }
+  });
+
+  it('scopes listFormsWithCounts by ownerId and provisions starter forms per Auth0 user', async () => {
+    const userA = `auth0|db-test-a-${Date.now()}`;
+    const userB = `auth0|db-test-b-${Date.now()}`;
+    const createdIds: string[] = [];
+
+    try {
+      const formA = await createForm(
+        {
+          title: 'Owner A Form',
+          description: '',
+          blocks: [{ id: 'b1', key: 'name', type: 'text', label: 'Name' }],
+          clientScript: '',
+          serverScript: '',
+        },
+        { ownerId: userA }
+      );
+      createdIds.push(formA.id);
+      expect(formA.ownerId).toBe(userA);
+
+      await ensureUserHasStarterForm(userB);
+      const userBForms = await listFormsWithCounts(userB);
+      expect(userBForms.length).toBeGreaterThanOrEqual(1);
+      for (const f of userBForms) {
+        expect(f.ownerId).toBe(userB);
+        if (f.id !== formA.id) {
+          createdIds.push(f.id);
+        }
+      }
+
+      const userAForms = await listFormsWithCounts(userA);
+      expect(userAForms.some((f) => f.id === formA.id)).toBe(true);
+      expect(userAForms.every((f) => f.ownerId === userA)).toBe(true);
+      expect(userBForms.some((f) => f.id === formA.id)).toBe(false);
+    } finally {
+      for (const id of createdIds) {
+        await deleteForm(id);
+      }
     }
   });
 });

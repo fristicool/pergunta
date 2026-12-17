@@ -1,10 +1,12 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createWebhookDelivery, getFormById } from '@/db/queries';
+import { getCurrentUser, requireOwnedForm } from '@/lib/auth';
 import {
   createKvAdapter,
   runServerActionAsync,
 } from '@/lib/engine/server-runner';
+import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
 import type { ScriptConfig, ServerActionResult } from '@/lib/types';
 import { parseJsonBody, validationErrorResponse } from '../../../_lib';
 
@@ -31,9 +33,20 @@ const serverActionInputSchema = z.object({
 export async function POST(request: Request, context: RouteContext) {
   const { id } = await context.params;
 
+  const rate = checkRateLimit(request, `action:${id}`, {
+    limit: 60,
+    windowMs: 60_000,
+  });
+  if (!rate.allowed) {
+    return rateLimitResponse(rate);
+  }
+
   const parsedBody = await parseJsonBody(request);
   if (!parsedBody.ok) {
-    return NextResponse.json({ error: parsedBody.error }, { status: 400 });
+    return NextResponse.json(
+      { error: parsedBody.error },
+      { status: parsedBody.status }
+    );
   }
 
   if (
@@ -52,12 +65,24 @@ export async function POST(request: Request, context: RouteContext) {
     return validationErrorResponse(validated.error);
   }
 
-  const form = getFormById(id);
-  if (!form) {
+  const isDryRun = validated.data.dryRun === true;
+  const hasDraftOverrides =
+    validated.data.serverScript !== undefined ||
+    validated.data.scriptConfig !== undefined;
+
+  let form = await getFormById(id);
+  let user = await getCurrentUser();
+
+  if (isDryRun || hasDraftOverrides) {
+    const ownership = await requireOwnedForm(id);
+    if (!ownership.ok) {
+      return ownership.response;
+    }
+    form = ownership.form;
+    user = ownership.user;
+  } else if (!form) {
     return NextResponse.json({ error: 'Form not found' }, { status: 404 });
   }
-
-  const isDryRun = validated.data.dryRun === true;
 
   const serverScript =
     isDryRun && typeof validated.data.serverScript === 'string'
@@ -93,12 +118,10 @@ export async function POST(request: Request, context: RouteContext) {
           description: form.description,
         },
         scriptConfig,
+        user,
       },
       {
         kvStore: createKvAdapter(form.id, { dryRun: isDryRun }),
-        ...(isDryRun
-          ? {}
-          : { onWebhookDelivery: (record) => createWebhookDelivery(record) }),
       }
     );
   } catch (err) {
@@ -122,6 +145,30 @@ export async function POST(request: Request, context: RouteContext) {
       durationMs: 0,
       error: message,
     };
+  }
+
+  if (
+    !isDryRun &&
+    Array.isArray(actionResult.webhookDeliveries) &&
+    actionResult.webhookDeliveries.length > 0
+  ) {
+    actionResult.webhookDeliveries = await Promise.all(
+      actionResult.webhookDeliveries.map((delivery) =>
+        createWebhookDelivery({
+          formId: form.id,
+          submissionId: null,
+          url: delivery.url,
+          payload: delivery.payload,
+          signature: delivery.signature,
+          statusCode: delivery.statusCode,
+          ok: delivery.ok,
+          attempts: delivery.attempts,
+          durationMs: delivery.durationMs,
+          responsePreview: delivery.responsePreview,
+          error: delivery.error,
+        })
+      )
+    );
   }
 
   if (!actionResult.ok) {

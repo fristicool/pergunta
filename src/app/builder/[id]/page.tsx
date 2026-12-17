@@ -1,9 +1,12 @@
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import {
+  claimUnownedFormsForUser,
   getFormById,
   listScriptRevisions,
   listSubmissionsByFormId,
 } from '@/db/queries';
+import { getCurrentUser } from '@/lib/auth';
+import { isAuth0Configured } from '@/lib/auth0';
 import {
   FormBuilder,
   type BuilderTab,
@@ -25,15 +28,35 @@ export default async function BuilderPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ tab?: string }>;
 }) {
-  const [{ id }, resolvedSearch] = await Promise.all([params, searchParams]);
-  const form = getFormById(id);
+  const [{ id }, resolvedSearch, user] = await Promise.all([
+    params,
+    searchParams,
+    getCurrentUser(),
+  ]);
 
+  if (!user) {
+    if (isAuth0Configured()) {
+      redirect(`/auth/login?returnTo=${encodeURIComponent(`/builder/${id}`)}`);
+    }
+    redirect('/');
+  }
+
+  let form = await getFormById(id);
   if (!form) {
     notFound();
   }
 
-  const submissions = listSubmissionsByFormId(id);
-  const revisions = listScriptRevisions(id);
+  if (!form.ownerId) {
+    await claimUnownedFormsForUser(user.sub);
+    form = { ...form, ownerId: user.sub };
+  } else if (form.ownerId !== user.sub) {
+    notFound();
+  }
+
+  const [submissions, revisions] = await Promise.all([
+    listSubmissionsByFormId(id),
+    listScriptRevisions(id),
+  ]);
   const initialTab = resolveInitialTab(resolvedSearch.tab);
 
   return (

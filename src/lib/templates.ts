@@ -1053,8 +1053,8 @@ function onBeforeSubmit(form) {
 }
 `;
 
-const PRO_WORKSHOP_SERVER_SCRIPT = `function onBeforeLoad({ formMeta, ctx }) {
-  const stored = ctx.kv.get('seats_left');
+const PRO_WORKSHOP_SERVER_SCRIPT = `async function onBeforeLoad({ formMeta, ctx }) {
+  const stored = await ctx.kv.get('seats_left');
   const seatsLeft = typeof stored === 'number' ? stored : 12;
   console.log('[onBeforeLoad]', formMeta.slug, 'seats_left=', seatsLeft);
 
@@ -1072,20 +1072,20 @@ const PRO_WORKSHOP_SERVER_SCRIPT = `function onBeforeLoad({ formMeta, ctx }) {
   };
 }
 
-function onSubmit({ values, formMeta, ctx }) {
+async function onSubmit({ values, formMeta, ctx }) {
   const tier = values.ticketTier === 'vip' ? 'vip' : 'standard';
   const unitPrice = tier === 'vip' ? 349 : 199;
   const seats = Math.max(1, Math.min(5, Math.round(Number(values.seats || 1))));
 
-  const storedLeft = ctx.kv.get('seats_left');
+  const storedLeft = await ctx.kv.get('seats_left');
   const currentLeft = typeof storedLeft === 'number' ? storedLeft : 12;
   if (seats > currentLeft) {
     throw new Error('Only ' + currentLeft + ' seat(s) remaining in this cohort.');
   }
 
   const seatsRemaining = currentLeft - seats;
-  ctx.kv.set('seats_left', seatsRemaining);
-  const seq = ctx.kv.incr('invoice_seq', 1);
+  await ctx.kv.set('seats_left', seatsRemaining);
+  const seq = await ctx.kv.incr('invoice_seq', 1);
   const invoiceNumber = 'INV-2026-' + String(seq).padStart(4, '0');
   const total = Number((unitPrice * seats).toFixed(2));
 

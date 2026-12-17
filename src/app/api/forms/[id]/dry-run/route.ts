@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { getFormById } from '@/db/queries';
+import { requireOwnedForm } from '@/lib/auth';
 import {
   createKvAdapter,
   runBeforeLoadAsync,
@@ -36,10 +36,18 @@ const dryRunInputSchema = z.object({
 
 export async function POST(request: Request, context: RouteContext) {
   const { id } = await context.params;
+  const ownership = await requireOwnedForm(id);
+  if (!ownership.ok) {
+    return ownership.response;
+  }
+  const form = ownership.form;
 
   const parsedBody = await parseJsonBody(request);
   if (!parsedBody.ok) {
-    return NextResponse.json({ error: parsedBody.error }, { status: 400 });
+    return NextResponse.json(
+      { error: parsedBody.error },
+      { status: parsedBody.status }
+    );
   }
 
   if (
@@ -56,11 +64,6 @@ export async function POST(request: Request, context: RouteContext) {
   const validated = dryRunInputSchema.safeParse(parsedBody.data);
   if (!validated.success) {
     return validationErrorResponse(validated.error);
-  }
-
-  const form = getFormById(id);
-  if (!form) {
-    return NextResponse.json({ error: 'Form not found' }, { status: 404 });
   }
 
   const serverScript =
@@ -97,6 +100,7 @@ export async function POST(request: Request, context: RouteContext) {
           formMeta,
           urlParams: validated.data.urlParams ?? {},
           scriptConfig: mergedConfig,
+          user: ownership.user,
         },
         {
           kvStore: dryRunKv,
@@ -132,6 +136,7 @@ export async function POST(request: Request, context: RouteContext) {
         values: validated.data.values,
         formMeta,
         scriptConfig: mergedConfig,
+        user: ownership.user,
       },
       {
         kvStore: dryRunKv,

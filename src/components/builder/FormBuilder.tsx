@@ -1202,6 +1202,7 @@ export function FormBuilder({
                 {/* Cover, Icon & Customize Ghost Toolbar */}
                 <div onClick={(e) => e.stopPropagation()}>
                   <HeaderCustomizer
+                    formId={initialForm.id}
                     theme={theme}
                     slug={slug}
                     openPopover={headerPopover}
@@ -1453,6 +1454,7 @@ export function FormBuilder({
             ) : isInspectorOpen && inspectorTarget.block ? (
               <div className="fixed inset-y-0 right-0 top-12 z-30 flex w-[300px] border-l border-[#EBEBEA] bg-[#FBFBFB] shadow-lg md:static md:shrink-0 md:shadow-none">
                 <BlockInspector
+                  formId={initialForm.id}
                   block={inspectorTarget.block}
                   parentBlock={inspectorTarget.parentBlock}
                   siblingKeys={inspectorTarget.siblingKeys}

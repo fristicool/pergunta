@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { getFormBySlug, getPublicFormBySlug } from '@/db/queries';
+import { getCurrentUser } from '@/lib/auth';
 import {
   createKvAdapter,
   runBeforeLoadAsync,
@@ -35,7 +36,7 @@ export async function generateMetadata({
   params,
 }: LiveFormPageProps): Promise<Metadata> {
   const { slug } = await params;
-  const form = getPublicFormBySlug(slug);
+  const form = await getPublicFormBySlug(slug);
   if (!form) {
     return {
       title: 'Form Not Found — ScriptForm',
@@ -51,10 +52,13 @@ export default async function LiveFormPage({
   params,
   searchParams,
 }: LiveFormPageProps) {
-  const { slug } = await params;
-  const resolvedSearchParams = await searchParams;
+  const [{ slug }, resolvedSearchParams, user] = await Promise.all([
+    params,
+    searchParams,
+    getCurrentUser(),
+  ]);
 
-  const form = getFormBySlug(slug);
+  const form = await getFormBySlug(slug);
   if (!form) {
     notFound();
   }
@@ -71,6 +75,7 @@ export default async function LiveFormPage({
       },
       urlParams: resolvedSearchParams,
       scriptConfig: form.scriptConfig,
+      user,
     },
     {
       kvStore: createKvAdapter(form.id, { dryRun: false }),
@@ -88,6 +93,9 @@ export default async function LiveFormPage({
     isTruthyFlag(getParamValue(resolvedSearchParams, 'preview'));
 
   const isEmbed = isTruthyFlag(getParamValue(resolvedSearchParams, 'embed'));
+  const canEdit = Boolean(
+    user && (!form.ownerId || form.ownerId === user.sub)
+  );
 
   return (
     <FormRunner
@@ -95,6 +103,7 @@ export default async function LiveFormPage({
       ssrBootstrap={beforeLoadResult}
       initialDebug={initialDebug}
       isEmbed={isEmbed}
+      canEdit={canEdit}
       urlParams={resolvedSearchParams}
     />
   );

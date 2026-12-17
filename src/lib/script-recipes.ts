@@ -418,10 +418,10 @@ const actions = {
     mode: 'server',
     title: 'KV Seat Inventory & Sequential Invoice (ctx.kv)',
     description:
-      'Track live seat inventory and generate atomic sequential invoice numbers (INV-2026-00XX) using per-form SQLite KV.',
-    code: `function onSubmit({ values, ctx }) {
+      'Track live seat inventory and generate atomic sequential invoice numbers (INV-2026-00XX) using per-form PostgreSQL KV.',
+    code: `async function onSubmit({ values, ctx }) {
   const requested = Math.max(1, Number(values.seats || 1));
-  const rawLeft = ctx.kv.get('seats_left');
+  const rawLeft = await ctx.kv.get('seats_left');
   const currentLeft = typeof rawLeft === 'number' ? rawLeft : 12;
 
   if (requested > currentLeft) {
@@ -429,8 +429,8 @@ const actions = {
   }
 
   const remaining = currentLeft - requested;
-  ctx.kv.set('seats_left', remaining);
-  const seq = ctx.kv.incr('invoice_seq', 1);
+  await ctx.kv.set('seats_left', remaining);
+  const seq = await ctx.kv.incr('invoice_seq', 1);
   const invoiceNumber = 'INV-2026-' + String(seq).padStart(4, '0');
 
   console.log('[onSubmit] Issued', invoiceNumber, 'seatsRemaining=', remaining);
@@ -448,8 +448,8 @@ const actions = {
     title: 'SSR onBeforeLoad Live Stock',
     description:
       'Hydrate live KV inventory and disable submission when sold out before the page even hits the browser.',
-    code: `function onBeforeLoad({ formMeta, urlParams, ctx }) {
-  const rawLeft = ctx.kv.get('seats_left');
+    code: `async function onBeforeLoad({ formMeta, urlParams, ctx }) {
+  const rawLeft = await ctx.kv.get('seats_left');
   const seatsLeft = typeof rawLeft === 'number' ? rawLeft : 12;
   console.log('[onBeforeLoad]', formMeta.slug, 'seatsLeft=', seatsLeft);
 

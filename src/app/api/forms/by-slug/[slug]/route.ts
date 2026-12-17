@@ -11,7 +11,7 @@ export async function GET(_request: Request, context: RouteContext) {
   const { slug } = await context.params;
 
   try {
-    const form = getPublicFormBySlug(slug);
+    const form = await getPublicFormBySlug(slug);
     if (!form) {
       return NextResponse.json({ error: 'Form not found' }, { status: 404 });
     }

@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { createForm, listFormsWithCounts } from '@/db/queries';
+import {
+  createForm,
+  ensureUserHasStarterForm,
+  listFormsWithCounts,
+} from '@/db/queries';
+import { requireApiUser } from '@/lib/auth';
 import { getTemplateById } from '@/lib/templates';
 import { formInputSchema, type Block } from '@/lib/types';
 import {
@@ -63,8 +68,14 @@ function buildStarterBlocks(title: string): Block[] {
 }
 
 export async function GET() {
+  const auth = await requireApiUser();
+  if (!auth.ok) {
+    return auth.response;
+  }
+
   try {
-    const forms = listFormsWithCounts();
+    await ensureUserHasStarterForm(auth.user.sub);
+    const forms = await listFormsWithCounts(auth.user.sub);
     return NextResponse.json({ forms }, { status: 200 });
   } catch (err) {
     console.error('GET /api/forms failed:', err);
@@ -76,9 +87,17 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const auth = await requireApiUser();
+  if (!auth.ok) {
+    return auth.response;
+  }
+
   const parsedBody = await parseJsonBody(request, { allowEmpty: true });
   if (!parsedBody.ok) {
-    return NextResponse.json({ error: parsedBody.error }, { status: 400 });
+    return NextResponse.json(
+      { error: parsedBody.error },
+      { status: parsedBody.status }
+    );
   }
 
   if (
@@ -197,7 +216,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const form = createForm(validated.data);
+    const form = await createForm(validated.data, { ownerId: auth.user.sub });
     return NextResponse.json({ form }, { status: 201 });
   } catch (err) {
     if (isUniqueConstraintError(err)) {

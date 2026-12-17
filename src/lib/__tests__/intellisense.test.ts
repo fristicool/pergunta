@@ -154,6 +154,7 @@ describe('schema-driven script intellisense, linter, codegen, and recipes', () =
         'fetch',
         'kv',
         'webhook',
+        'user',
       ]);
 
       const ctxKv = getSchemaCompletions(SHOWCASE_BLOCKS, 'server', {

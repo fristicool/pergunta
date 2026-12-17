@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { getFormById, listWebhookDeliveries } from '@/db/queries';
+import { listWebhookDeliveries } from '@/db/queries';
+import { requireOwnedForm } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,11 +10,11 @@ type RouteContext = {
 
 export async function GET(_request: Request, context: RouteContext) {
   const { id } = await context.params;
-  const form = getFormById(id);
-  if (!form) {
-    return NextResponse.json({ error: 'Form not found' }, { status: 404 });
+  const ownership = await requireOwnedForm(id);
+  if (!ownership.ok) {
+    return ownership.response;
   }
 
-  const deliveries = listWebhookDeliveries(form.id);
+  const deliveries = await listWebhookDeliveries(ownership.form.id);
   return NextResponse.json({ deliveries }, { status: 200 });
 }

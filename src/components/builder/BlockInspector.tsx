@@ -1,14 +1,17 @@
 'use client';
 
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
+  Loader2,
   Plus,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { extractServerActionNames } from '@/lib/script-intellisense';
+import { uploadBuilderAsset } from '@/lib/upload-client';
 import {
   normalizeOptions,
   type Block,
@@ -20,6 +23,7 @@ import { getCatalogItem } from './block-catalog';
 import { BlockTypeIcon } from './SlashCommandMenu';
 
 interface BlockInspectorProps {
+  formId?: string;
   block: Block;
   parentBlock: Block | null;
   siblingKeys: string[];
@@ -100,6 +104,7 @@ function ToggleRow({
 }
 
 export function BlockInspector({
+  formId,
   block,
   parentBlock,
   siblingKeys,
@@ -109,6 +114,9 @@ export function BlockInspector({
   onSelectParent,
   onClose,
 }: BlockInspectorProps) {
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [imageUploadError, setImageUploadError] = useState<string | null>(null);
   const meta = getCatalogItem(block.type);
   const isDuplicateKey =
     block.key.trim().length > 0 && siblingKeys.includes(block.key.trim());
@@ -739,15 +747,68 @@ export function BlockInspector({
         {(block.type === 'image' || block.type === 'embed') && (
           <div className="space-y-3">
             <div>
-              <label
-                htmlFor="inspector-media-url"
-                className="block text-[12px] font-medium text-[#37352F]"
-              >
-                {block.type === 'image' ? 'Image URL' : 'Embed URL'}
-              </label>
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="inspector-media-url"
+                  className="block text-[12px] font-medium text-[#37352F]"
+                >
+                  {block.type === 'image' ? 'Image URL' : 'Embed URL'}
+                </label>
+                {block.type === 'image' && formId && (
+                  <>
+                    <input
+                      ref={imageInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="sr-only"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file || uploadingImage) return;
+                        setUploadingImage(true);
+                        setImageUploadError(null);
+                        try {
+                          const { publicUrl } = await uploadBuilderAsset(
+                            formId,
+                            'image',
+                            file
+                          );
+                          onChange((prev) => ({
+                            ...prev,
+                            mediaUrl: publicUrl,
+                          }));
+                        } catch (err) {
+                          setImageUploadError(
+                            err instanceof Error
+                              ? err.message
+                              : 'Image upload failed'
+                          );
+                        } finally {
+                          setUploadingImage(false);
+                          if (imageInputRef.current) {
+                            imageInputRef.current.value = '';
+                          }
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingImage}
+                      onClick={() => imageInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[#787774] transition-colors hover:bg-[#EFEFEE] hover:text-[#37352F] disabled:opacity-50"
+                    >
+                      {uploadingImage ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Upload className="h-3 w-3" />
+                      )}
+                      <span>{uploadingImage ? 'Uploading…' : 'Upload'}</span>
+                    </button>
+                  </>
+                )}
+              </div>
               <input
                 id="inspector-media-url"
-                type="url"
+                type="text"
                 value={block.mediaUrl ?? ''}
                 onChange={(e) =>
                   onChange((prev) => ({
@@ -762,6 +823,11 @@ export function BlockInspector({
                 }
                 className="mt-1 h-8 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 font-mono text-[12px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
               />
+              {imageUploadError && (
+                <p className="mt-1 text-[11px] text-[#D44C47]">
+                  {imageUploadError}
+                </p>
+              )}
             </div>
 
             {block.type === 'embed' && (

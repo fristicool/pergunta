@@ -1,0 +1,37 @@
+import { NextResponse } from 'next/server';
+import { createPresignedDownloadUrl, isR2Configured } from '@/lib/r2';
+
+export const dynamic = 'force-dynamic';
+
+const SAFE_ASSET_KEY_REGEX =
+  /^forms\/[a-zA-Z0-9_-]+\/assets\/(?:cover|image)-[a-zA-Z0-9._-]+$/;
+
+export async function GET(request: Request) {
+  const url = new URL(request.url);
+  const key = (url.searchParams.get('key') ?? '').trim();
+
+  if (!key || !SAFE_ASSET_KEY_REGEX.test(key) || key.includes('..')) {
+    return NextResponse.json({ error: 'Invalid asset key' }, { status: 400 });
+  }
+
+  if (!isR2Configured()) {
+    return NextResponse.json(
+      { error: 'Cloudflare R2 storage is not configured' },
+      { status: 501 }
+    );
+  }
+
+  try {
+    const signedUrl = await createPresignedDownloadUrl({
+      key,
+      expiresIn: 900,
+    });
+    return NextResponse.redirect(signedUrl);
+  } catch (err) {
+    console.error('GET /api/uploads/asset failed:', err);
+    return NextResponse.json(
+      { error: 'Failed to load asset' },
+      { status: 500 }
+    );
+  }
+}

@@ -1305,8 +1305,8 @@ describe('server script runner (node:vm)', () => {
     expect(blockedIp.error).toMatch(/private or loopback/i);
   });
 
-  it('supports ctx.kv read/set/incr/delete/list with sync & await ergonomics and dryRun SQLite isolation', async () => {
-    const form = createForm({
+  it('supports ctx.kv read/set/incr/delete/list with await ergonomics and dryRun isolation', async () => {
+    const form = await createForm({
       title: 'KV Engine Isolation Form',
       description: '',
       blocks: [],
@@ -1315,20 +1315,20 @@ describe('server script runner (node:vm)', () => {
     });
 
     try {
-      kvSet(form.id, 'seats_left', 10);
+      await kvSet(form.id, 'seats_left', 10);
 
       const script = `
         async function onSubmit({ ctx }) {
           const before = await ctx.kv.get('seats_left');
-          const after = ctx.kv.incr('seats_left', -3);
-          ctx.kv.set('last_buyer', 'Ada');
-          const all = ctx.kv.list();
-          const removed = ctx.kv.delete('last_buyer');
+          const after = await ctx.kv.incr('seats_left', -3);
+          await ctx.kv.set('last_buyer', 'Ada');
+          const all = await ctx.kv.list();
+          const removed = await ctx.kv.delete('last_buyer');
           return { before, after, count: all.length, removed };
         }
       `;
 
-      // 1. dryRun: true reads from SQLite (10) but never mutates SQLite
+      // 1. dryRun: true reads from DB (10) but never mutates DB
       const dryRes = await runServerScriptAsync(
         script,
         { values: {}, formMeta: { ...SHOWCASE_META, id: form.id } },
@@ -1346,20 +1346,20 @@ describe('server script runner (node:vm)', () => {
         'set:last_buyer',
         'delete:last_buyer',
       ]);
-      // Real SQLite value is STILL 10!
-      expect(kvGet(form.id, 'seats_left')).toBe(10);
+      // Real DB value is STILL 10!
+      expect(await kvGet(form.id, 'seats_left')).toBe(10);
 
-      // 2. dryRun: false persists changes directly to SQLite
+      // 2. dryRun: false persists changes directly to DB
       const liveRes = await runServerScriptAsync(
         script,
         { values: {}, formMeta: { ...SHOWCASE_META, id: form.id } },
         { kvStore: createKvAdapter(form.id, { dryRun: false }) }
       );
       expect(liveRes.ok).toBe(true);
-      expect(kvGet(form.id, 'seats_left')).toBe(7);
-      expect(kvGet(form.id, 'last_buyer')).toBeUndefined();
+      expect(await kvGet(form.id, 'seats_left')).toBe(7);
+      expect(await kvGet(form.id, 'last_buyer')).toBeUndefined();
     } finally {
-      deleteForm(form.id);
+      await deleteForm(form.id);
     }
   });
 
@@ -1463,7 +1463,7 @@ describe('server script runner (node:vm)', () => {
     const kv = createInMemoryKvAdapter({ seats_left: 5 });
     const hydrated = await runBeforeLoadAsync(
       `async function onBeforeLoad({ formMeta, urlParams, ctx }) {
-        const left = ctx.kv.get('seats_left');
+        const left = await ctx.kv.get('seats_left');
         console.log('hydrating', formMeta.slug, left);
         return {
           initialValues: { seatsLeft: left, coupon: urlParams.promo || '' },
@@ -1487,5 +1487,70 @@ describe('server script runner (node:vm)', () => {
     expect(hydrated.meta).toEqual({ cohort: '2026', secretOk: true });
     expect(hydrated.logs).toHaveLength(1);
     expect(hydrated.logs[0]?.hook).toBe('onBeforeLoad');
+  });
+
+  it('passes frozen ctx.user into onBeforeLoad, actions, and onSubmit (or null when anonymous)', async () => {
+    const authUser = {
+      sub: 'auth0|ada123',
+      name: 'Ada Lovelace',
+      email: 'ada@scriptform.dev',
+      picture: 'https://example.com/ada.png',
+    };
+
+    const script = `
+      function onBeforeLoad({ ctx }) {
+        return { initialValues: { who: ctx.user ? ctx.user.email : 'anon' } };
+      }
+      const actions = {
+        whoami(_p, ctx) {
+          return { sub: ctx.user ? ctx.user.sub : null };
+        }
+      };
+      function onSubmit({ ctx }) {
+        return {
+          userEmail: ctx.user ? ctx.user.email : null,
+          frozen: ctx.user ? Object.isFrozen(ctx.user) : false,
+        };
+      }
+    `;
+
+    const beforeAuthed = await runBeforeLoadAsync(script, {
+      formMeta: SHOWCASE_META,
+      user: authUser,
+    });
+    expect(beforeAuthed.ok).toBe(true);
+    expect(beforeAuthed.initialValues).toEqual({ who: 'ada@scriptform.dev' });
+
+    const beforeAnon = await runBeforeLoadAsync(script, {
+      formMeta: SHOWCASE_META,
+      user: null,
+    });
+    expect(beforeAnon.initialValues).toEqual({ who: 'anon' });
+
+    const actionAuthed = await runServerActionAsync(script, {
+      action: 'whoami',
+      formMeta: SHOWCASE_META,
+      user: authUser,
+    });
+    expect(actionAuthed.ok).toBe(true);
+    expect(actionAuthed.data).toEqual({ sub: 'auth0|ada123' });
+
+    const submitAuthed = await runServerScriptAsync(script, {
+      values: {},
+      formMeta: SHOWCASE_META,
+      user: authUser,
+    });
+    expect(submitAuthed.ok).toBe(true);
+    expect(submitAuthed.output).toEqual({
+      userEmail: 'ada@scriptform.dev',
+      frozen: true,
+    });
+
+    const submitAnon = await runServerScriptAsync(script, {
+      values: {},
+      formMeta: SHOWCASE_META,
+    });
+    expect(submitAnon.ok).toBe(true);
+    expect(submitAnon.output).toEqual({ userEmail: null, frozen: false });
   });
 });

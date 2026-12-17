@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { deleteSubmission } from '@/db/queries';
+import { requireOwnedForm } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
@@ -9,9 +10,13 @@ type RouteContext = {
 
 export async function DELETE(_request: Request, context: RouteContext) {
   const { id, submissionId } = await context.params;
+  const ownership = await requireOwnedForm(id);
+  if (!ownership.ok) {
+    return ownership.response;
+  }
 
   try {
-    const deleted = deleteSubmission(id, submissionId);
+    const deleted = await deleteSubmission(id, submissionId);
     if (!deleted) {
       return NextResponse.json(
         { error: 'Submission not found' },
