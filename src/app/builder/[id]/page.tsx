@@ -38,7 +38,7 @@ export default async function BuilderPage({
     if (isAuth0Configured()) {
       redirect(`/auth/login?returnTo=${encodeURIComponent(`/builder/${id}`)}`);
     }
-    redirect('/');
+    redirect('/dashboard');
   }
 
   let form = await getFormById(id);

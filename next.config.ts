@@ -44,6 +44,10 @@ const nextConfig: NextConfig = {
         headers: [{ key: 'X-Frame-Options', value: 'SAMEORIGIN' }],
       },
       {
+        source: '/dashboard',
+        headers: [{ key: 'X-Frame-Options', value: 'SAMEORIGIN' }],
+      },
+      {
         source: '/builder/:path*',
         headers: [{ key: 'X-Frame-Options', value: 'SAMEORIGIN' }],
       },

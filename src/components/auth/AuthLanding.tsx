@@ -31,17 +31,29 @@ export function AuthLanding({ auth0Configured }: AuthLandingProps) {
           </span>
         </div>
 
-        <div className="flex items-center gap-3 text-[13px]">
+        <div className="flex items-center gap-4 text-[13px]">
+          <Link
+            href="/"
+            className="text-[#787774] transition-colors hover:text-[#37352F]"
+          >
+            Home
+          </Link>
+          <Link
+            href="/docs"
+            className="text-[#787774] transition-colors hover:text-[#37352F]"
+          >
+            Docs
+          </Link>
           <Link
             href="/f/event-ticket-vat-checkout"
-            className="inline-flex items-center gap-1 text-[#787774] transition-colors hover:text-[#37352F]"
+            className="hidden items-center gap-1 text-[#787774] transition-colors hover:text-[#37352F] sm:inline-flex"
           >
-            <span>Live demo form</span>
+            <span>Live demo</span>
             <ExternalLink className="h-3.5 w-3.5" />
           </Link>
           {auth0Configured && (
             <a
-              href="/auth/login"
+              href="/auth/login?returnTo=/dashboard"
               className="inline-flex h-8 items-center rounded-md bg-[#191919] px-3 text-[13px] font-medium text-white transition-colors hover:bg-[#2F2F2F]"
             >
               Sign in
@@ -75,7 +87,7 @@ export function AuthLanding({ auth0Configured }: AuthLandingProps) {
           {auth0Configured ? (
             <div className="space-y-3 rounded-lg border border-[#EBEBEA] bg-white p-6">
               <a
-                href="/auth/login"
+                href="/auth/login?returnTo=/dashboard"
                 className="flex h-10 w-full items-center justify-center gap-2 rounded-md bg-[#191919] px-4 text-[14px] font-medium text-white transition-colors hover:bg-[#2F2F2F]"
               >
                 <span>Sign in with Auth0</span>
@@ -83,7 +95,7 @@ export function AuthLanding({ auth0Configured }: AuthLandingProps) {
               </a>
 
               <a
-                href="/auth/login?screen_hint=signup"
+                href="/auth/login?screen_hint=signup&returnTo=/dashboard"
                 className="flex h-10 w-full items-center justify-center rounded-md border border-[#DFDFDE] bg-white px-4 text-[14px] font-medium text-[#37352F] transition-colors hover:bg-[#F7F7F5]"
               >
                 Create account

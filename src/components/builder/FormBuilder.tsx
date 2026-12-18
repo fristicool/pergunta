@@ -1017,7 +1017,7 @@ export function FormBuilder({
         {/* Left: Breadcrumb */}
         <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px]">
           <Link
-            href="/"
+            href="/dashboard"
             className="shrink-0 text-[#787774] transition-colors hover:text-[#37352F]"
           >
             My Forms

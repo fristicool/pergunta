@@ -1,10 +1,50 @@
 import type { Metadata } from 'next';
+import {
+  SITE_DESCRIPTION,
+  SITE_NAME,
+  SITE_TITLE_DEFAULT,
+  SITE_URL,
+} from '@/lib/site';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Pergunta — Programmable Form Builder',
-  description:
-    'Minimalist, Tally-inspired programmable form builder with live expressions, client hooks, URL prefill, and sandboxed server-side submission handlers.',
+  metadataBase: new URL(SITE_URL),
+  applicationName: SITE_NAME,
+  title: {
+    default: SITE_TITLE_DEFAULT,
+    template: '%s — Pergunta',
+  },
+  description: SITE_DESCRIPTION,
+  keywords: [
+    'programmable form builder',
+    'developer form builder',
+    'Tally alternative for developers',
+    'Typeform alternative',
+    'JavaScript form builder',
+    'sandboxed form scripts',
+    'HMAC signed webhooks',
+    'self-hosted form builder',
+    'form as code JSON schema',
+    'PostgreSQL form builder',
+    'Coolify form builder',
+    'EU VAT form validation',
+  ],
+  alternates: {
+    canonical: '/',
+  },
+  openGraph: {
+    type: 'website',
+    url: SITE_URL,
+    siteName: SITE_NAME,
+    title: SITE_TITLE_DEFAULT,
+    description: SITE_DESCRIPTION,
+    locale: 'en_US',
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: SITE_TITLE_DEFAULT,
+    description: SITE_DESCRIPTION,
+  },
 };
 
 export default function RootLayout({

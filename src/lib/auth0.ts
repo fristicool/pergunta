@@ -42,7 +42,7 @@ export function getAuth0Client(): Auth0Client | null {
       clientSecret: process.env.AUTH0_CLIENT_SECRET!.trim(),
       secret: process.env.AUTH0_SECRET!.trim(),
       appBaseUrl,
-      signInReturnToPath: '/',
+      signInReturnToPath: '/dashboard',
       authorizationParameters: {
         scope: 'openid profile email',
       },

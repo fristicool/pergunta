@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { getFormBySlug, getPublicFormBySlug } from '@/db/queries';
 import { getCurrentUser } from '@/lib/auth';
+import { SHOWCASE_PUBLIC_SLUGS } from '@/lib/site';
 import {
   createKvAdapter,
   runBeforeLoadAsync,
@@ -39,12 +40,25 @@ export async function generateMetadata({
   const form = await getPublicFormBySlug(slug);
   if (!form) {
     return {
-      title: 'Form Not Found — Pergunta',
+      title: 'Form Not Found',
+      robots: {
+        index: false,
+        follow: false,
+      },
     };
   }
+  const isPublicShowcase = SHOWCASE_PUBLIC_SLUGS.has(form.slug);
   return {
-    title: `${form.title} — Pergunta`,
+    title: form.title,
     description: form.description || undefined,
+    ...(isPublicShowcase
+      ? {
+          alternates: { canonical: `/f/${form.slug}` },
+          robots: { index: true, follow: true },
+        }
+      : {
+          robots: { index: false, follow: false },
+        }),
   };
 }
 
