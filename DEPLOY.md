@@ -44,12 +44,20 @@ In your Auth0 Dashboard → **Applications → Regular Web Application**:
 ---
 
 ## 4. Deploy the App Service on Coolify
-1. Click **+ New Resource → Application → Git Repository** and choose **Dockerfile** build pack.
-2. Set your domain (`https://forms.your-domain.com`) with HTTPS enabled.
-3. Configure **Healthcheck**:
+Coolify supports two build packs for Pergunta:
+
+- **Option A — Dockerfile build pack (recommended with a separate Coolify PostgreSQL database):**
+  1. Click **+ New Resource → Application → Git Repository** and choose **Dockerfile** build pack.
+  2. Set **Ports Exposes** to `3000` and set your domain (`https://forms.your-domain.com`) with HTTPS enabled.
+- **Option B — Docker Compose build pack (`docker-compose.yml`):**
+  1. `docker-compose.yml` bundles `app` + `postgres` using internal `expose` (`3000` and `5432`) with no host port bindings so it never conflicts with port `3000` on the host.
+  2. In Coolify, assign your domain with port `:3000` on the **`app`** service (`https://forms.your-domain.com:3000`) and set `APP_BASE_URL=https://forms.your-domain.com`.
+
+Configure healthcheck & environment variables in Coolify:
+1. Configure **Healthcheck**:
    - Path: `/api/health`
    - Expected HTTP Status: `200`
-4. Add **Environment Variables** in Coolify:
+2. Add **Environment Variables** in Coolify:
    ```env
    DATABASE_URL=postgres://...
    PERGUNTA_ENCRYPTION_KEY=<openssl rand -hex 32>
