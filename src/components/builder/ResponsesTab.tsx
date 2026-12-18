@@ -983,11 +983,11 @@ export function ResponsesTab({
                               </div>
                             </div>
 
-                            {/* Full X-ScriptForm-Signature */}
+                            {/* Full X-Pergunta-Signature */}
                             <div>
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#9B9A97]">
-                                  X-ScriptForm-Signature
+                                  X-Pergunta-Signature
                                 </span>
                                 <button
                                   type="button"

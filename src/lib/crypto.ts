@@ -6,7 +6,7 @@ const IV_BYTES = 12;
 const AUTH_TAG_BYTES = 16;
 
 function getRawEncryptionKey(): string {
-  return process.env.SCRIPTFORM_ENCRYPTION_KEY?.trim() ?? '';
+  return process.env.PERGUNTA_ENCRYPTION_KEY?.trim() ?? '';
 }
 
 export function isEncryptionConfigured(): boolean {
@@ -17,7 +17,7 @@ function deriveAesKey(): Buffer {
   const raw = getRawEncryptionKey();
   if (!raw) {
     throw new Error(
-      'SCRIPTFORM_ENCRYPTION_KEY is not configured; cannot decrypt encrypted secrets'
+      'PERGUNTA_ENCRYPTION_KEY is not configured; cannot decrypt encrypted secrets'
     );
   }
   return crypto.createHash('sha256').update(raw, 'utf8').digest();

@@ -22,7 +22,7 @@ export const SHOWCASE_BLOCKS: Block[] = [
     key: 'intro',
     type: 'paragraph',
     label:
-      'Register attendees for ScriptForm Conf 2026. Currently registering {{ (values.attendees || []).length }} attendee(s) at €100 + 21% VAT each.',
+      'Register attendees for Pergunta Conf 2026. Currently registering {{ (values.attendees || []).length }} attendee(s) at €100 + 21% VAT each.',
   },
   {
     id: 'blk-contact-name',
@@ -177,7 +177,7 @@ function onSubmit({ values, formMeta }) {
     attendeeCount +
     '|' +
     (values.vatNumber || '');
-  const referenceCode = 'SF-' + hash8(seed);
+  const referenceCode = 'PG-' + hash8(seed);
 
   console.log('[onSubmit] Confirmed booking', referenceCode, 'for', attendeeCount, 'attendee(s)');
 
@@ -1167,13 +1167,13 @@ export const FORM_TEMPLATES: FormTemplate[] = [
     highlights: [
       'Repeater + live computed VAT',
       'Conditional EU VAT validation',
-      'Hidden UTM prefill + SF-ref ID',
+      'Hidden UTM prefill + PG-ref ID',
     ],
     form: {
       slugPrefix: 'event-ticket-vat-checkout',
       title: 'Event Ticket & VAT Checkout',
       description:
-        'Register attendees for ScriptForm Conf 2026 with live computed VAT, repeatable attendee rows, conditional VAT validation, and deterministic booking confirmation.',
+        'Register attendees for Pergunta Conf 2026 with live computed VAT, repeatable attendee rows, conditional VAT validation, and deterministic booking confirmation.',
       blocks: SHOWCASE_BLOCKS,
       clientScript: SHOWCASE_CLIENT_SCRIPT,
       serverScript: SHOWCASE_SERVER_SCRIPT,

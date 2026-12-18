@@ -18,7 +18,7 @@ export const SHOWCASE_FIXTURES: ScriptFixture[] = [
     name: 'Valid EU VAT (2 attendees)',
     values: {
       contactName: 'Ada Lovelace',
-      email: 'ada@scriptform.dev',
+      email: 'ada@pergunta.dev',
       attendees: [
         { name: 'Ada Lovelace', dietary: 'None' },
         { name: 'Grace Hopper', dietary: 'Vegetarian' },
@@ -35,7 +35,7 @@ export const SHOWCASE_FIXTURES: ScriptFixture[] = [
     name: 'Invalid VAT (blocked)',
     values: {
       contactName: 'Alan Turing',
-      email: 'alan@scriptform.dev',
+      email: 'alan@pergunta.dev',
       attendees: [{ name: 'Alan Turing', dietary: 'None' }],
       needInvoice: true,
       vatNumber: 'INVALID-123',
@@ -60,7 +60,7 @@ export function buildShowcaseFormRow(): schema.NewFormRow {
     slug: SHOWCASE_FORM_SLUG,
     title: 'Event Ticket & VAT Checkout',
     description:
-      'Register attendees for ScriptForm Conf 2026 with live computed VAT, repeatable attendee rows, conditional VAT validation, and deterministic booking confirmation.',
+      'Register attendees for Pergunta Conf 2026 with live computed VAT, repeatable attendee rows, conditional VAT validation, and deterministic booking confirmation.',
     blocksJson: JSON.stringify(SHOWCASE_BLOCKS),
     clientScript: SHOWCASE_CLIENT_SCRIPT,
     serverScript: SHOWCASE_SERVER_SCRIPT,

@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'ScriptForm — Programmable Form Builder',
+  title: 'Pergunta — Programmable Form Builder',
   description:
     'Minimalist, Tally-inspired programmable form builder with live expressions, client hooks, URL prefill, and sandboxed server-side submission handlers.',
 };

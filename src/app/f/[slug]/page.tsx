@@ -39,11 +39,11 @@ export async function generateMetadata({
   const form = await getPublicFormBySlug(slug);
   if (!form) {
     return {
-      title: 'Form Not Found — ScriptForm',
+      title: 'Form Not Found — Pergunta',
     };
   }
   return {
-    title: `${form.title} — ScriptForm`,
+    title: `${form.title} — Pergunta`,
     description: form.description || undefined,
   };
 }

@@ -23,14 +23,14 @@ export interface RateLimitResult {
 const MAX_STORE_ENTRIES = 10_000;
 
 const globalForRateLimit = globalThis as typeof globalThis & {
-  __scriptformRateLimitStore?: Map<string, RateLimitBucketEntry>;
+  __perguntaRateLimitStore?: Map<string, RateLimitBucketEntry>;
 };
 
 function getStore(): Map<string, RateLimitBucketEntry> {
-  if (!globalForRateLimit.__scriptformRateLimitStore) {
-    globalForRateLimit.__scriptformRateLimitStore = new Map();
+  if (!globalForRateLimit.__perguntaRateLimitStore) {
+    globalForRateLimit.__perguntaRateLimitStore = new Map();
   }
-  return globalForRateLimit.__scriptformRateLimitStore;
+  return globalForRateLimit.__perguntaRateLimitStore;
 }
 
 export function clearRateLimitStore(): void {

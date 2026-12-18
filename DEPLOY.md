@@ -1,6 +1,6 @@
-# Deploying ScriptForm on Coolify + PostgreSQL + Cloudflare R2
+# Deploying Pergunta on Coolify + PostgreSQL + Cloudflare R2
 
-ScriptForm runs with zero native SQLite dependencies, a standalone Next.js 16 production container (`Dockerfile`), decoupled PostgreSQL (`pg`), AES-256-GCM encrypted server secrets, and direct-to-R2 presigned uploads.
+Pergunta runs with zero native SQLite dependencies, a standalone Next.js 16 production container (`Dockerfile`), decoupled PostgreSQL (`pg`), AES-256-GCM encrypted server secrets, and direct-to-R2 presigned uploads.
 
 ---
 
@@ -13,7 +13,7 @@ ScriptForm runs with zero native SQLite dependencies, a standalone Next.js 16 pr
 ---
 
 ## 2. Create a Cloudflare R2 Bucket & CORS Policy
-1. In Cloudflare Dashboard → **R2 Object Storage**, create a bucket (e.g. `scriptform-uploads`).
+1. In Cloudflare Dashboard → **R2 Object Storage**, create a bucket (e.g. `pergunta-uploads`).
 2. Create an **R2 API Token** with **Object Read & Write** permissions scoped to that bucket and copy:
    - `R2_ACCOUNT_ID`
    - `R2_ACCESS_KEY_ID`
@@ -52,7 +52,7 @@ In your Auth0 Dashboard → **Applications → Regular Web Application**:
 4. Add **Environment Variables** in Coolify:
    ```env
    DATABASE_URL=postgres://...
-   SCRIPTFORM_ENCRYPTION_KEY=<openssl rand -hex 32>
+   PERGUNTA_ENCRYPTION_KEY=<openssl rand -hex 32>
 
    APP_BASE_URL=https://forms.your-domain.com
    AUTH0_DOMAIN=your-tenant.us.auth0.com
@@ -63,7 +63,7 @@ In your Auth0 Dashboard → **Applications → Regular Web Application**:
    R2_ACCOUNT_ID=...
    R2_ACCESS_KEY_ID=...
    R2_SECRET_ACCESS_KEY=...
-   R2_BUCKET_NAME=scriptform-uploads
+   R2_BUCKET_NAME=pergunta-uploads
    ```
 5. Click **Deploy**. Check `https://forms.your-domain.com/api/health` — you should see:
    ```json

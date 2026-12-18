@@ -3,15 +3,15 @@ services:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: scriptform
-      POSTGRES_PASSWORD: scriptform_dev_password
-      POSTGRES_DB: scriptform
+      POSTGRES_USER: pergunta
+      POSTGRES_PASSWORD: pergunta_dev_password
+      POSTGRES_DB: pergunta
     ports:
       - '5432:5432'
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U scriptform -d scriptform']
+      test: ['CMD-SHELL', 'pg_isready -U pergunta -d pergunta']
       interval: 5s
       timeout: 5s
       retries: 10
@@ -27,13 +27,13 @@ services:
     ports:
       - '3000:3000'
     environment:
-      DATABASE_URL: postgres://scriptform:scriptform_dev_password@postgres:5432/scriptform
+      DATABASE_URL: postgres://pergunta:pergunta_dev_password@postgres:5432/pergunta
       APP_BASE_URL: http://localhost:3000
       AUTH0_DOMAIN: ${AUTH0_DOMAIN:-}
       AUTH0_CLIENT_ID: ${AUTH0_CLIENT_ID:-}
       AUTH0_CLIENT_SECRET: ${AUTH0_CLIENT_SECRET:-}
       AUTH0_SECRET: ${AUTH0_SECRET:-}
-      SCRIPTFORM_ENCRYPTION_KEY: ${SCRIPTFORM_ENCRYPTION_KEY:-}
+      PERGUNTA_ENCRYPTION_KEY: ${PERGUNTA_ENCRYPTION_KEY:-}
       R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
       R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
       R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}

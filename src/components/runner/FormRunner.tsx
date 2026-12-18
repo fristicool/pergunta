@@ -35,6 +35,7 @@ import {
   type ClientProgressState,
 } from '@/lib/engine';
 import { applyUrlPrefill } from '@/lib/prefill';
+import { uploadFormFile } from '@/lib/upload-client';
 import {
   DEFAULT_ACCENT_COLOR,
   DEFAULT_SUBMIT_LABEL,
@@ -120,7 +121,7 @@ function isInputBlock(block: Block): boolean {
 }
 
 function getDraftStorageKey(slug: string): string {
-  return `scriptform:draft:${slug}`;
+  return `pergunta:draft:${slug}`;
 }
 
 function readStoredDraft(slug: string): Record<string, unknown> | null {
@@ -2363,45 +2364,19 @@ export function FormRunner({
           sigVal.startsWith('data:image/')
         ) {
           const blob = await (await fetch(sigVal)).blob();
-          const presignRes = await fetch(
-            `/api/forms/${form.id}/uploads/presign`,
-            {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                blockKey: blk.key,
-                filename: `${blk.key}-signature.png`,
-                contentType: blob.type || 'image/png',
-                size: blob.size,
-              }),
-            }
+          const uploadedSig = await uploadFormFile(
+            form.id,
+            blk.key,
+            blob,
+            `${blk.key}-signature.png`
           );
-          if (presignRes.ok) {
-            const presignData = (await presignRes.json().catch(() => null)) as {
-              mode?: string;
-              uploadUrl?: string;
-              key?: string;
-            } | null;
-            if (
-              presignData?.mode === 'r2' &&
-              presignData.uploadUrl &&
-              presignData.key
-            ) {
-              const putRes = await fetch(presignData.uploadUrl, {
-                method: 'PUT',
-                headers: { 'Content-Type': blob.type || 'image/png' },
-                body: blob,
-              });
-              if (!putRes.ok) {
-                throw new Error('Failed to upload signature to cloud storage.');
-              }
-              submitValues[blk.key] = {
-                name: `${blk.key}-signature.png`,
-                size: blob.size,
-                type: blob.type || 'image/png',
-                key: presignData.key,
-              };
-            }
+          if (uploadedSig.mode === 'r2') {
+            submitValues[blk.key] = {
+              name: uploadedSig.name,
+              size: uploadedSig.size,
+              type: uploadedSig.type,
+              key: uploadedSig.key,
+            };
           }
         }
       }

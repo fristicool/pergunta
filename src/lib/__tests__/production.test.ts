@@ -9,6 +9,7 @@ import {
 import {
   buildAssetObjectKey,
   buildSubmissionObjectKey,
+  resolveR2Endpoint,
   sanitizeFilename,
   validateUploadConstraints,
 } from '@/lib/r2';
@@ -21,24 +22,24 @@ import {
 import type { Block } from '@/lib/types';
 
 describe('Production security & storage helpers', () => {
-  const originalKey = process.env.SCRIPTFORM_ENCRYPTION_KEY;
+  const originalKey = process.env.PERGUNTA_ENCRYPTION_KEY;
 
   afterEach(() => {
     if (originalKey === undefined) {
-      delete process.env.SCRIPTFORM_ENCRYPTION_KEY;
+      delete process.env.PERGUNTA_ENCRYPTION_KEY;
     } else {
-      process.env.SCRIPTFORM_ENCRYPTION_KEY = originalKey;
+      process.env.PERGUNTA_ENCRYPTION_KEY = originalKey;
     }
     clearRateLimitStore();
   });
 
   it('encrypts and decrypts secrets with AES-256-GCM and supports legacy plaintext fallback', () => {
-    delete process.env.SCRIPTFORM_ENCRYPTION_KEY;
+    delete process.env.PERGUNTA_ENCRYPTION_KEY;
     expect(isEncryptionConfigured()).toBe(false);
     expect(encryptString('plain-secret')).toBe('plain-secret');
     expect(decryptString('plain-secret')).toBe('plain-secret');
 
-    process.env.SCRIPTFORM_ENCRYPTION_KEY =
+    process.env.PERGUNTA_ENCRYPTION_KEY =
       '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
     expect(isEncryptionConfigured()).toBe(true);
 
@@ -61,7 +62,7 @@ describe('Production security & storage helpers', () => {
       secrets: { SLACK_URL: 'https://hooks.slack.com/services/T/B/X' },
     });
 
-    process.env.SCRIPTFORM_ENCRYPTION_KEY = 'wrong-key';
+    process.env.PERGUNTA_ENCRYPTION_KEY = 'wrong-key';
     expect(() => decryptString(enc1)).toThrow();
   });
 
@@ -158,5 +159,23 @@ describe('Production security & storage helpers', () => {
         size: 10,
       })
     ).toMatchObject({ ok: false, status: 400 });
+  });
+
+  it('normalizes R2 account IDs and explicit endpoints', () => {
+    expect(resolveR2Endpoint('abc123')).toBe(
+      'https://abc123.r2.cloudflarestorage.com'
+    );
+    expect(
+      resolveR2Endpoint('https://abc123.r2.cloudflarestorage.com/')
+    ).toBe('https://abc123.r2.cloudflarestorage.com');
+    expect(
+      resolveR2Endpoint('https://abc123.eu.r2.cloudflarestorage.com/bucket')
+    ).toBe('https://abc123.eu.r2.cloudflarestorage.com');
+    expect(resolveR2Endpoint('abc123.r2.cloudflarestorage.com')).toBe(
+      'https://abc123.r2.cloudflarestorage.com'
+    );
+    expect(
+      resolveR2Endpoint('abc123', 'https://custom-r2.example.com/')
+    ).toBe('https://custom-r2.example.com');
   });
 });

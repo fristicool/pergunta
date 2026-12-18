@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { interpolateText } from '@/lib/engine';
 import { renderSafeMarkdown } from '@/lib/markdown';
+import { uploadFormFile } from '@/lib/upload-client';
 import {
   normalizeOptions,
   type Block,
@@ -593,50 +594,17 @@ function FileUploadField({
     const contentType = file.type || 'application/octet-stream';
     setIsUploading(true);
     try {
-      const presignRes = await fetch(`/api/forms/${formId}/uploads/presign`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          blockKey: block.key,
-          filename: file.name,
-          contentType,
-          size: file.size,
-        }),
-      });
-
-      const presignData = (await presignRes.json().catch(() => null)) as {
-        mode?: string;
-        uploadUrl?: string;
-        key?: string;
-        error?: string;
-      } | null;
-
-      if (!presignRes.ok) {
-        throw new Error(presignData?.error || 'Could not prepare upload');
-      }
-
-      if (
-        presignData?.mode === 'r2' &&
-        presignData.uploadUrl &&
-        presignData.key
-      ) {
-        const putRes = await fetch(presignData.uploadUrl, {
-          method: 'PUT',
-          headers: { 'Content-Type': contentType },
-          body: file,
-        });
-        if (!putRes.ok) {
-          throw new Error(`Cloud upload failed (HTTP ${putRes.status})`);
-        }
+      const result = await uploadFormFile(formId, block.key, file);
+      if (result.mode === 'r2') {
         if (contentType.startsWith('image/')) {
           if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
           setLocalPreviewUrl(URL.createObjectURL(file));
         }
         const uploaded: UploadedFileValue = {
-          name: file.name,
-          size: file.size,
-          type: contentType,
-          key: presignData.key,
+          name: result.name,
+          size: result.size,
+          type: result.type,
+          key: result.key,
         };
         onChange(uploaded);
         onBlur?.(uploaded);

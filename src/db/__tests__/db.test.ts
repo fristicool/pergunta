@@ -282,8 +282,8 @@ describe('Database seeding, schemas, migrations, and queries', () => {
   });
 
   it('persists fixtures and scriptConfig (with encrypted secrets), strips secrets in getPublicFormBySlug & formJsonSchema, and snapshots script revisions', async () => {
-    const prevEncKey = process.env.SCRIPTFORM_ENCRYPTION_KEY;
-    process.env.SCRIPTFORM_ENCRYPTION_KEY = 'test-db-encryption-key-32-bytes!';
+    const prevEncKey = process.env.PERGUNTA_ENCRYPTION_KEY;
+    process.env.PERGUNTA_ENCRYPTION_KEY = 'test-db-encryption-key-32-bytes!';
 
     const created = await createForm({
       title: 'Revision & Secrets Form',
@@ -350,9 +350,9 @@ describe('Database seeding, schemas, migrations, and queries', () => {
       await deleteForm(created.id);
       expect(await listScriptRevisions(created.id)).toHaveLength(0);
       if (prevEncKey === undefined) {
-        delete process.env.SCRIPTFORM_ENCRYPTION_KEY;
+        delete process.env.PERGUNTA_ENCRYPTION_KEY;
       } else {
-        process.env.SCRIPTFORM_ENCRYPTION_KEY = prevEncKey;
+        process.env.PERGUNTA_ENCRYPTION_KEY = prevEncKey;
       }
     }
   });

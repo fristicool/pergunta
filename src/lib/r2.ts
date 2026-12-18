@@ -13,12 +13,41 @@ const PRESIGN_PUT_TTL_SECONDS = 300; // 5 minutes
 const PRESIGN_GET_TTL_SECONDS = 300; // 5 minutes
 
 const globalForR2 = globalThis as typeof globalThis & {
-  __scriptformR2Client?: S3Client;
+  __perguntaR2Client?: S3Client;
+  __perguntaR2Fingerprint?: string;
 };
+
+export function resolveR2Endpoint(
+  accountId: string,
+  explicitEndpoint?: string
+): string {
+  const custom = explicitEndpoint?.trim() ?? '';
+  if (custom) {
+    const withScheme = /^https?:\/\//i.test(custom)
+      ? custom
+      : `https://${custom}`;
+    return withScheme.replace(/\/+$/, '');
+  }
+
+  const trimmed = accountId.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    const parsed = new URL(trimmed);
+    return parsed.origin;
+  }
+
+  if (trimmed.toLowerCase().includes('.r2.cloudflarestorage.com')) {
+    const host = trimmed.replace(/\/.*$/, '');
+    return `https://${host}`;
+  }
+
+  const normalizedId = trimmed.replace(/\/+$/, '');
+  return `https://${normalizedId}.r2.cloudflarestorage.com`;
+}
 
 function getR2Env() {
   return {
     accountId: process.env.R2_ACCOUNT_ID?.trim() ?? '',
+    endpoint: process.env.R2_ENDPOINT?.trim() ?? '',
     accessKeyId: process.env.R2_ACCESS_KEY_ID?.trim() ?? '',
     secretAccessKey: process.env.R2_SECRET_ACCESS_KEY?.trim() ?? '',
     bucketName: process.env.R2_BUCKET_NAME?.trim() ?? '',
@@ -30,7 +59,7 @@ function getR2Env() {
 export function isR2Configured(): boolean {
   const env = getR2Env();
   return (
-    env.accountId.length > 0 &&
+    (env.accountId.length > 0 || env.endpoint.length > 0) &&
     env.accessKeyId.length > 0 &&
     env.secretAccessKey.length > 0 &&
     env.bucketName.length > 0
@@ -42,19 +71,28 @@ function getR2Client(): S3Client {
     throw new Error('Cloudflare R2 storage is not configured');
   }
 
-  if (!globalForR2.__scriptformR2Client) {
-    const env = getR2Env();
-    globalForR2.__scriptformR2Client = new S3Client({
+  const env = getR2Env();
+  const endpoint = resolveR2Endpoint(env.accountId, env.endpoint);
+  const fingerprint = `${endpoint}|${env.accessKeyId}|${env.secretAccessKey}`;
+
+  if (
+    !globalForR2.__perguntaR2Client ||
+    globalForR2.__perguntaR2Fingerprint !== fingerprint
+  ) {
+    globalForR2.__perguntaR2Client = new S3Client({
       region: 'auto',
-      endpoint: `https://${env.accountId}.r2.cloudflarestorage.com`,
+      endpoint,
       credentials: {
         accessKeyId: env.accessKeyId,
         secretAccessKey: env.secretAccessKey,
       },
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
     });
+    globalForR2.__perguntaR2Fingerprint = fingerprint;
   }
 
-  return globalForR2.__scriptformR2Client;
+  return globalForR2.__perguntaR2Client;
 }
 
 export function sanitizeFilename(rawName: string): string {
@@ -183,6 +221,27 @@ export function resolvePublicAssetUrl(key: string): string {
     return `${publicBaseUrl}/${key}`;
   }
   return `/api/uploads/asset?key=${encodeURIComponent(key)}`;
+}
+
+export async function uploadObjectBuffer(input: {
+  key: string;
+  body: Buffer | Uint8Array;
+  contentType: string;
+}): Promise<{ key: string }> {
+  const client = getR2Client();
+  const { bucketName } = getR2Env();
+
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucketName,
+      Key: input.key,
+      Body: input.body,
+      ContentType: input.contentType || 'application/octet-stream',
+      ContentLength: input.body.byteLength,
+    })
+  );
+
+  return { key: input.key };
 }
 
 export async function createPresignedUploadUrl(input: {

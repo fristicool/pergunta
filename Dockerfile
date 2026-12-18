@@ -12,7 +12,7 @@ FROM base AS builder
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN mkdir -p public
-ENV SCRIPTFORM_PGLITE_DIR=:memory:
+ENV PERGUNTA_PGLITE_DIR=:memory:
 RUN npm run build
 
 FROM base AS runner

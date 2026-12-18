@@ -474,7 +474,7 @@ const actions = {
       'Dispatch an HMAC-SHA256 signed webhook with automatic retries and persistent delivery logs.',
     code: `async function onSubmit({ values, formMeta, ctx }) {
   const delivery = await ctx.webhook(
-    'https://hooks.example.com/scriptform',
+    'https://hooks.example.com/pergunta',
     {
       event: 'form.submitted',
       formSlug: formMeta.slug,

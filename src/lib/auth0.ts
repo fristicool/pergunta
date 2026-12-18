@@ -1,7 +1,7 @@
 import { Auth0Client } from '@auth0/nextjs-auth0/server';
 
 const globalForAuth0 = globalThis as typeof globalThis & {
-  __scriptformAuth0?: Auth0Client;
+  __perguntaAuth0?: Auth0Client;
 };
 
 function normalizeAuth0Domain(raw?: string): string {
@@ -31,12 +31,12 @@ export function getAuth0Client(): Auth0Client | null {
     return null;
   }
 
-  if (!globalForAuth0.__scriptformAuth0) {
+  if (!globalForAuth0.__perguntaAuth0) {
     const domain = normalizeAuth0Domain(process.env.AUTH0_DOMAIN);
     const appBaseUrl =
       process.env.APP_BASE_URL?.trim() || 'http://localhost:3000';
 
-    globalForAuth0.__scriptformAuth0 = new Auth0Client({
+    globalForAuth0.__perguntaAuth0 = new Auth0Client({
       domain,
       clientId: process.env.AUTH0_CLIENT_ID!.trim(),
       clientSecret: process.env.AUTH0_CLIENT_SECRET!.trim(),
@@ -49,5 +49,5 @@ export function getAuth0Client(): Auth0Client | null {
     });
   }
 
-  return globalForAuth0.__scriptformAuth0;
+  return globalForAuth0.__perguntaAuth0;
 }

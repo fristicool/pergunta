@@ -23,7 +23,7 @@ interface DbSingleton {
 }
 
 const globalForDb = globalThis as typeof globalThis & {
-  __scriptformPgDb?: DbSingleton;
+  __perguntaPgDb?: DbSingleton;
 };
 
 export const POSTGRES_SCHEMA_SQL = `
@@ -115,7 +115,7 @@ export function getDbMode(): DbMode {
 function resolvePgliteTarget(): string {
   const isTest =
     process.env.VITEST === 'true' || process.env.NODE_ENV === 'test';
-  const configured = process.env.SCRIPTFORM_PGLITE_DIR?.trim();
+  const configured = process.env.PERGUNTA_PGLITE_DIR?.trim();
 
   if (configured === ':memory:' || configured === 'memory://') {
     return 'memory://';
@@ -145,8 +145,8 @@ function shouldUsePostgresSsl(connectionString: string): boolean {
 }
 
 function getOrCreateSingleton(): DbSingleton {
-  if (globalForDb.__scriptformPgDb) {
-    return globalForDb.__scriptformPgDb;
+  if (globalForDb.__perguntaPgDb) {
+    return globalForDb.__perguntaPgDb;
   }
 
   const databaseUrl = process.env.DATABASE_URL?.trim();
@@ -171,7 +171,7 @@ function getOrCreateSingleton(): DbSingleton {
       seedPromise: null,
       seeded: false,
     };
-    globalForDb.__scriptformPgDb = singleton;
+    globalForDb.__perguntaPgDb = singleton;
     return singleton;
   }
 
@@ -186,7 +186,7 @@ function getOrCreateSingleton(): DbSingleton {
     seedPromise: null,
     seeded: false,
   };
-  globalForDb.__scriptformPgDb = singleton;
+  globalForDb.__perguntaPgDb = singleton;
   return singleton;
 }
 

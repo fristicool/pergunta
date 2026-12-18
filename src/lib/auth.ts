@@ -6,7 +6,7 @@ import { getAuth0Client, isAuth0Configured } from './auth0';
 export type AuthUser = PublicAuthUser;
 
 const globalForTestAuth = globalThis as typeof globalThis & {
-  __scriptformTestAuthUser?: AuthUser | null;
+  __perguntaTestAuthUser?: AuthUser | null;
 };
 
 function isTestRuntime(): boolean {
@@ -22,9 +22,9 @@ export function setTestAuthSession(user: AuthUser | null | undefined): void {
     throw new Error('setTestAuthSession is only available in test environments');
   }
   if (user === undefined) {
-    delete globalForTestAuth.__scriptformTestAuthUser;
+    delete globalForTestAuth.__perguntaTestAuthUser;
   } else {
-    globalForTestAuth.__scriptformTestAuthUser = user;
+    globalForTestAuth.__perguntaTestAuthUser = user;
   }
 }
 
@@ -33,10 +33,10 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
     isTestRuntime() &&
     Object.prototype.hasOwnProperty.call(
       globalForTestAuth,
-      '__scriptformTestAuthUser'
+      '__perguntaTestAuthUser'
     )
   ) {
-    return globalForTestAuth.__scriptformTestAuthUser ?? null;
+    return globalForTestAuth.__perguntaTestAuthUser ?? null;
   }
 
   if (!isAuth0Configured()) {

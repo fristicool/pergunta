@@ -23,11 +23,11 @@ export function AuthLanding({ auth0Configured }: AuthLandingProps) {
               strokeLinecap="round"
               strokeLinejoin="round"
             >
-              <path d="M11 4.5C11 3.67 9.88 3 8.2 3C6.43 3 5.25 3.74 5.25 4.85C5.25 6.08 6.42 6.55 8.15 7.02C9.88 7.49 11 8.05 11 9.4C11 10.67 9.75 11.5 7.9 11.5C6.15 11.5 5 10.72 5 9.8" />
+              <path d="M5.5 12.5V3.5H9C10.52 3.5 11.5 4.4 11.5 5.85C11.5 7.3 10.52 8.2 9 8.2H5.5" />
             </svg>
           </span>
           <span className="text-sm font-semibold tracking-[-0.01em] text-[#37352F]">
-            ScriptForm
+            Pergunta
           </span>
         </div>
 
@@ -62,7 +62,7 @@ export function AuthLanding({ auth0Configured }: AuthLandingProps) {
             </div>
             <h1 className="text-[28px] font-bold tracking-[-0.03em] text-[#37352F]">
               {auth0Configured
-                ? 'Sign in to ScriptForm'
+                ? 'Sign in to Pergunta'
                 : 'Connect Auth0 to continue'}
             </h1>
             <p className="mt-2 text-[14px] leading-relaxed text-[#787774]">

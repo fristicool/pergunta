@@ -177,7 +177,7 @@ describe('expression engine', () => {
       });
       expect(introResult.errors).toEqual([]);
       expect(introResult.text).toBe(
-        'Register attendees for ScriptForm Conf 2026. Currently registering 2 attendee(s) at €100 + 21% VAT each.'
+        'Register attendees for Pergunta Conf 2026. Currently registering 2 attendee(s) at €100 + 21% VAT each.'
       );
 
       const totalEmpty = interpolateText(totalBlock!.placeholder!, {});
@@ -901,7 +901,7 @@ describe('server script runner (node:vm)', () => {
       vatNumber: 'BE0123456789',
       event: 'Event Ticket & VAT Checkout',
     });
-    expect(first.output?.referenceCode).toMatch(/^SF-[0-9A-F]{8}$/);
+    expect(first.output?.referenceCode).toMatch(/^PG-[0-9A-F]{8}$/);
     expect(first.output?.referenceCode).toBe(second.output?.referenceCode);
     expect(first.logs).toHaveLength(1);
     expect(first.logs[0]).toMatchObject({
@@ -1060,7 +1060,7 @@ describe('server script runner (node:vm)', () => {
     const res = await runServerScriptAsync(
       script,
       {
-        values: { email: 'ada@scriptform.dev' },
+        values: { email: 'ada@pergunta.dev' },
         formMeta: SHOWCASE_META,
         scriptConfig: {
           allowedDomains: ['*.acme.example'],
@@ -1418,9 +1418,9 @@ describe('server script runner (node:vm)', () => {
       .createHmac('sha256', secret)
       .update(lastBody)
       .digest('hex')}`;
-    expect(lastHeaders['X-ScriptForm-Signature']).toBe(expectedSig);
-    expect(lastHeaders['X-ScriptForm-Event']).toBe('form.submitted');
-    expect(lastHeaders['X-ScriptForm-Timestamp']).toMatch(/^\d+$/);
+    expect(lastHeaders['X-Pergunta-Signature']).toBe(expectedSig);
+    expect(lastHeaders['X-Pergunta-Event']).toBe('form.submitted');
+    expect(lastHeaders['X-Pergunta-Timestamp']).toMatch(/^\d+$/);
     expect(computeWebhookSignature(lastBody, secret)).toBe(expectedSig);
     expect(res.webhookDeliveries).toHaveLength(1);
     expect(res.webhookDeliveries?.[0]).toMatchObject({
@@ -1493,7 +1493,7 @@ describe('server script runner (node:vm)', () => {
     const authUser = {
       sub: 'auth0|ada123',
       name: 'Ada Lovelace',
-      email: 'ada@scriptform.dev',
+      email: 'ada@pergunta.dev',
       picture: 'https://example.com/ada.png',
     };
 
@@ -1519,7 +1519,7 @@ describe('server script runner (node:vm)', () => {
       user: authUser,
     });
     expect(beforeAuthed.ok).toBe(true);
-    expect(beforeAuthed.initialValues).toEqual({ who: 'ada@scriptform.dev' });
+    expect(beforeAuthed.initialValues).toEqual({ who: 'ada@pergunta.dev' });
 
     const beforeAnon = await runBeforeLoadAsync(script, {
       formMeta: SHOWCASE_META,
@@ -1542,7 +1542,7 @@ describe('server script runner (node:vm)', () => {
     });
     expect(submitAuthed.ok).toBe(true);
     expect(submitAuthed.output).toEqual({
-      userEmail: 'ada@scriptform.dev',
+      userEmail: 'ada@pergunta.dev',
       frozen: true,
     });
 

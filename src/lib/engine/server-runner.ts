@@ -542,9 +542,9 @@ export async function deliverSignedWebhook(
     const headers: Record<string, string> = {
       ...customHeaders,
       'Content-Type': 'application/json',
-      'X-ScriptForm-Signature': signature,
-      'X-ScriptForm-Timestamp': timestamp,
-      'X-ScriptForm-Event': 'form.submitted',
+      'X-Pergunta-Signature': signature,
+      'X-Pergunta-Timestamp': timestamp,
+      'X-Pergunta-Event': 'form.submitted',
     };
 
     const controller = new AbortController();

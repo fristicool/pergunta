@@ -19,10 +19,12 @@ import {
 } from '@/app/api/forms/[id]/kv/route';
 import { GET as listRevisionsRoute } from '@/app/api/forms/[id]/revisions/route';
 import { DELETE as deleteSubmissionRoute } from '@/app/api/forms/[id]/submissions/[submissionId]/route';
+import { POST as directFormUploadRoute } from '@/app/api/forms/[id]/uploads/direct/route';
 import { POST as presignUploadRoute } from '@/app/api/forms/[id]/uploads/presign/route';
 import { GET as getBySlugRoute } from '@/app/api/forms/by-slug/[slug]/route';
 import { POST as submitFormRoute } from '@/app/api/forms/[id]/submit/route';
 import { GET as healthRoute } from '@/app/api/health/route';
+import { POST as directAssetUploadRoute } from '@/app/api/uploads/direct/route';
 import { SHOWCASE_FORM_SLUG } from '@/db/seed';
 
 function makeJsonRequest(url: string, method: string, body?: unknown): Request {
@@ -36,7 +38,7 @@ function makeJsonRequest(url: string, method: string, body?: unknown): Request {
 describe('REST API routes (/api/forms/**)', () => {
   const OWNER_USER = {
     sub: 'auth0|test-owner',
-    email: 'owner@scriptform.dev',
+    email: 'owner@pergunta.dev',
     name: 'Test Owner',
   };
 
@@ -1008,7 +1010,7 @@ describe('REST API routes (/api/forms/**)', () => {
       // 3. Different authenticated user gets 403 on owner's form
       setTestAuthSession({
         sub: 'auth0|other-user',
-        email: 'other@scriptform.dev',
+        email: 'other@pergunta.dev',
         name: 'Other User',
       });
 
@@ -1071,7 +1073,7 @@ describe('REST API routes (/api/forms/**)', () => {
       expect(authedPublicAction.status).toBe(200);
       expect((await authedPublicAction.json()).actionResult.data).toEqual({
         pong: true,
-        viewer: 'other@scriptform.dev',
+        viewer: 'other@pergunta.dev',
       });
     } finally {
       setTestAuthSession(OWNER_USER);
@@ -1162,6 +1164,148 @@ describe('REST API routes (/api/forms/**)', () => {
         { params: Promise.resolve({ id: form.id }) }
       );
       expect(tooLarge.status).toBe(413);
+    } finally {
+      setTestAuthSession(OWNER_USER);
+      await deleteFormRoute(
+        new Request(`http://localhost/api/forms/${form.id}`, {
+          method: 'DELETE',
+        }),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+    }
+  });
+
+  it('handles same-origin direct upload routes with auth, validation, and inline fallback', async () => {
+    const createRes = await createFormRoute(
+      makeJsonRequest('http://localhost/api/forms', 'POST', {
+        title: 'Direct Upload Test',
+        blocks: [
+          {
+            id: 'b-file',
+            key: 'attachment',
+            type: 'file',
+            label: 'Attachment',
+            accept: '.pdf,image/*',
+            maxFileSizeMb: 1,
+          },
+        ],
+      })
+    );
+    expect(createRes.status).toBe(201);
+    const { form } = await createRes.json();
+
+    try {
+      // Unauthenticated builder direct upload rejected with 401
+      setTestAuthSession(null);
+      const unauthFd = new FormData();
+      unauthFd.append('formId', form.id);
+      unauthFd.append('kind', 'image');
+      unauthFd.append(
+        'file',
+        new File([new Uint8Array([1, 2, 3])], 'banner.png', {
+          type: 'image/png',
+        })
+      );
+      const unauthRes = await directAssetUploadRoute(
+        new Request('http://localhost/api/uploads/direct', {
+          method: 'POST',
+          body: unauthFd,
+        })
+      );
+      expect(unauthRes.status).toBe(401);
+
+      // Authenticated owner: non-image rejected with 400
+      setTestAuthSession(OWNER_USER);
+      const badAssetFd = new FormData();
+      badAssetFd.append('formId', form.id);
+      badAssetFd.append('kind', 'cover');
+      badAssetFd.append(
+        'file',
+        new File([new Uint8Array([1, 2, 3])], 'notes.txt', {
+          type: 'text/plain',
+        })
+      );
+      const badAssetRes = await directAssetUploadRoute(
+        new Request('http://localhost/api/uploads/direct', {
+          method: 'POST',
+          body: badAssetFd,
+        })
+      );
+      expect(badAssetRes.status).toBe(400);
+
+      // Authenticated owner: valid image returns 501 when R2 env vars are unset
+      const okAssetFd = new FormData();
+      okAssetFd.append('formId', form.id);
+      okAssetFd.append('kind', 'cover');
+      okAssetFd.append(
+        'file',
+        new File([new Uint8Array([137, 80, 78, 71])], 'cover.png', {
+          type: 'image/png',
+        })
+      );
+      const noR2Res = await directAssetUploadRoute(
+        new Request('http://localhost/api/uploads/direct', {
+          method: 'POST',
+          body: okAssetFd,
+        })
+      );
+      expect(noR2Res.status).toBe(501);
+
+      // Respondent direct upload falls back to inline when R2 is unconfigured
+      setTestAuthSession(null);
+      const okFormFd = new FormData();
+      okFormFd.append('blockKey', 'attachment');
+      okFormFd.append(
+        'file',
+        new File([new Uint8Array([37, 80, 68, 70])], 'brief.pdf', {
+          type: 'application/pdf',
+        })
+      );
+      const okFormRes = await directFormUploadRoute(
+        new Request(`http://localhost/api/forms/${form.id}/uploads/direct`, {
+          method: 'POST',
+          body: okFormFd,
+        }),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(okFormRes.status).toBe(200);
+      expect(await okFormRes.json()).toEqual({ mode: 'inline' });
+
+      // Respondent direct upload rejects disallowed file type with 400
+      const badTypeFd = new FormData();
+      badTypeFd.append('blockKey', 'attachment');
+      badTypeFd.append(
+        'file',
+        new File([new Uint8Array([1, 2])], 'payload.exe', {
+          type: 'application/x-msdownload',
+        })
+      );
+      const badTypeRes = await directFormUploadRoute(
+        new Request(`http://localhost/api/forms/${form.id}/uploads/direct`, {
+          method: 'POST',
+          body: badTypeFd,
+        }),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(badTypeRes.status).toBe(400);
+
+      // Respondent direct upload rejects oversized file (>1MB) with 413
+      const hugeFd = new FormData();
+      hugeFd.append('blockKey', 'attachment');
+      hugeFd.append(
+        'file',
+        new File([new Uint8Array(1024 * 1024 + 64)], 'huge.pdf', {
+          type: 'application/pdf',
+        })
+      );
+      const hugeRes = await directFormUploadRoute(
+        new Request(`http://localhost/api/forms/${form.id}/uploads/direct`, {
+          method: 'POST',
+          body: hugeFd,
+        }),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(hugeRes.status).toBe(413);
     } finally {
       setTestAuthSession(OWNER_USER);
       await deleteFormRoute(
