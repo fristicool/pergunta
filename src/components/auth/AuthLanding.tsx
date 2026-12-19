@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { ArrowRight, ExternalLink, KeyRound, ShieldCheck } from 'lucide-react';
+import { BrandMark } from '@/components/marketing/BrandMark';
 
 interface AuthLandingProps {
   auth0Configured: boolean;
@@ -9,27 +10,15 @@ export function AuthLanding({ auth0Configured }: AuthLandingProps) {
   return (
     <div className="flex min-h-screen flex-col bg-white text-[#37352F]">
       <header className="flex h-14 items-center justify-between border-b border-[#EBEBEA] px-6">
-        <div className="flex items-center gap-2">
-          <span
-            className="flex h-5 w-5 items-center justify-center rounded-[5px] bg-[#191919] text-white"
-            aria-hidden="true"
-          >
-            <svg
-              viewBox="0 0 16 16"
-              fill="none"
-              className="h-3 w-3"
-              stroke="currentColor"
-              strokeWidth="1.9"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M5.5 12.5V3.5H9C10.52 3.5 11.5 4.4 11.5 5.85C11.5 7.3 10.52 8.2 9 8.2H5.5" />
-            </svg>
-          </span>
+        <Link
+          href="/"
+          className="flex items-center gap-2 transition-opacity hover:opacity-80"
+        >
+          <BrandMark />
           <span className="text-sm font-semibold tracking-[-0.01em] text-[#37352F]">
             Pergunta
           </span>
-        </div>
+        </Link>
 
         <div className="flex items-center gap-4 text-[13px]">
           <Link
@@ -142,7 +131,7 @@ AUTH0_SECRET=<openssl rand -hex 32>`}
               <div className="border-t border-[#EBEBEA] pt-3">
                 <Link
                   href="/f/event-ticket-vat-checkout"
-                  className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#0070D7] hover:underline"
+                  className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#E04826] hover:text-[#C53B1B] hover:underline"
                 >
                   <span>Preview public demo form</span>
                   <ArrowRight className="h-3.5 w-3.5" />

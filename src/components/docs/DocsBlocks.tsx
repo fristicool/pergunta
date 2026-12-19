@@ -61,13 +61,13 @@ export function DocsBlocks({ blocks }: { blocks: DocBlockContent[] }) {
               className={`flex gap-3 rounded-lg border px-4 py-3.5 text-[14px] leading-relaxed ${
                 isWarn
                   ? 'border-[#F5D0A9] bg-[#FFFBEB] text-[#78350F]'
-                  : 'border-[#EBEBEA] bg-[#FBFBFB] text-[#37352F]'
+                  : 'border-[#EBE9E4] bg-[#FAF9F7] text-[#37352F]'
               }`}
             >
               {isWarn ? (
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]" />
               ) : (
-                <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#0070D7]" />
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#E04826]" />
               )}
               <div>
                 <div className="font-semibold">{block.title}</div>

@@ -1,23 +1,36 @@
-export function BrandMark({ size = 'sm' }: { size?: 'sm' | 'md' }) {
-  const dim = size === 'md' ? 'h-6 w-6 rounded-[6px]' : 'h-5 w-5 rounded-[5px]';
-  const icon = size === 'md' ? 'h-3.5 w-3.5' : 'h-3 w-3';
+export type BrandMarkSize = 'xs' | 'sm' | 'md' | 'lg';
 
+const SIZE_CLASS: Record<BrandMarkSize, string> = {
+  xs: 'h-4 w-4',
+  sm: 'h-5 w-5',
+  md: 'h-6 w-6',
+  lg: 'h-8 w-8',
+};
+
+export function BrandMark({
+  size = 'sm',
+  className = '',
+}: {
+  size?: BrandMarkSize;
+  className?: string;
+}) {
   return (
-    <span
-      className={`flex shrink-0 items-center justify-center bg-[#191919] text-white ${dim}`}
+    <svg
+      viewBox="0 0 32 32"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
+      className={`shrink-0 ${SIZE_CLASS[size]} ${className}`}
     >
-      <svg
-        viewBox="0 0 16 16"
-        fill="none"
-        className={icon}
-        stroke="currentColor"
-        strokeWidth="1.9"
+      <rect width="32" height="32" rx="7.5" fill="#191919" />
+      <path
+        d="M10.25 23.5V8.5H17.2C20.45 8.5 22.75 10.45 22.75 13.45C22.75 16.45 20.45 18.4 17.2 18.4H10.25"
+        stroke="#FFFFFF"
+        strokeWidth="3.2"
         strokeLinecap="round"
         strokeLinejoin="round"
-      >
-        <path d="M5.5 12.5V3.5H9C10.52 3.5 11.5 4.4 11.5 5.85C11.5 7.3 10.52 8.2 9 8.2H5.5" />
-      </svg>
-    </span>
+      />
+      <circle cx="21.5" cy="22.3" r="2.1" fill="#F26444" />
+    </svg>
   );
 }

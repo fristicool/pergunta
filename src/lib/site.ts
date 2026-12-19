@@ -37,7 +37,7 @@ export const JSON_LD_ORGANIZATION = {
   '@type': 'Organization',
   name: SITE_NAME,
   url: SITE_URL,
-  logo: absoluteUrl('/icon'),
+  logo: absoluteUrl('/icon-512.png'),
   description: SITE_DEFINITION,
 };
 
@@ -104,7 +104,7 @@ export function buildTechArticleJsonLd(input: {
       url: SITE_URL,
       logo: {
         '@type': 'ImageObject',
-        url: absoluteUrl('/icon'),
+        url: absoluteUrl('/icon-512.png'),
       },
     },
     dateModified: input.dateModified ?? '2026-12-18',

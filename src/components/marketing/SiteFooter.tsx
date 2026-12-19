@@ -4,7 +4,7 @@ import { BrandMark } from './BrandMark';
 
 export function SiteFooter() {
   return (
-    <footer className="border-t border-[#EBEBEA] bg-[#FBFBFB]">
+    <footer className="border-t border-[#EBE9E4] bg-[#FAF9F7]">
       <div className="mx-auto max-w-[1160px] px-5 py-12 sm:px-6">
         <div className="grid grid-cols-2 gap-8 md:grid-cols-4">
           <div className="col-span-2 md:col-span-1">
@@ -62,7 +62,7 @@ export function SiteFooter() {
           </div>
         </div>
 
-        <div className="mt-10 flex flex-col justify-between gap-2 border-t border-[#EBEBEA] pt-6 text-[12px] text-[#9B9A97] sm:flex-row">
+        <div className="mt-10 flex flex-col justify-between gap-2 border-t border-[#EBE9E4] pt-6 text-[12px] text-[#9B9A97] sm:flex-row">
           <span>© 2026 Pergunta (pergunta.eu)</span>
           <span>Built on Next.js 16, PostgreSQL, node:vm, and Cloudflare R2</span>
         </div>

@@ -42,10 +42,10 @@ export function DocsShell({
                       <li key={item.slug}>
                         <Link
                           href={item.path}
-                          className={`block rounded-md px-2 py-1.5 text-[13.5px] transition-colors ${
+                          className={`block rounded-r-md px-2.5 py-1.5 text-[13.5px] transition-colors ${
                             active
-                              ? 'bg-[#F5F5F4] font-medium text-[#191919]'
-                              : 'text-[#787774] hover:bg-[#FBFBFB] hover:text-[#37352F]'
+                              ? 'border-l-2 border-[#E04826] bg-[#FAF9F7] font-medium text-[#191919]'
+                              : 'border-l-2 border-transparent text-[#787774] hover:bg-[#FAF9F7] hover:text-[#37352F]'
                           }`}
                         >
                           {item.navTitle}
@@ -65,10 +65,10 @@ export function DocsShell({
                 <li>
                   <Link
                     href="/docs/recipes"
-                    className={`block rounded-md px-2 py-1.5 text-[13.5px] transition-colors ${
+                    className={`block rounded-r-md px-2.5 py-1.5 text-[13.5px] transition-colors ${
                       activePath === '/docs/recipes'
-                        ? 'bg-[#F5F5F4] font-medium text-[#191919]'
-                        : 'text-[#787774] hover:bg-[#FBFBFB] hover:text-[#37352F]'
+                        ? 'border-l-2 border-[#E04826] bg-[#FAF9F7] font-medium text-[#191919]'
+                        : 'border-l-2 border-transparent text-[#787774] hover:bg-[#FAF9F7] hover:text-[#37352F]'
                     }`}
                   >
                     All Recipes
@@ -80,10 +80,10 @@ export function DocsShell({
                     <li key={recipe.slug}>
                       <Link
                         href={recipe.path}
-                        className={`block rounded-md px-2 py-1.5 text-[13.5px] transition-colors ${
+                        className={`block rounded-r-md px-2.5 py-1.5 text-[13.5px] transition-colors ${
                           active
-                            ? 'bg-[#F5F5F4] font-medium text-[#191919]'
-                            : 'text-[#787774] hover:bg-[#FBFBFB] hover:text-[#37352F]'
+                            ? 'border-l-2 border-[#E04826] bg-[#FAF9F7] font-medium text-[#191919]'
+                            : 'border-l-2 border-transparent text-[#787774] hover:bg-[#FAF9F7] hover:text-[#37352F]'
                         }`}
                       >
                         {recipe.shortTitle}

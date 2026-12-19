@@ -66,7 +66,7 @@ export default function TemplatesIndexPage() {
                     {template.category}
                   </span>
                 </div>
-                <h2 className="mt-4 text-[18px] font-semibold text-[#191919] group-hover:text-[#0070D7]">
+                <h2 className="mt-4 text-[18px] font-semibold text-[#191919] group-hover:text-[#E04826]">
                   {template.name}
                 </h2>
                 <p className="mt-2 text-[14px] leading-relaxed text-[#787774]">

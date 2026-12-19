@@ -115,7 +115,7 @@ export default async function ComparisonPage({
                     <td className="px-4 py-3 font-medium text-[#37352F]">
                       {row.capability}
                     </td>
-                    <td className="px-4 py-3 font-medium text-[#0F766E]">
+                    <td className="px-4 py-3 font-medium text-[#191919]">
                       {row.pergunta}
                     </td>
                     <td className="px-4 py-3 text-[#787774]">
@@ -144,14 +144,14 @@ export default async function ComparisonPage({
             </ul>
           </div>
 
-          <div className="rounded-xl border border-[#99F6E4] bg-[#F0FDFA] p-6">
+          <div className="rounded-xl border border-[#F9CFC4] bg-[#FAF9F7] p-6">
             <h2 className="text-[18px] font-semibold text-[#191919]">
               Choose Pergunta when…
             </h2>
             <ul className="mt-4 space-y-2.5 text-[14px] leading-relaxed text-[#37352F]">
               {page.choosePerguntaWhen.map((point) => (
                 <li key={point} className="flex gap-2.5">
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#0F766E]" />
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#E04826]" />
                   <span>{point}</span>
                 </li>
               ))}

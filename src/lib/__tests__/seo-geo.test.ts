@@ -1,6 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { GET as getLlmsFullTxt } from '@/app/llms-full.txt/route';
 import { GET as getLlmsTxt } from '@/app/llms.txt/route';
+import manifest from '@/app/manifest';
 import robots from '@/app/robots';
 import sitemap from '@/app/sitemap';
 import { generateMetadata as generateFormMetadata } from '@/app/f/[slug]/page';
@@ -119,5 +122,36 @@ describe('SEO & AI GEO endpoints', () => {
     } finally {
       await deleteForm(userForm.id);
     }
+  });
+
+  it('provides valid web app manifest, favicon.ico, icon.svg, and PNG app icons', () => {
+    const appManifest = manifest();
+    expect(appManifest.name).toBe('Pergunta — Programmable Form Builder');
+    expect(appManifest.short_name).toBe('Pergunta');
+    expect(appManifest.theme_color).toBe('#191919');
+    expect(appManifest.icons?.map((i) => i.src)).toEqual(
+      expect.arrayContaining([
+        '/icon.svg',
+        '/favicon.ico',
+        '/icon-192.png',
+        '/icon-512.png',
+      ])
+    );
+
+    const root = process.cwd();
+    const ico = fs.readFileSync(path.join(root, 'src/app/favicon.ico'));
+    expect(ico.subarray(0, 4).equals(Buffer.from([0x00, 0x00, 0x01, 0x00]))).toBe(
+      true
+    );
+
+    const svg = fs.readFileSync(path.join(root, 'src/app/icon.svg'), 'utf8');
+    expect(svg).toContain('<svg');
+    expect(svg).toContain('#F26444');
+
+    const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+    const png192 = fs.readFileSync(path.join(root, 'public/icon-192.png'));
+    const png512 = fs.readFileSync(path.join(root, 'public/icon-512.png'));
+    expect(png192.subarray(0, 4).equals(pngHeader)).toBe(true);
+    expect(png512.subarray(0, 4).equals(pngHeader)).toBe(true);
   });
 });

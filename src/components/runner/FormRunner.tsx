@@ -36,6 +36,7 @@ import {
 } from '@/lib/engine';
 import { applyUrlPrefill } from '@/lib/prefill';
 import { uploadFormFile } from '@/lib/upload-client';
+import { BrandMark } from '@/components/marketing/BrandMark';
 import {
   DEFAULT_ACCENT_COLOR,
   DEFAULT_SUBMIT_LABEL,
@@ -3172,6 +3173,19 @@ export function FormRunner({
             </div>
           ))}
         </div>
+      )}
+
+      {/* Discreet "Made with Pergunta" branding pill (hidden inside embeds) */}
+      {!isEmbed && (
+        <Link
+          href="/"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="fixed bottom-4 left-4 z-20 inline-flex items-center gap-1.5 rounded-md border border-[var(--runner-border)] bg-[var(--runner-bg)]/95 px-2.5 py-1 text-[11.5px] font-medium text-[var(--runner-muted)] shadow-sm backdrop-blur transition-colors hover:text-[var(--runner-text)]"
+        >
+          <BrandMark size="xs" />
+          <span>Made with Pergunta</span>
+        </Link>
       )}
 
       {/* Discreet Floating Corner Pill */}

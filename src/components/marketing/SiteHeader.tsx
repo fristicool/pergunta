@@ -5,7 +5,7 @@ import { BrandMark } from './BrandMark';
 
 export function SiteHeader() {
   return (
-    <header className="sticky top-0 z-40 border-b border-[#EBEBEA] bg-white/95 backdrop-blur">
+    <header className="sticky top-0 z-40 border-b border-[#EBE9E4] bg-white/95 backdrop-blur">
       <div className="mx-auto flex h-14 max-w-[1160px] items-center justify-between gap-4 px-5 sm:px-6">
         <div className="flex items-center gap-6">
           <Link
@@ -24,31 +24,31 @@ export function SiteHeader() {
           >
             <Link
               href="/docs"
-              className="rounded-md px-2.5 py-1.5 text-[#787774] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F]"
+              className="rounded-md px-2.5 py-1.5 text-[#787774] transition-colors hover:bg-[#F4F2EE] hover:text-[#37352F]"
             >
               Docs
             </Link>
             <Link
               href="/docs/recipes"
-              className="rounded-md px-2.5 py-1.5 text-[#787774] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F]"
+              className="rounded-md px-2.5 py-1.5 text-[#787774] transition-colors hover:bg-[#F4F2EE] hover:text-[#37352F]"
             >
               Recipes
             </Link>
             <Link
               href="/templates"
-              className="rounded-md px-2.5 py-1.5 text-[#787774] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F]"
+              className="rounded-md px-2.5 py-1.5 text-[#787774] transition-colors hover:bg-[#F4F2EE] hover:text-[#37352F]"
             >
               Templates
             </Link>
             <Link
               href="/vs/tally"
-              className="rounded-md px-2.5 py-1.5 text-[#787774] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F]"
+              className="rounded-md px-2.5 py-1.5 text-[#787774] transition-colors hover:bg-[#F4F2EE] hover:text-[#37352F]"
             >
               vs Tally
             </Link>
             <Link
               href={SHOWCASE_DEMO_PATH}
-              className="rounded-md px-2.5 py-1.5 text-[#787774] transition-colors hover:bg-[#F5F5F4] hover:text-[#37352F]"
+              className="rounded-md px-2.5 py-1.5 text-[#787774] transition-colors hover:bg-[#F4F2EE] hover:text-[#37352F]"
             >
               Live Demo
             </Link>

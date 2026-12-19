@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { FORM_TEMPLATES } from '@/lib/templates';
 import type { FormWithCount, PublicAuthUser } from '@/lib/types';
+import { BrandMark } from '@/components/marketing/BrandMark';
 import { FormRow } from './FormRow';
 import { SubmissionsDrawer } from './SubmissionsDrawer';
 import { TemplatesGallery } from './TemplatesGallery';
@@ -27,27 +28,6 @@ interface DashboardClientProps {
   initialForms: FormWithCount[];
   initialView?: DashboardView;
   user?: PublicAuthUser | null;
-}
-
-function BrandMark() {
-  return (
-    <span
-      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] bg-[#191919] text-white"
-      aria-hidden="true"
-    >
-      <svg
-        viewBox="0 0 16 16"
-        fill="none"
-        className="h-3 w-3"
-        stroke="currentColor"
-        strokeWidth="1.9"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d="M5.5 12.5V3.5H9C10.52 3.5 11.5 4.4 11.5 5.85C11.5 7.3 10.52 8.2 9 8.2H5.5" />
-      </svg>
-    </span>
-  );
 }
 
 export function DashboardClient({

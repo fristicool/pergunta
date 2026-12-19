@@ -94,7 +94,7 @@ interface BlockCardProps {
 
 const CALLOUT_TONE_CLASSES: Record<CalloutTone, string> = {
   neutral: 'border-[var(--border-hairline)] bg-[var(--surface-subtle)]',
-  info: 'border-[#0070D7]/25 bg-[#0070D7]/[0.06]',
+  info: 'border-[#0070D7]/25 bg-[#E04826]/[0.06]',
   success: 'border-[#0F766E]/25 bg-[#0F766E]/[0.07]',
   warning: 'border-[#D97706]/30 bg-[#D97706]/[0.08]',
   danger: 'border-[#D44C47]/30 bg-[#D44C47]/[0.07]',
@@ -420,14 +420,14 @@ export function BlockCard({
           : ''
       }`}
     >
-      {/* Crisp 2px #0070D7 horizontal & vertical drop indicators */}
+      {/* Crisp 2px #E04826 horizontal & vertical drop indicators */}
       {dropIndicator === 'before' && (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute -top-[1px] left-0 right-0 z-20 flex items-center"
         >
-          <span className="h-1.5 w-1.5 -ml-1 rounded-full bg-[#0070D7]" />
-          <span className="h-[2px] flex-1 rounded-full bg-[#0070D7]" />
+          <span className="h-1.5 w-1.5 -ml-1 rounded-full bg-[#E04826]" />
+          <span className="h-[2px] flex-1 rounded-full bg-[#E04826]" />
         </div>
       )}
       {dropIndicator === 'after' && (
@@ -435,8 +435,8 @@ export function BlockCard({
           aria-hidden="true"
           className="pointer-events-none absolute -bottom-[1px] left-0 right-0 z-20 flex items-center"
         >
-          <span className="h-1.5 w-1.5 -ml-1 rounded-full bg-[#0070D7]" />
-          <span className="h-[2px] flex-1 rounded-full bg-[#0070D7]" />
+          <span className="h-1.5 w-1.5 -ml-1 rounded-full bg-[#E04826]" />
+          <span className="h-[2px] flex-1 rounded-full bg-[#E04826]" />
         </div>
       )}
       {dropIndicator === 'left' && (
@@ -444,8 +444,8 @@ export function BlockCard({
           aria-hidden="true"
           className="pointer-events-none absolute -left-2 bottom-1 top-1 z-20 flex flex-col items-center"
         >
-          <span className="h-1.5 w-1.5 -mt-0.5 rounded-full bg-[#0070D7]" />
-          <span className="w-[2px] flex-1 rounded-full bg-[#0070D7]" />
+          <span className="h-1.5 w-1.5 -mt-0.5 rounded-full bg-[#E04826]" />
+          <span className="w-[2px] flex-1 rounded-full bg-[#E04826]" />
         </div>
       )}
       {dropIndicator === 'right' && (
@@ -453,8 +453,8 @@ export function BlockCard({
           aria-hidden="true"
           className="pointer-events-none absolute -right-2 bottom-1 top-1 z-20 flex flex-col items-center"
         >
-          <span className="h-1.5 w-1.5 -mt-0.5 rounded-full bg-[#0070D7]" />
-          <span className="w-[2px] flex-1 rounded-full bg-[#0070D7]" />
+          <span className="h-1.5 w-1.5 -mt-0.5 rounded-full bg-[#E04826]" />
+          <span className="w-[2px] flex-1 rounded-full bg-[#E04826]" />
         </div>
       )}
 

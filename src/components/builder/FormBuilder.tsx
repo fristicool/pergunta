@@ -28,6 +28,7 @@ import {
   type ScriptRevision,
   type SubmissionRecord,
 } from '@/lib/types';
+import { BrandMark } from '@/components/marketing/BrandMark';
 import {
   canShareRow,
   collectFlatFormKeys,
@@ -1018,9 +1019,10 @@ export function FormBuilder({
         <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px]">
           <Link
             href="/dashboard"
-            className="shrink-0 text-[#787774] transition-colors hover:text-[#37352F]"
+            className="inline-flex shrink-0 items-center gap-2 text-[#787774] transition-colors hover:text-[#37352F]"
           >
-            My Forms
+            <BrandMark size="sm" />
+            <span>My Forms</span>
           </Link>
           <span className="select-none text-[#DFDFDE]">/</span>
           <input

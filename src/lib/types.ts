@@ -70,6 +70,7 @@ export type CoverPresetId = CoverPreset['id'];
 
 export const ACCENT_PRESETS = [
   { id: 'ink', label: 'Ink', value: '#191919' },
+  { id: 'vermilion', label: 'Vermilion', value: '#E04826' },
   { id: 'blue', label: 'Tally Blue', value: '#0070D7' },
   { id: 'forest', label: 'Forest', value: '#0F766E' },
   { id: 'berry', label: 'Berry', value: '#BE185D' },
