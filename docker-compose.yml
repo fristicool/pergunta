@@ -27,7 +27,11 @@ services:
     ports:
       - '${PORT:-3000}:3000'
     healthcheck:
-      test: ['CMD-SHELL', 'node -e "fetch(\'http://127.0.0.1:3000/api/health\').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"']
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
       interval: 30s
       timeout: 5s
       retries: 3
@@ -73,6 +77,15 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_SECURE: ${SMTP_SECURE:-false}
+      STRIPE_BILLING_SECRET_KEY: ${STRIPE_BILLING_SECRET_KEY:-}
+      STRIPE_BILLING_WEBHOOK_SECRET: ${STRIPE_BILLING_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_PRO_MONTHLY: ${STRIPE_PRICE_PRO_MONTHLY:-}
+      STRIPE_PRICE_TEAM_MONTHLY: ${STRIPE_PRICE_TEAM_MONTHLY:-}
+      STRIPE_BILLING_AUTOMATIC_TAX: ${STRIPE_BILLING_AUTOMATIC_TAX:-false}
+      OPERATOR_LEGAL_NAME: ${OPERATOR_LEGAL_NAME:-}
+      OPERATOR_ADDRESS: ${OPERATOR_ADDRESS:-}
+      OPERATOR_VAT_ID: ${OPERATOR_VAT_ID:-}
+      OPERATOR_REGISTRATION: ${OPERATOR_REGISTRATION:-}
 
 volumes:
   postgres_data:
