@@ -9,6 +9,7 @@ import {
   CheckSquare,
   ChevronDownCircle,
   CircleDot,
+  CreditCard,
   EyeOff,
   FileText,
   Gauge,
@@ -98,6 +99,8 @@ export function BlockTypeIcon({
       return <Repeat className={className} />;
     case 'computed':
       return <Calculator className={className} />;
+    case 'payment':
+      return <CreditCard className={className} />;
     case 'hidden':
       return <EyeOff className={className} />;
   }

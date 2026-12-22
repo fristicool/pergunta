@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import dns from 'node:dns';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setTestAuthSession } from '@/lib/auth';
 import { GET as listForms, POST as createFormRoute } from '@/app/api/forms/route';
 import {
@@ -56,12 +57,14 @@ describe('REST API routes (/api/forms/**)', () => {
     const data = await res.json();
     expect(Array.isArray(data.forms)).toBe(true);
 
-    const showcase = data.forms.find(
-      (f: { slug: string }) => f.slug === SHOWCASE_FORM_SLUG
+    const starter = data.forms.find(
+      (f: { slug: string; title: string }) =>
+        f.slug.startsWith(SHOWCASE_FORM_SLUG) &&
+        f.title === 'Event Ticket & VAT Checkout'
     );
-    expect(showcase).toBeDefined();
-    expect(showcase.title).toBe('Event Ticket & VAT Checkout');
-    expect(showcase.theme).toBeDefined();
+    expect(starter).toBeDefined();
+    expect(starter.title).toBe('Event Ticket & VAT Checkout');
+    expect(starter.theme).toBeDefined();
 
     const bySlugRes = await getBySlugRoute(
       new Request(`http://localhost/api/forms/by-slug/${SHOWCASE_FORM_SLUG}`),
@@ -69,7 +72,12 @@ describe('REST API routes (/api/forms/**)', () => {
     );
     expect(bySlugRes.status).toBe(200);
     const bySlugData = await bySlugRes.json();
-    expect(bySlugData.form.id).toBe(showcase.id);
+    expect(bySlugData.form.slug).toBe(SHOWCASE_FORM_SLUG);
+    // Public slug endpoint must never leak serverScript, emailConfig, fixtures, or secrets
+    expect(bySlugData.form.serverScript).toBe('');
+    expect(bySlugData.form.emailConfig).toBeUndefined();
+    expect(bySlugData.form.fixtures).toEqual([]);
+    expect(bySlugData.form.scriptConfig).toEqual({ allowedDomains: [], secrets: {} });
 
     const missingSlugRes = await getBySlugRoute(
       new Request('http://localhost/api/forms/by-slug/does-not-exist-xyz'),
@@ -742,7 +750,10 @@ describe('REST API routes (/api/forms/**)', () => {
         ref: 'newsletter',
       });
 
-      // Mock globalThis.fetch for webhook calls
+      // Mock globalThis.fetch and DNS lookup for webhook calls (public IP)
+      const lookupSpy = vi
+        .spyOn(dns.promises, 'lookup')
+        .mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as never);
       let fetchCalls = 0;
       globalThis.fetch = (async () => {
         fetchCalls += 1;
@@ -852,6 +863,7 @@ describe('REST API routes (/api/forms/**)', () => {
       ).json();
       expect(deliveriesAfterReplay.deliveries).toHaveLength(2);
     } finally {
+      vi.restoreAllMocks();
       globalThis.fetch = originalFetch;
       for (const id of createdIds) {
         await deleteFormRoute(

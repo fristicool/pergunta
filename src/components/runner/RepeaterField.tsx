@@ -48,6 +48,20 @@ export function createDefaultRepeaterRow(
             : '';
         break;
       }
+      case 'multiselect':
+        row[child.key] = [];
+        break;
+      case 'radio': {
+        row[child.key] = child.defaultValue ?? '';
+        break;
+      }
+      case 'scale':
+      case 'slider': {
+        const parsed = Number(child.defaultValue);
+        row[child.key] =
+          child.defaultValue && Number.isFinite(parsed) ? parsed : '';
+        break;
+      }
       case 'repeater':
         row[child.key] = [];
         break;
@@ -55,6 +69,7 @@ export function createDefaultRepeaterRow(
       case 'paragraph':
       case 'divider':
       case 'computed':
+      case 'payment':
         break;
       default:
         row[child.key] = child.defaultValue ?? '';
@@ -465,6 +480,196 @@ export function RepeaterField({
                     rawVal === undefined || rawVal === null
                       ? ''
                       : String(rawVal);
+
+                  if (child.type === 'radio') {
+                    const opts = normalizeOptions(child.options);
+                    return (
+                      <div key={child.id} className="space-y-1.5">
+                        <span className="block text-[13px] font-medium text-[#787774]">
+                          {child.label}
+                          {child.required && (
+                            <span className="ml-1 text-[#D44C47]" aria-hidden="true">*</span>
+                          )}
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {opts.map((opt) => {
+                            const selected = strVal === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                disabled={disabled}
+                                onClick={() =>
+                                  handleChildChange(rowIndex, child.key, opt.value)
+                                }
+                                style={
+                                  selected
+                                    ? { borderColor: accentColor, color: accentColor }
+                                    : undefined
+                                }
+                                className={`rounded-md border px-2.5 py-1 text-[12.5px] font-medium transition-colors ${
+                                  selected
+                                    ? 'bg-[#F5F5F4]'
+                                    : 'border-[#DFDFDE] bg-white text-[#37352F] hover:bg-[#FBFBFB]'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {hasChildError && (
+                          <p className="text-[12px] text-[#D44C47]" role="alert">
+                            {childError}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  if (child.type === 'multiselect') {
+                    const opts = normalizeOptions(child.options);
+                    const selectedArr = Array.isArray(rawVal)
+                      ? rawVal.map(String)
+                      : [];
+                    return (
+                      <div key={child.id} className="space-y-1.5">
+                        <span className="block text-[13px] font-medium text-[#787774]">
+                          {child.label}
+                          {child.required && (
+                            <span className="ml-1 text-[#D44C47]" aria-hidden="true">*</span>
+                          )}
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {opts.map((opt) => {
+                            const checked = selectedArr.includes(opt.value);
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                disabled={disabled}
+                                onClick={() => {
+                                  const next = checked
+                                    ? selectedArr.filter((v) => v !== opt.value)
+                                    : [...selectedArr, opt.value];
+                                  handleChildChange(rowIndex, child.key, next);
+                                }}
+                                style={
+                                  checked
+                                    ? { borderColor: accentColor, color: accentColor }
+                                    : undefined
+                                }
+                                className={`rounded-md border px-2.5 py-1 text-[12.5px] font-medium transition-colors ${
+                                  checked
+                                    ? 'bg-[#F5F5F4]'
+                                    : 'border-[#DFDFDE] bg-white text-[#37352F] hover:bg-[#FBFBFB]'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {hasChildError && (
+                          <p className="text-[12px] text-[#D44C47]" role="alert">
+                            {childError}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  if (child.type === 'scale') {
+                    const min = typeof child.min === 'number' ? child.min : 0;
+                    const max = typeof child.max === 'number' ? child.max : 10;
+                    const steps: number[] = [];
+                    for (let v = min; v <= max && steps.length <= 21; v += 1) {
+                      steps.push(v);
+                    }
+                    return (
+                      <div key={child.id} className="space-y-1.5">
+                        <span className="block text-[13px] font-medium text-[#787774]">
+                          {child.label}
+                          {child.required && (
+                            <span className="ml-1 text-[#D44C47]" aria-hidden="true">*</span>
+                          )}
+                        </span>
+                        <div className="flex flex-wrap gap-1">
+                          {steps.map((num) => {
+                            const active = Number(rawVal) === num && rawVal !== '' && rawVal !== undefined;
+                            return (
+                              <button
+                                key={num}
+                                type="button"
+                                disabled={disabled}
+                                onClick={() =>
+                                  handleChildChange(rowIndex, child.key, num)
+                                }
+                                style={
+                                  active
+                                    ? { backgroundColor: accentColor, borderColor: accentColor, color: '#fff' }
+                                    : undefined
+                                }
+                                className={`h-8 min-w-[30px] rounded border px-1.5 font-mono text-[12px] font-medium ${
+                                  active
+                                    ? ''
+                                    : 'border-[#DFDFDE] bg-white text-[#37352F] hover:bg-[#F5F5F4]'
+                                }`}
+                              >
+                                {num}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {hasChildError && (
+                          <p className="text-[12px] text-[#D44C47]" role="alert">
+                            {childError}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  if (child.type === 'slider') {
+                    const min = typeof child.min === 'number' ? child.min : 0;
+                    const max = typeof child.max === 'number' ? child.max : 100;
+                    const step = typeof child.step === 'number' && child.step > 0 ? child.step : 1;
+                    const numeric = Number.isFinite(Number(rawVal)) && rawVal !== '' ? Number(rawVal) : min;
+                    return (
+                      <div key={child.id} className="space-y-1">
+                        <div className="flex items-center justify-between text-[13px] font-medium text-[#787774]">
+                          <label htmlFor={inputId}>
+                            {child.label}
+                            {child.required && (
+                              <span className="ml-1 text-[#D44C47]" aria-hidden="true">*</span>
+                            )}
+                          </label>
+                          <span className="font-mono text-[12px] text-[#37352F]">
+                            {child.prefix ?? ''}{numeric}{child.suffix ?? ''}
+                          </span>
+                        </div>
+                        <input
+                          id={inputId}
+                          type="range"
+                          min={min}
+                          max={max}
+                          step={step}
+                          value={numeric}
+                          disabled={disabled}
+                          style={{ accentColor }}
+                          onChange={(e) =>
+                            handleChildChange(rowIndex, child.key, Number(e.target.value))
+                          }
+                          className="w-full cursor-pointer"
+                        />
+                        {hasChildError && (
+                          <p className="text-[12px] text-[#D44C47]" role="alert">
+                            {childError}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  }
 
                   return (
                     <div key={child.id} className="space-y-1">

@@ -6,7 +6,9 @@ import {
   createPresignedUploadUrl,
   isR2Configured,
   resolvePublicAssetUrl,
+  SAFE_RASTER_IMAGE_MIMES,
 } from '@/lib/r2';
+import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
 import { parseJsonBody, validationErrorResponse } from '../../_lib';
 
 export const dynamic = 'force-dynamic';
@@ -20,13 +22,26 @@ const assetPresignSchema = z.object({
   contentType: z
     .string()
     .trim()
-    .refine((val) => /^image\/[a-z0-9.+-]+$/i.test(val), {
-      message: 'Only image uploads are allowed for covers and image blocks',
-    }),
+    .refine(
+      (val) =>
+        SAFE_RASTER_IMAGE_MIMES.has(val.split(';')[0]!.trim().toLowerCase()),
+      {
+        message:
+          'Only raster image uploads (PNG, JPEG, WebP, GIF, AVIF) are allowed',
+      }
+    ),
   size: z.number().finite().positive().max(MAX_ASSET_BYTES),
 });
 
 export async function POST(request: Request) {
+  const rate = checkRateLimit(request, 'uploads-asset-presign', {
+    limit: 30,
+    windowMs: 60_000,
+  });
+  if (!rate.allowed) {
+    return rateLimitResponse(rate);
+  }
+
   const parsedBody = await parseJsonBody(request, { maxBytes: 16 * 1024 });
   if (!parsedBody.ok) {
     return NextResponse.json(

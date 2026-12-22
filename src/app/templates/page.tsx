@@ -44,7 +44,7 @@ export default function TemplatesIndexPage() {
             Programmable Form Templates
           </h1>
           <p className="mt-3 text-[16px] leading-[1.6] text-[#787774]">
-            Every template includes a inspectable JSON block schema, real
+            Every template includes an inspectable JSON block schema, real
             client.js validation hooks, and sandboxed server.js actions you can
             copy or launch straight into Pergunta.
           </p>

@@ -5,26 +5,26 @@ export const SHOWCASE_DEMO_PATH = `/f/${SHOWCASE_DEMO_SLUG}`;
 export const SHOWCASE_PUBLIC_SLUGS = new Set<string>([SHOWCASE_DEMO_SLUG]);
 
 export const SITE_TITLE_DEFAULT =
-  'Pergunta — Tally-Style Programmable Form Builder for Developers';
+  'Pergunta — The Programmable Form Platform for Teams';
 
 export const SITE_DEFINITION =
-  'Pergunta is a Tally-style programmable form builder for developers — combining a Notion-like /slash block editor with reactive client JavaScript hooks, sandboxed server-side onSubmit actions, persistent per-form KV state, and HMAC-signed webhooks.';
+  'The programmable form platform for teams: Notion-simple /slash editing for ops, Git-tested JavaScript & EU-sovereign infrastructure for engineers — with isolated QuickJS WASM server scripts, native Mollie & Stripe payments, transactional emails, team RBAC, and zero-SaaS self-hosting.';
 
 export const SITE_DESCRIPTION =
-  'Build Tally-style forms with 27 block types, reactive client.js hooks, sandboxed node:vm server scripts, persistent ctx.kv state, HMAC-SHA256 webhooks, and live Form DevTools. Self-hostable on Docker, Coolify, PostgreSQL, and Cloudflare R2.';
+  'Build programmable forms with 28 block types (including native Mollie & Stripe payments), QuickJS WASM server scripts, EU VIES VAT + PDF invoices, transactional emails, Embed SDK, team RBAC, @pergunta/cli, and privacy-first analytics on PostgreSQL + R2.';
 
 export const SITE_FEATURE_LIST = [
-  'Notion/Tally-style /slash block editor with 27 block types',
+  'Notion/Tally-style /slash block editor with 28 block types (including native Mollie & Stripe payment block)',
   'Multi-column rows, collapsible sections, and multi-page step wizards',
-  'Live {{ expression }} interpolation, visibleIf rules, and computed fields',
-  'Sandboxed client.js hooks (onLoad, onChange, onBlur, onStepChange, onBeforeSubmit)',
-  'Debounced and cached form.callAction() bridge to Named Server Actions',
-  'Isolated node:vm server runtime with domain allowlist and SSRF protection',
-  'Persistent per-form SQL/Postgres key-value store (ctx.kv)',
-  'HMAC-SHA256 signed webhooks (X-Pergunta-Signature) with automatic retries and replay',
-  'Built-in Form DevTools with live state inspector, timing logs, REPL, and test fixtures',
-  'Bidirectional form-as-code JSON schema with script revision history',
-  'Self-hostable via Docker Compose or Coolify with PostgreSQL, Auth0, and Cloudflare R2',
+  'Embed SDK (/embed.js) with inline auto-height, popup modal, slide-over drawer, and React wrapper',
+  'Isolated QuickJS-NG WebAssembly server runtime (32 MB memory limit, CPU interrupt timeout) with DNS and redirect SSRF protection',
+  'Persistent per-form SQL/Postgres key-value store (ctx.kv) & EU VIES VAT helper (ctx.vies)',
+  'Generated A4 PDF invoices/receipts with EU reverse-charge notice attached automatically to emails',
+  'Built-in transactional emails (Resend, Postmark, SMTP) with delivery logs and 1-click retry',
+  'Team Workspaces & Ops/Dev RBAC (Admin, Developer, Editor) with broken script-key warnings',
+  'Forms-as-Code CLI (@pergunta/cli) with Git pull/push, CI fixture testing, and staging/production publish snapshots',
+  'Privacy-first PostgreSQL funnel analytics & multi-step partial submissions',
+  'Self-hostable via Docker Compose or Coolify with built-in Better Auth (or OIDC/Auth0), PostgreSQL, and Cloudflare R2',
 ];
 
 export function absoluteUrl(path: string): string {
@@ -53,7 +53,7 @@ export const JSON_LD_SOFTWARE_APPLICATION = {
   offers: {
     '@type': 'Offer',
     price: '0',
-    priceCurrency: 'USD',
+    priceCurrency: 'EUR',
   },
   sameAs: [absoluteUrl('/docs'), absoluteUrl('/llms.txt')],
 };

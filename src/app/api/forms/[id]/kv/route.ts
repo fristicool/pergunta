@@ -30,7 +30,7 @@ export async function GET(request: Request, context: RouteContext) {
 
 export async function PUT(request: Request, context: RouteContext) {
   const { id } = await context.params;
-  const ownership = await requireOwnedForm(id);
+  const ownership = await requireOwnedForm(id, 'edit_scripts');
   if (!ownership.ok) {
     return ownership.response;
   }
@@ -69,7 +69,7 @@ export async function PUT(request: Request, context: RouteContext) {
 
 export async function DELETE(request: Request, context: RouteContext) {
   const { id } = await context.params;
-  const ownership = await requireOwnedForm(id);
+  const ownership = await requireOwnedForm(id, 'edit_scripts');
   if (!ownership.ok) {
     return ownership.response;
   }

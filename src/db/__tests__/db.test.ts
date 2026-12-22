@@ -110,6 +110,86 @@ describe('Database seeding, schemas, migrations, and queries', () => {
     }
   });
 
+  it('deduplicates legacy form_analytics_events and partial_submissions rows before creating unique indexes', async () => {
+    const mem = new PGlite('memory://');
+    try {
+      await mem.exec(`
+        CREATE TABLE forms (
+          id TEXT PRIMARY KEY NOT NULL,
+          slug TEXT NOT NULL UNIQUE,
+          title TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          blocks_json TEXT NOT NULL,
+          client_script TEXT NOT NULL DEFAULT '',
+          server_script TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE form_analytics_events (
+          id TEXT PRIMARY KEY NOT NULL,
+          form_id TEXT NOT NULL REFERENCES forms(id) ON DELETE CASCADE,
+          session_id TEXT NOT NULL,
+          event_type TEXT NOT NULL,
+          step_index INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE partial_submissions (
+          id TEXT PRIMARY KEY NOT NULL,
+          form_id TEXT NOT NULL REFERENCES forms(id) ON DELETE CASCADE,
+          session_id TEXT NOT NULL,
+          step_index INTEGER NOT NULL DEFAULT 0,
+          values_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+
+        INSERT INTO forms (id, slug, title, description, blocks_json, created_at, updated_at)
+        VALUES ('f-legacy', 'legacy-form', 'Legacy Form', '', '[]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+
+        INSERT INTO form_analytics_events (id, form_id, session_id, event_type, step_index, created_at)
+        VALUES
+          ('ev-later', 'f-legacy', 'sess-1', 'step_view', 0, '2026-01-01T00:05:00.000Z'),
+          ('ev-first-b', 'f-legacy', 'sess-1', 'step_view', 0, '2026-01-01T00:01:00.000Z'),
+          ('ev-first-a', 'f-legacy', 'sess-1', 'step_view', 0, '2026-01-01T00:01:00.000Z'),
+          ('ev-other-step', 'f-legacy', 'sess-1', 'step_view', 1, '2026-01-01T00:02:00.000Z');
+
+        INSERT INTO partial_submissions (id, form_id, session_id, step_index, values_json, updated_at, created_at)
+        VALUES
+          ('ps-old', 'f-legacy', 'sess-1', 0, '{"step":0}', '2026-01-01T00:01:00.000Z', '2026-01-01T00:01:00.000Z'),
+          ('ps-new-a', 'f-legacy', 'sess-1', 1, '{"step":"a"}', '2026-01-01T00:05:00.000Z', '2026-01-01T00:01:00.000Z'),
+          ('ps-new-b', 'f-legacy', 'sess-1', 2, '{"step":"b"}', '2026-01-01T00:05:00.000Z', '2026-01-01T00:01:00.000Z'),
+          ('ps-other-sess', 'f-legacy', 'sess-2', 0, '{"step":0}', '2026-01-01T00:02:00.000Z', '2026-01-01T00:02:00.000Z');
+      `);
+
+      await initSchema(async (statement) => {
+        await mem.exec(statement);
+      });
+      await initSchema(async (statement) => {
+        await mem.exec(statement);
+      });
+
+      const eventsRes = await mem.query<{ id: string }>(
+        'SELECT id FROM form_analytics_events ORDER BY id ASC'
+      );
+      expect(eventsRes.rows.map((r) => r.id)).toEqual([
+        'ev-first-a',
+        'ev-other-step',
+      ]);
+
+      const partialsRes = await mem.query<{ id: string }>(
+        'SELECT id FROM partial_submissions ORDER BY id ASC'
+      );
+      expect(partialsRes.rows.map((r) => r.id)).toEqual([
+        'ps-new-b',
+        'ps-other-sess',
+      ]);
+    } finally {
+      await mem.close();
+    }
+  });
+
   it('initializes PGlite in test mode and idempotently seeds the showcase form', async () => {
     await ensureSeeded();
     await ensureSeeded();

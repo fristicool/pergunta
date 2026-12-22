@@ -1,17 +1,63 @@
 import { NextResponse } from 'next/server';
 import {
+  countWorkspaceSubmissionsForMonth,
   createSubmission,
   createWebhookDelivery,
+  deletePartialSubmission,
   getFormById,
+  getFormWorkspaceEntitlements,
+  getUserRoleForForm,
+  recordAnalyticsEvent,
+  resolveRuntimeForm,
 } from '@/db/queries';
 import { getCurrentUser } from '@/lib/auth';
+import { planFeatureBlockedResponse } from '@/lib/billing';
+import { dispatchFormEmails } from '@/lib/email';
+import { evaluateVisibility } from '@/lib/engine/expression';
 import {
   createKvAdapter,
   runServerScriptAsync,
 } from '@/lib/engine/server-runner';
+import { signInvoiceDownloadToken } from '@/lib/pdf-invoice';
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
-import { submissionInputSchema, type ServerScriptResult } from '@/lib/types';
+import { canRolePerform } from '@/lib/rbac';
+import { submissionInputSchema, type Block, type ServerScriptResult } from '@/lib/types';
 import { parseJsonBody, validationErrorResponse } from '../../../_lib';
+
+function hasVisiblePaymentBlock(
+  blocks: Block[],
+  values: Record<string, unknown>
+): boolean {
+  for (const block of blocks) {
+    if (block.visibleIf && !evaluateVisibility(block.visibleIf, values).visible) {
+      continue;
+    }
+    if (block.type === 'payment') {
+      return true;
+    }
+    if (block.type === 'section' && Array.isArray(block.children)) {
+      if (hasVisiblePaymentBlock(block.children, values)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function sanitizeServerResultForPublic(
+  res: ServerScriptResult
+): ServerScriptResult {
+  return {
+    ok: res.ok,
+    output: res.output,
+    logs: [],
+    outboundRequests: [],
+    kvChanges: [],
+    webhookDeliveries: [],
+    durationMs: res.durationMs,
+    ...(res.error ? { error: res.error } : {}),
+  };
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -54,12 +100,43 @@ export async function POST(request: Request, context: RouteContext) {
     return validationErrorResponse(validated.error);
   }
 
-  const form = await getFormById(id);
-  if (!form) {
+  const rawForm = await getFormById(id);
+  if (!rawForm) {
     return NextResponse.json({ error: 'Form not found' }, { status: 404 });
   }
 
   const user = await getCurrentUser();
+  const userRole = user ? await getUserRoleForForm(rawForm, user) : null;
+  const canInspectScripts = canRolePerform(userRole, 'edit_scripts');
+  const form = resolveRuntimeForm(rawForm, {
+    allowDraft: Boolean(validated.data.staging && userRole),
+  });
+
+  if (hasVisiblePaymentBlock(form.blocks, validated.data.values)) {
+    return NextResponse.json(
+      { error: 'This form requires payment. Please submit via /checkout.' },
+      { status: 402 }
+    );
+  }
+
+  const { workspaceId, entitlements } = await getFormWorkspaceEntitlements(rawForm);
+  if (
+    entitlements.multiTenant &&
+    workspaceId &&
+    entitlements.monthlySubmissionsLimit !== null
+  ) {
+    const usedThisMonth = await countWorkspaceSubmissionsForMonth(workspaceId);
+    if (usedThisMonth >= entitlements.monthlySubmissionsLimit) {
+      const nextPlan =
+        entitlements.effectivePlan === 'free' ? 'pro' : 'team';
+      return planFeatureBlockedResponse({
+        message: `Monthly submission limit reached (${entitlements.monthlySubmissionsLimit}/month on ${entitlements.effectivePlan}). Upgrade your workspace plan to keep accepting responses.`,
+        code: 'PLAN_LIMIT_REACHED',
+        currentPlan: entitlements.effectivePlan,
+        requiredPlan: nextPlan,
+      });
+    }
+  }
 
   let serverResult: ServerScriptResult;
   try {
@@ -129,7 +206,9 @@ export async function POST(request: Request, context: RouteContext) {
     return NextResponse.json(
       {
         error: serverResult.error || 'Server script failed',
-        serverResult,
+        serverResult: canInspectScripts
+          ? serverResult
+          : sanitizeServerResultForPublic(serverResult),
       },
       { status: 422 }
     );
@@ -165,10 +244,42 @@ export async function POST(request: Request, context: RouteContext) {
       );
     }
 
+    const analyticsSessionId = validated.data.analyticsSessionId?.trim();
+    if (analyticsSessionId) {
+      await Promise.allSettled([
+        recordAnalyticsEvent({
+          formId: form.id,
+          sessionId: analyticsSessionId,
+          eventType: 'submit',
+        }),
+        deletePartialSubmission(form.id, analyticsSessionId),
+      ]);
+    }
+
+    if (
+      entitlements.emails &&
+      (form.emailConfig?.ownerNotification?.enabled ||
+        form.emailConfig?.respondentReceipt?.enabled)
+    ) {
+      await dispatchFormEmails({
+        form,
+        submission,
+        serverOutput: serverResult.output,
+      }).catch((err) => {
+        console.error(`Email dispatch failed for form ${form.id}:`, err);
+      });
+    }
+
+    const invoiceToken = signInvoiceDownloadToken(form.id, submission.id);
+    const invoiceDownloadUrl = `/api/forms/${encodeURIComponent(form.id)}/submissions/${encodeURIComponent(submission.id)}/invoice.pdf?downloadToken=${encodeURIComponent(invoiceToken)}`;
+
     return NextResponse.json(
       {
         submission,
-        serverResult,
+        invoiceDownloadUrl,
+        serverResult: canInspectScripts
+          ? serverResult
+          : sanitizeServerResultForPublic(serverResult),
       },
       { status: 201 }
     );

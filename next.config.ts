@@ -29,7 +29,19 @@ const nextConfig: NextConfig = {
   ...(envAllowedDevOrigins.length > 0
     ? { allowedDevOrigins: envAllowedDevOrigins }
     : {}),
-  serverExternalPackages: ['pg', '@electric-sql/pglite'],
+  serverExternalPackages: [
+    'pg',
+    '@electric-sql/pglite',
+    'quickjs-emscripten-core',
+    '@jitl/quickjs-ng-wasmfile-release-sync',
+    'nodemailer',
+  ],
+  outputFileTracingIncludes: {
+    '/**': [
+      './node_modules/@jitl/quickjs-ng-wasmfile-release-sync/dist/**/*',
+      './node_modules/@electric-sql/pglite/dist/**/*',
+    ],
+  },
   experimental: {
     turbopackPluginRuntimeStrategy: 'workerThreads',
   },
@@ -46,6 +58,13 @@ const nextConfig: NextConfig = {
       {
         source: '/dashboard',
         headers: [{ key: 'X-Frame-Options', value: 'SAMEORIGIN' }],
+      },
+      {
+        source: '/embed.js',
+        headers: [
+          { key: 'Access-Control-Allow-Origin', value: '*' },
+          { key: 'Cache-Control', value: 'public, max-age=300' },
+        ],
       },
       {
         source: '/builder/:path*',

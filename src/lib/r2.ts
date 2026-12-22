@@ -142,20 +142,140 @@ export function findBlockByKey(blocks: Block[], key: string): Block | null {
   return null;
 }
 
+export const SAFE_RASTER_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+]);
+
+export const BLOCKED_UPLOAD_MIMES = new Set([
+  'image/svg+xml',
+  'text/html',
+  'application/xhtml+xml',
+  'text/javascript',
+  'application/javascript',
+  'application/x-javascript',
+]);
+
+export const BLOCKED_UPLOAD_EXTENSIONS = [
+  '.svg',
+  '.svgz',
+  '.html',
+  '.htm',
+  '.xhtml',
+  '.js',
+  '.mjs',
+  '.cjs',
+];
+
+export function hasBlockedUploadSignature(
+  filename: string,
+  contentType: string
+): boolean {
+  const lowerName = (filename || '').toLowerCase();
+  const lowerType = (contentType || '').split(';')[0]!.trim().toLowerCase();
+  if (BLOCKED_UPLOAD_MIMES.has(lowerType)) return true;
+  return BLOCKED_UPLOAD_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+}
+
+export function matchesImageMagicBytes(
+  bytes: Uint8Array,
+  contentType: string
+): boolean {
+  if (bytes.length < 12) return false;
+  const mime = contentType.split(';')[0]!.trim().toLowerCase();
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (mime === 'image/png') {
+    return (
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47
+    );
+  }
+  // JPEG: FF D8 FF
+  if (mime === 'image/jpeg') {
+    return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  // GIF: GIF87a / GIF89a
+  if (mime === 'image/gif') {
+    return (
+      bytes[0] === 0x47 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x38
+    );
+  }
+  // WebP: RIFF....WEBP
+  if (mime === 'image/webp') {
+    return (
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    );
+  }
+  // AVIF: ....ftyp(avif|avis|mif1)
+  if (mime === 'image/avif') {
+    return (
+      bytes[4] === 0x66 &&
+      bytes[5] === 0x74 &&
+      bytes[6] === 0x79 &&
+      bytes[7] === 0x70
+    );
+  }
+  return false;
+}
+
+const KNOWN_EXTENSION_MIME_MAP: Record<string, string[]> = {
+  '.pdf': ['application/pdf'],
+  '.png': ['image/png'],
+  '.jpg': ['image/jpeg'],
+  '.jpeg': ['image/jpeg'],
+  '.webp': ['image/webp'],
+  '.gif': ['image/gif'],
+  '.avif': ['image/avif'],
+  '.csv': ['text/csv', 'text/plain', 'application/csv'],
+  '.txt': ['text/plain'],
+  '.json': ['application/json', 'text/plain'],
+  '.zip': ['application/zip', 'application/x-zip-compressed'],
+};
+
 function matchesAcceptRule(
   filename: string,
   contentType: string,
   accept?: string
 ): boolean {
+  const lowerName = filename.toLowerCase();
+  const lowerType = (contentType || '').split(';')[0]!.trim().toLowerCase();
+
+  // Never permit active web content regardless of accept rule
+  if (hasBlockedUploadSignature(lowerName, lowerType)) {
+    return false;
+  }
+
+  // Prevent extension/MIME contradictions (e.g. doc.pdf claimed as text/html or executable)
+  const dotIdx = lowerName.lastIndexOf('.');
+  if (dotIdx !== -1 && lowerType && lowerType !== 'application/octet-stream') {
+    const ext = lowerName.slice(dotIdx);
+    const expectedMimes = KNOWN_EXTENSION_MIME_MAP[ext];
+    if (expectedMimes && !expectedMimes.includes(lowerType)) {
+      return false;
+    }
+  }
+
   if (!accept || !accept.trim()) return true;
   const tokens = accept
     .split(',')
     .map((t) => t.trim().toLowerCase())
     .filter(Boolean);
   if (tokens.length === 0) return true;
-
-  const lowerName = filename.toLowerCase();
-  const lowerType = (contentType || '').toLowerCase();
 
   return tokens.some((token) => {
     if (token === '*/*') return true;
@@ -282,11 +402,9 @@ export async function createPresignedDownloadUrl(input: {
   const command = new GetObjectCommand({
     Bucket: bucketName,
     Key: input.key,
-    ...(safeFilename
-      ? {
-          ResponseContentDisposition: `attachment; filename="${safeFilename}"`,
-        }
-      : {}),
+    ResponseContentDisposition: safeFilename
+      ? `attachment; filename="${safeFilename}"`
+      : 'attachment',
   });
 
   return await getSignedUrl(client, command, {

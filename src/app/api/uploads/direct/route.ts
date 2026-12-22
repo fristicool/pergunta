@@ -3,15 +3,34 @@ import { requireOwnedForm } from '@/lib/auth';
 import {
   buildAssetObjectKey,
   isR2Configured,
+  matchesImageMagicBytes,
   resolvePublicAssetUrl,
+  SAFE_RASTER_IMAGE_MIMES,
   uploadObjectBuffer,
 } from '@/lib/r2';
+import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
 
 export const dynamic = 'force-dynamic';
 
 const MAX_ASSET_BYTES = 10 * 1024 * 1024; // 10MB
 
 export async function POST(request: Request) {
+  const rate = checkRateLimit(request, 'uploads-asset-direct', {
+    limit: 30,
+    windowMs: 60_000,
+  });
+  if (!rate.allowed) {
+    return rateLimitResponse(rate);
+  }
+
+  const contentLength = Number(request.headers.get('content-length') ?? 0);
+  if (Number.isFinite(contentLength) && contentLength > MAX_ASSET_BYTES + 1024 * 1024) {
+    return NextResponse.json(
+      { error: 'Image must be 10 MB or smaller' },
+      { status: 413 }
+    );
+  }
+
   let formData: FormData;
   try {
     formData = await request.formData();
@@ -41,10 +60,16 @@ export async function POST(request: Request) {
     return ownership.response;
   }
 
-  const contentType = rawFile.type || 'application/octet-stream';
-  if (!/^image\/[a-z0-9.+-]+$/i.test(contentType)) {
+  const contentType = (rawFile.type || 'application/octet-stream')
+    .split(';')[0]!
+    .trim()
+    .toLowerCase();
+  if (!SAFE_RASTER_IMAGE_MIMES.has(contentType)) {
     return NextResponse.json(
-      { error: 'Only image uploads are allowed for covers and image blocks' },
+      {
+        error:
+          'Only raster image uploads (PNG, JPEG, WebP, GIF, AVIF) are allowed for covers and image blocks',
+      },
       { status: 400 }
     );
   }
@@ -80,6 +105,12 @@ export async function POST(request: Request) {
       rawFile.name || 'image.png'
     );
     const body = Buffer.from(await rawFile.arrayBuffer());
+    if (!matchesImageMagicBytes(body, contentType)) {
+      return NextResponse.json(
+        { error: 'Uploaded file contents do not match the declared image type' },
+        { status: 400 }
+      );
+    }
     await uploadObjectBuffer({
       key,
       body,

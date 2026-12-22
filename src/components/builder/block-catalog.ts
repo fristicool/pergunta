@@ -135,7 +135,7 @@ export const BLOCK_CATALOG: BlockCatalogItem[] = [
     description: 'Upload documents, PDFs, or images',
     category: 'Inputs',
     keywords: ['upload', 'attachment', 'document', 'pdf', 'photo', 'dropzone'],
-    canBeRepeaterChild: true,
+    canBeRepeaterChild: false,
     canBeSectionChild: true,
     supportsRequired: true,
     supportsPlaceholder: false,
@@ -164,7 +164,7 @@ export const BLOCK_CATALOG: BlockCatalogItem[] = [
     type: 'radio',
     label: 'Option cards',
     shortLabel: 'Option cards',
-    description: 'Single choice with Tally A/B/C cards',
+    description: 'Single choice with clean A/B/C cards',
     category: 'Choice & Scale',
     keywords: ['radio', 'choice', 'single', 'cards', 'multiple choice', 'options'],
     canBeRepeaterChild: true,
@@ -212,7 +212,7 @@ export const BLOCK_CATALOG: BlockCatalogItem[] = [
     description: 'Searchable picker backed by server action',
     category: 'Choice & Scale',
     keywords: ['autocomplete', 'search', 'async', 'lookup', 'action', 'typeahead'],
-    canBeRepeaterChild: true,
+    canBeRepeaterChild: false,
     canBeSectionChild: true,
     supportsRequired: true,
     supportsPlaceholder: true,
@@ -454,6 +454,21 @@ export const BLOCK_CATALOG: BlockCatalogItem[] = [
     keyPrefix: 'computed',
   },
   {
+    type: 'payment',
+    label: 'Payment',
+    shortLabel: 'Payment',
+    description: 'Collect Mollie (iDEAL/SEPA/Card) or Stripe checkout payments',
+    category: 'Logic & Script',
+    keywords: ['pay', 'checkout', 'mollie', 'stripe', 'ideal', 'bancontact', 'sepa', 'billing', 'card'],
+    canBeRepeaterChild: false,
+    canBeSectionChild: true,
+    supportsRequired: false,
+    supportsPlaceholder: false,
+    supportsDefaultValue: false,
+    defaultLabel: 'Order payment',
+    keyPrefix: 'payment',
+  },
+  {
     type: 'hidden',
     label: 'Hidden field',
     shortLabel: 'Hidden',
@@ -624,6 +639,13 @@ export function createNewBlock(
   if (type === 'computed') {
     block.expression = '0';
     block.placeholder = `{{ values.${key} ?? '' }}`;
+  }
+
+  if (type === 'payment') {
+    block.paymentProvider = 'mollie';
+    block.currency = 'EUR';
+    block.amountExpression = '25';
+    block.paymentDescription = 'Order payment';
   }
 
   if (type === 'hidden') {

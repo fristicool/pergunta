@@ -823,7 +823,7 @@ export function DevToolsDrawer({
                           <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 text-zinc-300 tabular-nums">
                             {formatDuration(run.durationMs)}
                           </span>
-                          <span className="tabular-nums">
+                          <span suppressHydrationWarning className="tabular-nums">
                             {formatTime(run.timestamp)}
                           </span>
                         </div>

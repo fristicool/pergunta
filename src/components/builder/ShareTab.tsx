@@ -22,17 +22,7 @@ interface ShareTabProps {
   onSave: () => Promise<unknown>;
 }
 
-const PREFILLABLE_TYPES = new Set<BlockType>([
-  'text',
-  'textarea',
-  'number',
-  'email',
-  'select',
-  'checkbox',
-  'date',
-  'rating',
-  'hidden',
-]);
+import { flattenPrefillableBlocks } from '@/lib/prefill';
 
 interface PrefillRow {
   id: string;
@@ -64,7 +54,7 @@ export function ShareTab({
   }, []);
 
   const prefillableBlocks = useMemo(() => {
-    const list = blocks.filter((b) => b.key && PREFILLABLE_TYPES.has(b.type));
+    const list = flattenPrefillableBlocks(blocks);
     // Surface hidden fields first so URL bindings are effortless to discover
     return [...list].sort((a, b) => {
       if (a.type === 'hidden' && b.type !== 'hidden') return -1;
@@ -108,7 +98,7 @@ export function ShareTab({
     : basePath;
   const fullPrefillUrl = origin ? `${origin}${prefillHref}` : prefillHref;
 
-  const embedSrc = cleanEmbed ? `${fullUrl}?embed=1` : fullUrl;
+  const embedSrc = cleanEmbed ? `${fullUrl}?embed=1&transparent=1` : fullUrl;
   const safeIframeTitle = (title || 'Form').replace(/"/g, '&quot;');
   const embedCode = `<iframe src="${embedSrc}" width="100%" height="${embedHeight}" frameborder="0" marginheight="0" marginwidth="0" title="${safeIframeTitle}" style="border:0;border-radius:8px;"></iframe>`;
 

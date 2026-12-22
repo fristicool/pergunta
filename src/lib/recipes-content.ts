@@ -190,7 +190,7 @@ function onSubmit({ values, formMeta }) {
         blocks: [
           {
             kind: 'p',
-            text: 'Calling third-party geocoding or postal APIs directly from browser JavaScript triggers CORS errors and exposes API keys. In Pergunta, client.js calls form.callAction() with built-in debounce and caching, and the server executes ctx.fetch() inside the isolated node:vm sandbox restricted to your form’s allowedDomains list.',
+            text: 'Calling third-party geocoding or postal APIs directly from browser JavaScript triggers CORS errors and exposes API keys. In Pergunta, client.js calls form.callAction() with built-in debounce and caching, and the server executes ctx.fetch() inside the isolated QuickJS WebAssembly sandbox restricted to your form’s allowedDomains list.',
           },
         ],
       },
@@ -332,8 +332,10 @@ async function onBeforeLoad({ ctx }) {
     initialValues: {
       seatsRemaining: remaining,
     },
-    hints: {
-      seats: remaining > 0 ? remaining + ' seat(s) left' : 'Sold out — join waitlist',
+    fieldOverrides: {
+      seats: {
+        hint: remaining > 0 ? remaining + ' seat(s) left' : 'Sold out — join waitlist',
+      },
     },
   };
 }

@@ -69,6 +69,13 @@ export function buildLlmsTxt(): string {
         `- [${page.title}](${absoluteUrl(page.path)}): ${page.description}`
     ),
     '',
+    '## Pricing & Trust',
+    `- [Pricing](${absoluteUrl('/pricing')}): Pergunta Cloud plans (Free, Pro €29/mo, Team €79/mo hosted in the EU) plus 100% full-featured MIT self-hosting.`,
+    `- [Privacy Policy](${absoluteUrl('/privacy')}): GDPR-aligned data processing and self-hosting privacy details.`,
+    `- [Data Processing Agreement](${absoluteUrl('/dpa')}): GDPR Article 28 DPA for Managed EU Cloud workspaces and Team plans.`,
+    `- [Terms of Service](${absoluteUrl('/terms')}): Service terms for Pergunta Cloud and commercial plans.`,
+    `- [Imprint](${absoluteUrl('/imprint')}): Company and legal contact information.`,
+    '',
     '## Live Demo & Full Spec',
     `- [Event Ticket & VAT Checkout Live Demo](${absoluteUrl(SHOWCASE_DEMO_PATH)}): Public runnable demo showcasing repeater rows, live 21% VAT computation, conditional EU VAT validation, and deterministic booking references.`,
     `- [Full Documentation Bundle (llms-full.txt)](${absoluteUrl('/llms-full.txt')}): Consolidated plain-markdown specification of all Pergunta blocks, scripting APIs, recipes, templates, comparisons, and FAQs.`,

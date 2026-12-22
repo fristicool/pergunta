@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link';
 import {
   AlertCircle,
+  BarChart3,
   Check,
   ChevronDown,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   ExternalLink,
   Inbox,
   Loader2,
+  Mail,
   RefreshCw,
   RotateCcw,
   Share2,
@@ -24,18 +26,22 @@ import type {
   Block,
   SubmissionRecord,
   WebhookDeliveryRecord,
+  WorkspaceRole,
 } from '@/lib/types';
+import { AnalyticsPanel } from './AnalyticsPanel';
+import { EmailDeliveriesPanel } from './EmailsTab';
 
 interface ResponsesTabProps {
   formId: string;
   slug: string;
   blocks: Block[];
   submissions: SubmissionRecord[];
+  userRole?: WorkspaceRole;
   onSubmissionsChange: (next: SubmissionRecord[]) => void;
   onGoToShare: () => void;
 }
 
-type ResponsesSubTab = 'submissions' | 'deliveries';
+type ResponsesSubTab = 'submissions' | 'analytics' | 'deliveries' | 'emails';
 
 function escapeCsvCell(value: unknown): string {
   let str: string;
@@ -190,13 +196,25 @@ export function ResponsesTab({
   slug,
   blocks,
   submissions,
+  userRole = 'admin',
   onSubmissionsChange,
   onGoToShare,
 }: ResponsesTabProps) {
+  const canReplayWebhooks = userRole !== 'editor';
   const [subTab, setSubTab] = useState<ResponsesSubTab>('submissions');
 
   // Submissions state
   const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  // Escape key closes response inspector slide-over
+  useEffect(() => {
+    if (!selectedId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedId]);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -340,6 +358,11 @@ export function ResponsesTab({
     [submissions]
   );
 
+  const hasPayments = useMemo(
+    () => submissions.some((sub) => Boolean(sub.paymentStatus)),
+    [submissions]
+  );
+
   const selectedSubmission = useMemo(
     () => submissions.find((s) => s.id === selectedId) ?? null,
     [submissions, selectedId]
@@ -418,15 +441,28 @@ export function ResponsesTab({
       }
     }
 
+    const hasAnyPayment = submissions.some((s) => Boolean(s.paymentStatus));
+
     const headers = [
       'submission_id',
       'submitted_at',
+      ...(hasAnyPayment
+        ? ['payment_status', 'payment_provider', 'payment_amount_cents', 'payment_currency']
+        : []),
       ...allKeys,
       'server_output',
     ];
     const rows = submissions.map((sub) => [
       escapeCsvCell(sub.id),
       escapeCsvCell(sub.createdAt),
+      ...(hasAnyPayment
+        ? [
+            escapeCsvCell(sub.paymentStatus ?? ''),
+            escapeCsvCell(sub.paymentProvider ?? ''),
+            escapeCsvCell(sub.paymentAmountCents ?? ''),
+            escapeCsvCell(sub.paymentCurrency ?? ''),
+          ]
+        : []),
       ...allKeys.map((k) => escapeCsvCell(sub.values?.[k])),
       escapeCsvCell(sub.serverOutput ? JSON.stringify(sub.serverOutput) : ''),
     ]);
@@ -513,6 +549,20 @@ export function ResponsesTab({
                 <button
                   type="button"
                   role="tab"
+                  aria-selected={subTab === 'analytics'}
+                  onClick={() => setSubTab('analytics')}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition-colors ${
+                    subTab === 'analytics'
+                      ? 'bg-[#191919] text-white'
+                      : 'text-[#787774] hover:text-[#37352F]'
+                  }`}
+                >
+                  <BarChart3 className="h-3 w-3" />
+                  <span>Analytics</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
                   aria-selected={subTab === 'deliveries'}
                   onClick={() => setSubTab('deliveries')}
                   className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition-colors ${
@@ -535,6 +585,20 @@ export function ResponsesTab({
                     </span>
                   )}
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={subTab === 'emails'}
+                  onClick={() => setSubTab('emails')}
+                  className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition-colors ${
+                    subTab === 'emails'
+                      ? 'bg-[#191919] text-white'
+                      : 'text-[#787774] hover:text-[#37352F]'
+                  }`}
+                >
+                  <Mail className="h-3 w-3" />
+                  <span>Emails</span>
+                </button>
               </div>
             </div>
 
@@ -555,7 +619,7 @@ export function ResponsesTab({
                   </>
                 )}
               </div>
-            ) : (
+            ) : subTab === 'deliveries' ? (
               <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[#787774]">
                 <span className="tabular-nums">
                   <strong className="font-semibold text-[#37352F]">
@@ -574,7 +638,7 @@ export function ResponsesTab({
                   </>
                 )}
               </div>
-            )}
+            ) : null}
           </div>
 
           {subTab === 'submissions' ? (
@@ -611,7 +675,7 @@ export function ResponsesTab({
                 Export JSON
               </button>
             </div>
-          ) : (
+          ) : subTab === 'deliveries' ? (
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -627,10 +691,22 @@ export function ResponsesTab({
                 Refresh
               </button>
             </div>
-          )}
+          ) : null}
         </div>
 
         {/* SUB-TAB 1: SUBMISSIONS */}
+        {subTab === 'analytics' && (
+          <div className="mt-6">
+            <AnalyticsPanel formId={formId} />
+          </div>
+        )}
+
+        {subTab === 'emails' && (
+          <div className="mt-6">
+            <EmailDeliveriesPanel formId={formId} />
+          </div>
+        )}
+
         {subTab === 'submissions' && (
           <>
             {errorMsg && (
@@ -698,6 +774,11 @@ export function ResponsesTab({
                           Reference
                         </th>
                       )}
+                      {hasPayments && (
+                        <th className="whitespace-nowrap py-2.5 pr-4 font-medium">
+                          Payment
+                        </th>
+                      )}
                       <th className="w-16 py-2.5 text-right font-medium">
                         <span className="sr-only">Actions</span>
                       </th>
@@ -737,6 +818,31 @@ export function ResponsesTab({
                           {hasReferenceCode && (
                             <td className="whitespace-nowrap py-3 pr-4 font-mono text-[12px] text-[#37352F]">
                               {refCode ?? '—'}
+                            </td>
+                          )}
+                          {hasPayments && (
+                            <td className="whitespace-nowrap py-3 pr-4">
+                              {sub.paymentStatus ? (
+                                <span
+                                  className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium capitalize ${
+                                    sub.paymentStatus === 'paid'
+                                      ? 'bg-emerald-50 text-emerald-700'
+                                      : sub.paymentStatus === 'pending'
+                                        ? 'bg-amber-50 text-amber-700'
+                                        : 'bg-red-50 text-red-700'
+                                  }`}
+                                >
+                                  <span>{sub.paymentStatus}</span>
+                                  {typeof sub.paymentAmountCents === 'number' && (
+                                    <span className="font-mono tabular-nums">
+                                      {(sub.paymentAmountCents / 100).toFixed(2)}{' '}
+                                      {(sub.paymentCurrency ?? 'EUR').toUpperCase()}
+                                    </span>
+                                  )}
+                                </span>
+                              ) : (
+                                <span className="text-[#9B9A97]">—</span>
+                              )}
                             </td>
                           )}
                           <td
@@ -930,23 +1036,25 @@ export function ResponsesTab({
                             {formatRelativeTime(delivery.createdAt)}
                           </span>
 
-                          {/* 1-Click Replay Button */}
-                          <button
-                            type="button"
-                            disabled={isReplaying}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleReplayDelivery(delivery);
-                            }}
-                            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-[#DFDFDE] bg-white px-2 text-[11.5px] font-medium text-[#37352F] transition-colors hover:bg-[#F5F5F4] disabled:opacity-50"
-                          >
-                            {isReplaying ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <RotateCcw className="h-3 w-3 text-[#787774]" />
-                            )}
-                            Replay
-                          </button>
+                          {/* 1-Click Replay Button (Developers & Admins only) */}
+                          {canReplayWebhooks && (
+                            <button
+                              type="button"
+                              disabled={isReplaying}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleReplayDelivery(delivery);
+                              }}
+                              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-[#DFDFDE] bg-white px-2 text-[11.5px] font-medium text-[#37352F] transition-colors hover:bg-[#F5F5F4] disabled:opacity-50"
+                            >
+                              {isReplaying ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <RotateCcw className="h-3 w-3 text-[#787774]" />
+                              )}
+                              Replay
+                            </button>
+                          )}
                         </div>
 
                         {/* Expanded Inspector */}
@@ -1114,6 +1222,15 @@ export function ResponsesTab({
                 </div>
               </div>
               <div className="flex items-center gap-1">
+                <a
+                  href={`/api/forms/${formId}/submissions/${selectedSubmission.id}/invoice.pdf`}
+                  title="Download PDF invoice / receipt"
+                  aria-label="Download PDF invoice"
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-[#787774] hover:bg-[#F5F5F4] hover:text-[#37352F]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  PDF
+                </a>
                 <button
                   type="button"
                   onClick={() => void handleCopySubmission(selectedSubmission)}
@@ -1156,6 +1273,33 @@ export function ResponsesTab({
 
             {/* Body */}
             <div className="flex-1 space-y-6 overflow-y-auto px-5 py-5">
+              {/* Payment Summary (when applicable) */}
+              {selectedSubmission.paymentStatus && (
+                <div className="rounded-md border border-[#EBEBEA] bg-[#FAF9F7] px-3.5 py-2.5 text-[12.5px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#9B9A97]">
+                      Payment ({selectedSubmission.paymentProvider || 'provider'})
+                    </span>
+                    <span className="rounded-full bg-[#EFEFEE] px-2 py-0.5 text-[11px] font-semibold uppercase text-[#37352F]">
+                      {selectedSubmission.paymentStatus}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex items-center justify-between gap-2 font-mono text-[12px] text-[#37352F]">
+                    <span>
+                      {selectedSubmission.paymentAmountCents !== null &&
+                      selectedSubmission.paymentAmountCents !== undefined
+                        ? `${selectedSubmission.paymentCurrency || 'EUR'} ${(selectedSubmission.paymentAmountCents / 100).toFixed(2)}`
+                        : '—'}
+                    </span>
+                    {selectedSubmission.paymentExternalId && (
+                      <span className="truncate text-[#787774]">
+                        {selectedSubmission.paymentExternalId}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* Formatted Field Values */}
               <div>
                 <h3 className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#9B9A97]">
@@ -1202,6 +1346,14 @@ export function ResponsesTab({
                                     Download
                                   </a>
                                 </div>
+                              ) : typeof val === 'string' &&
+                                val.startsWith('data:image/') ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={val}
+                                  alt={label}
+                                  className="max-h-32 rounded border border-[#EBEBEA] bg-white p-1"
+                                />
                               ) : Array.isArray(val) ? (
                                 <div className="space-y-1.5 pt-0.5">
                                   {val.map((item, idx) => (

@@ -1,12 +1,14 @@
 import { notFound, redirect } from 'next/navigation';
 import {
-  claimUnownedFormsForUser,
+  ensurePersonalWorkspace,
   getFormById,
+  getUserRoleForForm,
   listScriptRevisions,
   listSubmissionsByFormId,
 } from '@/db/queries';
 import { getCurrentUser } from '@/lib/auth';
-import { isAuth0Configured } from '@/lib/auth0';
+import { stripSecretsForRole } from '@/lib/rbac';
+import type { WorkspaceRole } from '@/lib/types';
 import {
   FormBuilder,
   type BuilderTab,
@@ -15,7 +17,7 @@ import {
 export const dynamic = 'force-dynamic';
 
 function resolveInitialTab(raw?: string): BuilderTab {
-  if (raw === 'responses' || raw === 'share') {
+  if (raw === 'responses' || raw === 'emails' || raw === 'share' || raw === 'embed') {
     return raw;
   }
   return 'build';
@@ -35,9 +37,6 @@ export default async function BuilderPage({
   ]);
 
   if (!user) {
-    if (isAuth0Configured()) {
-      redirect(`/auth/login?returnTo=${encodeURIComponent(`/builder/${id}`)}`);
-    }
     redirect('/dashboard');
   }
 
@@ -46,11 +45,16 @@ export default async function BuilderPage({
     notFound();
   }
 
-  if (!form.ownerId) {
-    await claimUnownedFormsForUser(user.sub);
-    form = { ...form, ownerId: user.sub };
-  } else if (form.ownerId !== user.sub) {
+  const resolvedRole = await getUserRoleForForm(form, user);
+  if (!resolvedRole) {
     notFound();
+  }
+  const userRole: WorkspaceRole = resolvedRole;
+  form = stripSecretsForRole(form, userRole);
+
+  if (!form.workspaceId) {
+    const personalWs = await ensurePersonalWorkspace(user);
+    form = { ...form, workspaceId: personalWs.id };
   }
 
   const [submissions, revisions] = await Promise.all([
@@ -65,6 +69,8 @@ export default async function BuilderPage({
       initialSubmissions={submissions}
       initialRevisions={revisions}
       initialTab={initialTab}
+      userRole={userRole}
+      workspaceId={form.workspaceId ?? null}
     />
   );
 }

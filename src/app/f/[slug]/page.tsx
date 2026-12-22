@@ -1,13 +1,20 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { getFormBySlug, getPublicFormBySlug } from '@/db/queries';
+import {
+  getFormBySlug,
+  getFormWorkspaceEntitlements,
+  getPublicFormBySlug,
+  getUserRoleForForm,
+  resolveRuntimeForm,
+  toPublicForm,
+} from '@/db/queries';
 import { getCurrentUser } from '@/lib/auth';
+import { canRolePerform } from '@/lib/rbac';
 import { SHOWCASE_PUBLIC_SLUGS } from '@/lib/site';
 import {
   createKvAdapter,
   runBeforeLoadAsync,
 } from '@/lib/engine/server-runner';
-import type { FormRecord } from '@/lib/types';
 import { FormRunner } from '@/components/runner/FormRunner';
 
 export const dynamic = 'force-dynamic';
@@ -72,13 +79,24 @@ export default async function LiveFormPage({
     getCurrentUser(),
   ]);
 
-  const form = await getFormBySlug(slug);
-  if (!form) {
+  const rawForm = await getFormBySlug(slug);
+  if (!rawForm) {
     notFound();
   }
 
+  const wantsStaging =
+    isTruthyFlag(getParamValue(resolvedSearchParams, 'staging')) ||
+    isTruthyFlag(getParamValue(resolvedSearchParams, 'preview'));
+  const userRole = user ? await getUserRoleForForm(rawForm, user) : null;
+  const canEdit = Boolean(userRole);
+  const canInspectScripts = canRolePerform(userRole, 'edit_scripts');
+  const useDraft = wantsStaging && canEdit;
+
+  // Serve published snapshot in production when available (draft isolated for staging/preview)
+  const form = resolveRuntimeForm(rawForm, { allowDraft: useDraft });
+
   // Execute server-side onBeforeLoad hook BEFORE rendering (with real KV & server secrets)
-  const beforeLoadResult = await runBeforeLoadAsync(
+  const rawBeforeLoad = await runBeforeLoadAsync(
     form.serverScript,
     {
       formMeta: {
@@ -96,19 +114,41 @@ export default async function LiveFormPage({
     }
   );
 
-  // Strip server secrets & allowedDomains before serializing form props to client HTML
-  const publicForm: FormRecord = {
-    ...form,
-    scriptConfig: { allowedDomains: [], secrets: {} },
-  };
+  // Strip debug telemetry from public SSR bootstrap unless caller can edit scripts
+  const beforeLoadResult = canInspectScripts
+    ? rawBeforeLoad
+    : {
+        ...rawBeforeLoad,
+        logs: [],
+        outboundRequests: [],
+        kvChanges: [],
+      };
+
+  // Strip serverScript, emailConfig, secrets, fixtures, snapshot & owner IDs before SSR serialization
+  const { entitlements } = await getFormWorkspaceEntitlements(rawForm);
+  const sanitized = toPublicForm(form);
+  const publicForm =
+    entitlements.multiTenant && !entitlements.hideBranding
+      ? {
+          ...sanitized,
+          theme: { ...sanitized.theme, hideBranding: false },
+        }
+      : sanitized;
 
   const initialDebug =
-    isTruthyFlag(getParamValue(resolvedSearchParams, 'debug')) ||
-    isTruthyFlag(getParamValue(resolvedSearchParams, 'preview'));
+    canInspectScripts &&
+    (isTruthyFlag(getParamValue(resolvedSearchParams, 'debug')) ||
+      isTruthyFlag(getParamValue(resolvedSearchParams, 'preview')));
 
   const isEmbed = isTruthyFlag(getParamValue(resolvedSearchParams, 'embed'));
-  const canEdit = Boolean(
-    user && (!form.ownerId || form.ownerId === user.sub)
+  const rawEmbedTheme = getParamValue(resolvedSearchParams, 'theme');
+  const embedTheme =
+    rawEmbedTheme === 'light' || rawEmbedTheme === 'dark'
+      ? rawEmbedTheme
+      : undefined;
+  const embedId = getParamValue(resolvedSearchParams, 'embedId')?.trim() || undefined;
+  const transparentBg = isTruthyFlag(
+    getParamValue(resolvedSearchParams, 'transparent')
   );
 
   return (
@@ -117,7 +157,11 @@ export default async function LiveFormPage({
       ssrBootstrap={beforeLoadResult}
       initialDebug={initialDebug}
       isEmbed={isEmbed}
+      embedTheme={embedTheme}
+      embedId={embedId}
+      transparentBg={transparentBg}
       canEdit={canEdit}
+      isStaging={useDraft}
       urlParams={resolvedSearchParams}
     />
   );

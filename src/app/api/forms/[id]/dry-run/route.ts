@@ -6,6 +6,7 @@ import {
   runBeforeLoadAsync,
   runServerScriptAsync,
 } from '@/lib/engine/server-runner';
+import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
 import type {
   BeforeLoadResult,
   ScriptConfig,
@@ -36,7 +37,14 @@ const dryRunInputSchema = z.object({
 
 export async function POST(request: Request, context: RouteContext) {
   const { id } = await context.params;
-  const ownership = await requireOwnedForm(id);
+  const rate = checkRateLimit(request, `dry-run:${id}`, {
+    limit: 60,
+    windowMs: 60_000,
+  });
+  if (!rate.allowed) {
+    return rateLimitResponse(rate);
+  }
+  const ownership = await requireOwnedForm(id, 'edit_scripts');
   if (!ownership.ok) {
     return ownership.response;
   }

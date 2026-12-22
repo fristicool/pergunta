@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { getFormById } from '@/db/queries';
+import { getFormById, resolveRuntimeForm } from '@/db/queries';
 import {
   buildSubmissionObjectKey,
   createPresignedUploadUrl,
@@ -48,10 +48,11 @@ export async function POST(request: Request, context: RouteContext) {
     return validationErrorResponse(validated.error);
   }
 
-  const form = await getFormById(id);
-  if (!form) {
+  const rawForm = await getFormById(id);
+  if (!rawForm) {
     return NextResponse.json({ error: 'Form not found' }, { status: 404 });
   }
+  const form = resolveRuntimeForm(rawForm, { allowDraft: false });
 
   const block = findBlockByKey(form.blocks, validated.data.blockKey);
   if (!block) {

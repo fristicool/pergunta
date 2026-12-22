@@ -1,7 +1,7 @@
 import { ImageResponse } from 'next/og';
 
 export const alt =
-  'Pergunta — Tally-Style Programmable Form Builder for Developers';
+  'Pergunta — The Programmable Form Platform for Teams';
 export const size = {
   width: 1200,
   height: 630,
@@ -9,7 +9,7 @@ export const size = {
 export const contentType = 'image/png';
 
 export default function OpenGraphImage() {
-  const pills = ['27 Blocks', 'client.js', 'node:vm', 'ctx.kv', 'HMAC Webhooks'];
+  const pills = ['28 Blocks', 'client.js', 'QuickJS WASM', 'ctx.kv', 'HMAC Webhooks'];
 
   return new ImageResponse(
     (
@@ -79,7 +79,7 @@ export default function OpenGraphImage() {
                 letterSpacing: -2,
               }}
             >
-              Tally-style forms, programmable end to end.
+              The programmable form platform for teams.
             </div>
             <div
               style={{
@@ -164,7 +164,7 @@ export default function OpenGraphImage() {
               }}
             >
               <div style={{ display: 'flex' }}>server.js</div>
-              <div style={{ display: 'flex', color: '#F26444' }}>node:vm</div>
+              <div style={{ display: 'flex', color: '#F26444' }}>QuickJS WASM</div>
             </div>
             <div
               style={{

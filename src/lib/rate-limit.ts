@@ -38,13 +38,35 @@ export function clearRateLimitStore(): void {
 }
 
 export function extractClientIp(request: Request): string {
-  const cfIp = request.headers.get('cf-connecting-ip')?.trim();
-  if (cfIp) return cfIp;
+  const trustProxy = process.env.TRUST_PROXY?.toLowerCase() !== 'false';
+  if (!trustProxy) {
+    return 'unknown';
+  }
+
+  const trustCf = process.env.TRUST_CLOUDFLARE_IP?.toLowerCase() !== 'false';
+  if (trustCf) {
+    const cfIp = request.headers.get('cf-connecting-ip')?.trim();
+    if (cfIp) return cfIp;
+  }
 
   const forwardedFor = request.headers.get('x-forwarded-for');
   if (forwardedFor) {
-    const first = forwardedFor.split(',')[0]?.trim();
-    if (first) return first;
+    const hops = forwardedFor
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    // Prefer the rightmost non-private hop to avoid spoofed leftmost client headers
+    for (let i = hops.length - 1; i >= 0; i -= 1) {
+      const hop = hops[i]!;
+      const isPrivate =
+        hop.startsWith('10.') ||
+        hop.startsWith('127.') ||
+        hop.startsWith('192.168.') ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(hop) ||
+        hop === '::1';
+      if (!isPrivate) return hop;
+    }
+    if (hops[0]) return hops[0];
   }
 
   const realIp = request.headers.get('x-real-ip')?.trim();

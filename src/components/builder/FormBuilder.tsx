@@ -5,12 +5,15 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowRight,
   Code2,
   Eye,
   Loader2,
+  Lock,
   Plus,
 } from 'lucide-react';
+import { canRolePerform, findBrokenScriptKeyReferences } from '@/lib/rbac';
 import {
   buildOnChangeStub,
   findKeyReferences,
@@ -21,12 +24,14 @@ import {
   SLUG_REGEX,
   type Block,
   type BlockType,
+  type FormEmailConfig,
   type FormRecord,
   type FormTheme,
   type ScriptConfig,
   type ScriptFixture,
   type ScriptRevision,
   type SubmissionRecord,
+  type WorkspaceRole,
 } from '@/lib/types';
 import { BrandMark } from '@/components/marketing/BrandMark';
 import {
@@ -55,16 +60,20 @@ import {
   type FormDraftPayload,
   type ScriptTab,
 } from './ScriptsDrawer';
+import { EmailsTab } from './EmailsTab';
+import { EmbedTab } from './EmbedTab';
 import { ShareTab } from './ShareTab';
 import { SlashCommandMenu } from './SlashCommandMenu';
 
-export type BuilderTab = 'build' | 'responses' | 'share';
+export type BuilderTab = 'build' | 'responses' | 'emails' | 'share' | 'embed';
 
 interface FormBuilderProps {
   initialForm: FormRecord;
   initialSubmissions: SubmissionRecord[];
   initialRevisions?: ScriptRevision[];
   initialTab?: BuilderTab;
+  userRole?: WorkspaceRole;
+  workspaceId?: string | null;
 }
 
 interface VisualRowItem {
@@ -194,6 +203,7 @@ function serializeDraft(draft: FormDraftPayload): string {
     theme: normalizeTheme(draft.theme),
     fixtures: draft.fixtures,
     scriptConfig: normalizeScriptConfig(draft.scriptConfig),
+    emailConfig: draft.emailConfig ?? {},
   });
 }
 
@@ -202,8 +212,11 @@ export function FormBuilder({
   initialSubmissions,
   initialRevisions = [],
   initialTab = 'build',
+  userRole = 'admin',
+  workspaceId = null,
 }: FormBuilderProps) {
   const router = useRouter();
+  const canEditScripts = canRolePerform(userRole, 'edit_scripts');
 
   const [activeTab, setActiveTab] = useState<BuilderTab>(initialTab);
   const [submissions, setSubmissions] =
@@ -227,7 +240,14 @@ export function FormBuilder({
   const [scriptConfig, setScriptConfig] = useState<ScriptConfig>(() =>
     normalizeScriptConfig(initialForm.scriptConfig)
   );
+  const [emailConfig, setEmailConfig] = useState<FormEmailConfig>(
+    () => initialForm.emailConfig ?? {}
+  );
   const [savedSlug, setSavedSlug] = useState(initialForm.slug);
+  const [publishedAt, setPublishedAt] = useState<string | null>(
+    initialForm.publishedAt ?? null
+  );
+  const [isPublishing, setIsPublishing] = useState(false);
 
   const initialSnapshot = useMemo(
     () =>
@@ -241,6 +261,7 @@ export function FormBuilder({
         theme: normalizeTheme(initialForm.theme),
         fixtures: initialForm.fixtures ?? [],
         scriptConfig: normalizeScriptConfig(initialForm.scriptConfig),
+        emailConfig: initialForm.emailConfig ?? {},
       }),
     [initialForm]
   );
@@ -285,6 +306,7 @@ export function FormBuilder({
       theme: normalizeTheme(theme),
       fixtures,
       scriptConfig: normalizeScriptConfig(scriptConfig),
+      emailConfig,
     }),
     [
       title,
@@ -296,12 +318,23 @@ export function FormBuilder({
       theme,
       fixtures,
       scriptConfig,
+      emailConfig,
     ]
   );
 
   const currentSnapshot = useMemo(() => serializeDraft(draft), [draft]);
   const hasUnsavedChanges = currentSnapshot !== savedSnapshot;
   const hasUnsavedSlug = slug.trim() !== savedSlug;
+  const brokenScriptRefs = useMemo(
+    () =>
+      findBrokenScriptKeyReferences({
+        currentBlocks: blocks,
+        clientScript,
+        serverScript,
+      }),
+    [blocks, clientScript, serverScript]
+  );
+
   const hasScripts =
     clientScript.trim().length > 0 || serverScript.trim().length > 0;
 
@@ -355,11 +388,16 @@ export function FormBuilder({
           slug: trimmedSlug,
           description,
           blocks,
-          clientScript,
-          serverScript,
           theme: cleanedTheme,
-          fixtures,
-          scriptConfig: normalizeScriptConfig(scriptConfig),
+          emailConfig,
+          ...(canEditScripts
+            ? {
+                clientScript,
+                serverScript,
+                fixtures,
+                scriptConfig: normalizeScriptConfig(scriptConfig),
+              }
+            : {}),
         }),
       });
 
@@ -378,6 +416,7 @@ export function FormBuilder({
       const savedTheme = normalizeTheme(saved.theme);
       const savedFixtures = saved.fixtures ?? [];
       const savedConfig = normalizeScriptConfig(saved.scriptConfig);
+      const savedEmailConfig = saved.emailConfig ?? {};
       setTitle(saved.title);
       setSlug(saved.slug);
       setSavedSlug(saved.slug);
@@ -388,6 +427,7 @@ export function FormBuilder({
       setTheme(savedTheme);
       setFixtures(savedFixtures);
       setScriptConfig(savedConfig);
+      setEmailConfig(savedEmailConfig);
 
       setSavedSnapshot(
         serializeDraft({
@@ -400,6 +440,7 @@ export function FormBuilder({
           theme: savedTheme,
           fixtures: savedFixtures,
           scriptConfig: savedConfig,
+          emailConfig: savedEmailConfig,
         })
       );
       setSaveState('idle');
@@ -436,6 +477,8 @@ export function FormBuilder({
     theme,
     fixtures,
     scriptConfig,
+    emailConfig,
+    canEditScripts,
   ]);
 
   // Cmd/Ctrl+S keyboard shortcut
@@ -466,7 +509,7 @@ export function FormBuilder({
         }
         targetSlug = saved.slug;
       }
-      router.push(`/f/${encodeURIComponent(targetSlug)}?debug=1`);
+      router.push(`/f/${encodeURIComponent(targetSlug)}?staging=1&debug=1`);
     } finally {
       setIsPreviewing(false);
     }
@@ -1069,6 +1112,18 @@ export function FormBuilder({
 
           <button
             type="button"
+            onClick={() => switchTab('emails')}
+            className={`inline-flex h-full items-center border-b-2 text-[13px] transition-colors ${
+              activeTab === 'emails'
+                ? 'border-[#191919] font-medium text-[#37352F]'
+                : 'border-transparent text-[#787774] hover:text-[#37352F]'
+            }`}
+          >
+            Emails
+          </button>
+
+          <button
+            type="button"
             onClick={() => switchTab('share')}
             className={`inline-flex h-full items-center border-b-2 text-[13px] transition-colors ${
               activeTab === 'share'
@@ -1077,6 +1132,18 @@ export function FormBuilder({
             }`}
           >
             Share
+          </button>
+
+          <button
+            type="button"
+            onClick={() => switchTab('embed')}
+            className={`inline-flex h-full items-center border-b-2 text-[13px] transition-colors ${
+              activeTab === 'embed'
+                ? 'border-[#191919] font-medium text-[#37352F]'
+                : 'border-transparent text-[#787774] hover:text-[#37352F]'
+            }`}
+          >
+            Embed
           </button>
         </nav>
 
@@ -1110,29 +1177,38 @@ export function FormBuilder({
             )}
           </div>
 
-          {/* </> Scripts toggle (usable in Build tab) */}
-          {activeTab === 'build' && (
-            <button
-              type="button"
-              onClick={handleToggleScripts}
-              aria-pressed={isScriptsOpen}
-              title="Toggle client.js, onSubmit.js & JSON Sync"
-              className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[13px] transition-colors ${
-                isScriptsOpen
-                  ? 'border-[#191919] bg-[#F5F5F4] font-medium text-[#37352F]'
-                  : 'border-[#EBEBEA] bg-white text-[#37352F] hover:bg-[#F5F5F4]'
-              }`}
-            >
-              <Code2 className="h-3.5 w-3.5 text-[#787774]" />
-              <span className="hidden sm:inline">Scripts</span>
-              {hasScripts && (
-                <span
-                  className="h-1.5 w-1.5 rounded-full bg-[#0F766E]"
-                  title="Form has custom scripts"
-                />
-              )}
-            </button>
-          )}
+          {/* </> Scripts toggle (usable in Build tab; locked for Editor role) */}
+          {activeTab === 'build' &&
+            (canEditScripts ? (
+              <button
+                type="button"
+                onClick={handleToggleScripts}
+                aria-pressed={isScriptsOpen}
+                title="Toggle client.js, onSubmit.js & JSON Sync"
+                className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[13px] transition-colors ${
+                  isScriptsOpen
+                    ? 'border-[#191919] bg-[#F5F5F4] font-medium text-[#37352F]'
+                    : 'border-[#EBEBEA] bg-white text-[#37352F] hover:bg-[#F5F5F4]'
+                }`}
+              >
+                <Code2 className="h-3.5 w-3.5 text-[#787774]" />
+                <span className="hidden sm:inline">Scripts</span>
+                {hasScripts && (
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-[#0F766E]"
+                    title="Form has custom scripts"
+                  />
+                )}
+              </button>
+            ) : (
+              <span
+                title="Only Developers and Admins can edit scripts, allowed domains, and secrets"
+                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[#EBE9E4] bg-[#FAF9F7] px-2.5 text-[12px] text-[#6F6D66]"
+              >
+                <Lock className="h-3 w-3" />
+                <span className="hidden sm:inline">Editor · Scripts locked</span>
+              </span>
+            ))}
 
           {/* Preview button */}
           <button
@@ -1163,6 +1239,98 @@ export function FormBuilder({
             ) : null}
             <span>Save</span>
           </button>
+
+          {canEditScripts && (
+            <button
+              type="button"
+              disabled={isPublishing || saveState === 'saving'}
+              onClick={() => {
+                setIsPublishing(true);
+                void (async () => {
+                  try {
+                    const saved = await handleSave();
+                    if (!saved) return;
+                    const res = await fetch(`/api/forms/${initialForm.id}/publish`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ action: 'publish' }),
+                    });
+                    const data = (await res.json().catch(() => null)) as {
+                      form?: FormRecord;
+                      error?: string;
+                    } | null;
+                    if (res.ok && data?.form) {
+                      setPublishedAt(data.form.publishedAt ?? new Date().toISOString());
+                    } else {
+                      setSaveState('error');
+                      setSaveError(
+                        data?.error || `Failed to publish form (HTTP ${res.status})`
+                      );
+                    }
+                  } catch (err) {
+                    setSaveState('error');
+                    setSaveError(
+                      err instanceof Error ? err.message : 'Failed to publish form'
+                    );
+                  } finally {
+                    setIsPublishing(false);
+                  }
+                })();
+              }}
+              title={
+                publishedAt
+                  ? `Live snapshot published ${publishedAt}. Click to publish latest draft.`
+                  : 'Publish current draft as the live production version'
+              }
+              className="inline-flex h-7 items-center gap-1.5 rounded-md bg-[#E04826] px-3 text-[13px] font-medium text-white transition-colors hover:bg-[#C53B1B] disabled:opacity-60"
+            >
+              {isPublishing ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : null}
+              <span>{publishedAt ? 'Republish' : 'Publish'}</span>
+            </button>
+          )}
+          {canEditScripts && publishedAt && (
+            <button
+              type="button"
+              disabled={isPublishing || saveState === 'saving'}
+              onClick={() => {
+                setIsPublishing(true);
+                void (async () => {
+                  try {
+                    const res = await fetch(`/api/forms/${initialForm.id}/publish`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ action: 'unpublish' }),
+                    });
+                    const data = (await res.json().catch(() => null)) as {
+                      form?: FormRecord;
+                      error?: string;
+                    } | null;
+                    if (res.ok && data?.form) {
+                      setPublishedAt(null);
+                    } else {
+                      setSaveState('error');
+                      setSaveError(
+                        data?.error || `Failed to unpublish form (HTTP ${res.status})`
+                      );
+                    }
+                  } catch (err) {
+                    setSaveState('error');
+                    setSaveError(
+                      err instanceof Error ? err.message : 'Failed to unpublish form'
+                    );
+                  } finally {
+                    setIsPublishing(false);
+                  }
+                })();
+              }}
+              title="Clear published snapshot (reverts live form to draft)"
+              className="hidden h-7 items-center rounded-md border border-[#EBE9E4] bg-white px-2 text-[12px] text-[#6F6D66] transition-colors hover:bg-[#F5F5F4] hover:text-[#191919] disabled:opacity-60 xl:inline-flex"
+            >
+              Unpublish
+            </button>
+          )}
         </div>
       </header>
 
@@ -1201,6 +1369,27 @@ export function FormBuilder({
 
               {/* Centered Document Column (extra left room on md+ for hover gutter) */}
               <div className="mx-auto max-w-[688px] px-6 pb-28 pt-8 md:pl-20 md:pr-6">
+                {brokenScriptRefs.length > 0 && (
+                  <div
+                    role="alert"
+                    className="mb-5 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12.5px] text-amber-900"
+                  >
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <div className="min-w-0 space-y-1">
+                      <div className="font-semibold">
+                        Renamed or removed field keys are still referenced by logic:
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11.5px]">
+                        {brokenScriptRefs.map((ref) => (
+                          <span key={ref.key}>
+                            <strong>{ref.key}</strong> ({ref.locations.join(', ')})
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Cover, Icon & Customize Ghost Toolbar */}
                 <div onClick={(e) => e.stopPropagation()}>
                   <HeaderCustomizer
@@ -1281,7 +1470,7 @@ export function FormBuilder({
                           onSelectForFocus={handleSelectForFocus}
                           onToggleSettings={handleToggleSettings}
                           onOpenChildSettings={handleOpenChildSettings}
-                          onJumpToCode={handleJumpToCode}
+                          onJumpToCode={canEditScripts ? handleJumpToCode : undefined}
                           onUpdate={handleUpdateBlock}
                           onUpdateRepeaterChild={handleUpdateRepeaterChild}
                           onInsertBelow={handleInsertBelow}
@@ -1339,7 +1528,7 @@ export function FormBuilder({
                               onSelectForFocus={handleSelectForFocus}
                               onToggleSettings={handleToggleSettings}
                               onOpenChildSettings={handleOpenChildSettings}
-                              onJumpToCode={handleJumpToCode}
+                              onJumpToCode={canEditScripts ? handleJumpToCode : undefined}
                               onUpdate={handleUpdateBlock}
                               onUpdateRepeaterChild={handleUpdateRepeaterChild}
                               onInsertBelow={handleInsertBelow}
@@ -1431,7 +1620,7 @@ export function FormBuilder({
             </main>
 
             {/* Right Pane: Scripts Split Drawer OR Contextual Block Settings */}
-            {isScriptsOpen ? (
+            {canEditScripts && isScriptsOpen ? (
               <div className="fixed inset-0 top-12 z-30 flex md:static md:w-[50%] md:min-w-[440px] md:max-w-[720px] md:shrink-0">
                 <ScriptsDrawer
                   formId={initialForm.id}
@@ -1457,6 +1646,24 @@ export function FormBuilder({
               <div className="fixed inset-y-0 right-0 top-12 z-30 flex w-[300px] border-l border-[#EBEBEA] bg-[#FBFBFB] shadow-lg md:static md:shrink-0 md:shadow-none">
                 <BlockInspector
                   formId={initialForm.id}
+                  workspaceId={workspaceId ?? initialForm.workspaceId ?? null}
+                  userRole={userRole}
+                  formSecrets={scriptConfig.secrets}
+                  onUpdateFormSecret={
+                    canEditScripts
+                      ? (secretKey, secretValue) => {
+                          setScriptConfig((prev) => {
+                            const nextSecrets = { ...(prev.secrets ?? {}) };
+                            if (secretValue === null || secretValue.trim() === '') {
+                              delete nextSecrets[secretKey];
+                            } else {
+                              nextSecrets[secretKey] = secretValue.trim();
+                            }
+                            return { ...prev, secrets: nextSecrets };
+                          });
+                        }
+                      : undefined
+                  }
                   block={inspectorTarget.block}
                   parentBlock={inspectorTarget.parentBlock}
                   siblingKeys={inspectorTarget.siblingKeys}
@@ -1485,8 +1692,23 @@ export function FormBuilder({
               slug={slug.trim() || initialForm.slug}
               blocks={blocks}
               submissions={submissions}
+              userRole={userRole}
               onSubmissionsChange={setSubmissions}
               onGoToShare={() => switchTab('share')}
+            />
+          </div>
+        )}
+
+        {activeTab === 'emails' && (
+          <div className="min-w-0 flex-1 overflow-hidden">
+            <EmailsTab
+              formId={initialForm.id}
+              title={title}
+              blocks={blocks}
+              emailConfig={emailConfig}
+              onEmailConfigChange={setEmailConfig}
+              onSave={handleSave}
+              isSaving={saveState === 'saving'}
             />
           </div>
         )}
@@ -1501,6 +1723,12 @@ export function FormBuilder({
               onSlugChange={setSlug}
               onSave={handleSave}
             />
+          </div>
+        )}
+
+        {activeTab === 'embed' && (
+          <div className="min-w-0 flex-1 overflow-hidden">
+            <EmbedTab title={title} slug={slug} blocks={blocks} />
           </div>
         )}
       </div>

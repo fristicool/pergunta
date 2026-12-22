@@ -10,7 +10,7 @@ type RouteContext = {
 
 export async function POST(_request: Request, context: RouteContext) {
   const { id } = await context.params;
-  const ownership = await requireOwnedForm(id);
+  const ownership = await requireOwnedForm(id, 'edit_scripts');
   if (!ownership.ok) {
     return ownership.response;
   }

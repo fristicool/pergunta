@@ -5,7 +5,7 @@ import { RECIPE_ARTICLES } from '@/lib/recipes-content';
 import { SHOWCASE_DEMO_PATH, absoluteUrl } from '@/lib/site';
 import { FORM_TEMPLATES } from '@/lib/templates';
 
-const LAST_MODIFIED = new Date('2026-12-18');
+const LAST_MODIFIED = new Date('2026-12-19');
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const staticTemplates = FORM_TEMPLATES.filter((t) => t.id !== 'blank');
@@ -53,6 +53,36 @@ export default function sitemap(): MetadataRoute.Sitemap {
       changeFrequency: 'monthly' as const,
       priority: 0.8,
     })),
+    {
+      url: absoluteUrl('/pricing'),
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'weekly',
+      priority: 0.9,
+    },
+    {
+      url: absoluteUrl('/privacy'),
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'monthly',
+      priority: 0.5,
+    },
+    {
+      url: absoluteUrl('/terms'),
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'monthly',
+      priority: 0.5,
+    },
+    {
+      url: absoluteUrl('/imprint'),
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'monthly',
+      priority: 0.5,
+    },
+    {
+      url: absoluteUrl('/dpa'),
+      lastModified: LAST_MODIFIED,
+      changeFrequency: 'monthly',
+      priority: 0.5,
+    },
     {
       url: absoluteUrl(SHOWCASE_DEMO_PATH),
       lastModified: LAST_MODIFIED,

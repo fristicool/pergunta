@@ -300,7 +300,7 @@ const SERVER_CTX_COMPLETIONS: CompletionItem[] = [
     label: 'kv',
     type: 'property',
     detail: '{ get, set, incr, delete, list }',
-    info: 'Per-form persistent SQLite key-value store (isolated overlay during dry runs).',
+    info: 'Per-form persistent PostgreSQL/PGlite key-value store (isolated overlay during dry runs).',
   },
   {
     label: 'webhook',
@@ -312,7 +312,7 @@ const SERVER_CTX_COMPLETIONS: CompletionItem[] = [
     label: 'user',
     type: 'property',
     detail: '{ sub: string; name?: string | null; email?: string | null; picture?: string | null } | null',
-    info: 'Currently authenticated Auth0 user (or null for anonymous respondents).',
+    info: 'Currently authenticated user (or null for anonymous respondents).',
   },
 ];
 
@@ -406,6 +406,8 @@ function inferBlockTsType(block: Block, children?: FieldSchemaInfo[]): string {
       return '{ name: string; type: string; size: number; dataUrl: string } | null';
     case 'computed':
       return 'string | number';
+    case 'payment':
+      return '{ status: string; amountCents: number; currency: string } | null';
     case 'repeater': {
       if (!children || children.length === 0) {
         return 'Array<Record<string, unknown>>';
@@ -1298,6 +1300,10 @@ function buildZodExpression(field: FieldSchemaInfo): string {
     case 'computed':
       base = 'z.union([z.string(), z.number()])';
       break;
+    case 'payment':
+      base =
+        'z.object({ status: z.string(), amountCents: z.number(), currency: z.string() }).nullable()';
+      break;
     case 'repeater': {
       if (field.children && field.children.length > 0) {
         const inner = field.children
@@ -1355,6 +1361,8 @@ function buildSampleValue(field: FieldSchemaInfo): unknown {
       };
     case 'computed':
       return '0.00';
+    case 'payment':
+      return null;
     case 'repeater': {
       if (field.children && field.children.length > 0) {
         const item: Record<string, unknown> = {};

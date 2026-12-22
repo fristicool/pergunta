@@ -10,7 +10,7 @@ type RouteContext = {
 
 export async function GET(request: Request, context: RouteContext) {
   const { id } = await context.params;
-  const ownership = await requireOwnedForm(id);
+  const ownership = await requireOwnedForm(id, 'view');
   if (!ownership.ok) {
     return ownership.response;
   }

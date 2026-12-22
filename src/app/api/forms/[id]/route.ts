@@ -1,11 +1,15 @@
 import { NextResponse } from 'next/server';
 import {
   deleteForm,
+  getFormWorkspaceEntitlements,
+  getUserWorkspaceRole,
   listScriptRevisions,
   listSubmissionsByFormId,
   updateForm,
 } from '@/db/queries';
 import { requireOwnedForm } from '@/lib/auth';
+import { planFeatureBlockedResponse } from '@/lib/billing';
+import { canRolePerform, stripSecretsForRole } from '@/lib/rbac';
 import { formUpdateSchema } from '@/lib/types';
 import {
   isUniqueConstraintError,
@@ -75,13 +79,76 @@ export async function PATCH(request: Request, context: RouteContext) {
     return validationErrorResponse(validated.error);
   }
 
+  // Enforce Editor vs Developer/Admin role separation
+  if (ownership.role === 'editor') {
+    const touchesPrivilegedField =
+      validated.data.clientScript !== undefined ||
+      validated.data.serverScript !== undefined ||
+      validated.data.scriptConfig !== undefined ||
+      validated.data.fixtures !== undefined ||
+      validated.data.workspaceId !== undefined;
+    if (touchesPrivilegedField) {
+      return NextResponse.json(
+        {
+          error:
+            'Forbidden: Editors can edit blocks, copy, theme, and emails, but cannot modify scripts, allowed domains, secrets, fixtures, or workspace assignment.',
+        },
+        { status: 403 }
+      );
+    }
+  }
+
+  // Enforce hideBranding entitlement in multi-tenant Cloud mode
+  if (validated.data.theme?.hideBranding === true) {
+    const { entitlements } = await getFormWorkspaceEntitlements(ownership.form);
+    if (entitlements.multiTenant && !entitlements.hideBranding) {
+      return planFeatureBlockedResponse({
+        message:
+          'Removing the "Made with Pergunta" badge requires Pergunta Cloud Pro or Team.',
+        currentPlan: entitlements.effectivePlan,
+        requiredPlan: 'pro',
+      });
+    }
+  }
+
+  // Enforce strict authorization on workspace reassignment (prevents cross-tenant key hijacking)
+  if (
+    validated.data.workspaceId !== undefined &&
+    validated.data.workspaceId !== ownership.form.workspaceId
+  ) {
+    if (!canRolePerform(ownership.role, 'admin')) {
+      return NextResponse.json(
+        { error: 'Forbidden: only admins can move forms between workspaces.' },
+        { status: 403 }
+      );
+    }
+    if (validated.data.workspaceId !== null) {
+      const targetRole = await getUserWorkspaceRole(
+        validated.data.workspaceId,
+        ownership.user
+      );
+      if (!canRolePerform(targetRole, 'edit_scripts')) {
+        return NextResponse.json(
+          {
+            error:
+              'Forbidden: you must be a developer or admin of the target workspace.',
+          },
+          { status: 403 }
+        );
+      }
+    }
+  }
+
   try {
     const form = await updateForm(id, validated.data);
     if (!form) {
       return NextResponse.json({ error: 'Form not found' }, { status: 404 });
     }
 
-    return NextResponse.json({ form }, { status: 200 });
+    return NextResponse.json(
+      { form: stripSecretsForRole(form, ownership.role) },
+      { status: 200 }
+    );
   } catch (err) {
     if (isUniqueConstraintError(err)) {
       return NextResponse.json(
@@ -101,7 +168,7 @@ export const PUT = PATCH;
 
 export async function DELETE(_request: Request, context: RouteContext) {
   const { id } = await context.params;
-  const ownership = await requireOwnedForm(id);
+  const ownership = await requireOwnedForm(id, 'edit_scripts');
   if (!ownership.ok) {
     return ownership.response;
   }

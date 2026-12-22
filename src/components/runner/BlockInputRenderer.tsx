@@ -12,14 +12,16 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  CreditCard,
   FileText,
   Info,
   Loader2,
+  ShieldCheck,
   Star,
   Trash2,
   Upload,
 } from 'lucide-react';
-import { interpolateText } from '@/lib/engine';
+import { evaluateExpression, interpolateText } from '@/lib/engine';
 import { renderSafeMarkdown } from '@/lib/markdown';
 import { uploadFormFile } from '@/lib/upload-client';
 import {
@@ -980,6 +982,59 @@ export function BlockInputRenderer({
     );
   }
 
+  if (block.type === 'payment') {
+    const providerLabel =
+      (block.paymentProvider ?? 'mollie') === 'stripe'
+        ? 'Stripe Checkout'
+        : 'Mollie · iDEAL, Bancontact, SEPA, Card';
+    const currency = (block.currency ?? 'EUR').toUpperCase();
+    let previewText = 'Calculated at checkout';
+    if (block.amountExpression?.trim()) {
+      const evaluated = evaluateExpression(block.amountExpression, values);
+      const amount = Number(evaluated.value);
+      if (!evaluated.error && Number.isFinite(amount) && amount > 0) {
+        try {
+          previewText = new Intl.NumberFormat('en-IE', {
+            style: 'currency',
+            currency,
+          }).format(amount);
+        } catch {
+          previewText = `${currency} ${amount.toFixed(2)}`;
+        }
+      }
+    }
+
+    return (
+      <div
+        {...fieldAttr}
+        className="rounded-xl border border-[var(--runner-border)] bg-[var(--runner-surface)] p-4 sm:p-5"
+      >
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--runner-border)] bg-[var(--runner-bg)] text-[var(--runner-text)]">
+              <CreditCard className="h-4 w-4" />
+            </span>
+            <div>
+              <div className="text-[14.5px] font-semibold text-[var(--runner-text)]">
+                {interpolatedLabel}
+              </div>
+              <div className="text-[12px] text-[var(--runner-muted)]">
+                {providerLabel}
+              </div>
+            </div>
+          </div>
+          <div className="text-right font-mono text-[18px] font-bold tabular-nums text-[var(--runner-text)]">
+            {previewText}
+          </div>
+        </div>
+        <div className="mt-3 flex items-center gap-1.5 border-t border-[var(--runner-border)] pt-2.5 text-[11.5px] text-[var(--runner-muted)]">
+          <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#0F766E]" />
+          <span>Final amount verified securely on the server before redirect.</span>
+        </div>
+      </div>
+    );
+  }
+
   // ---- Interactive Input Blocks ----
 
   if (block.type === 'repeater') {
@@ -1294,7 +1349,7 @@ export function BlockInputRenderer({
             }}
             onBlur={() => onFieldBlur?.(block.key, current)}
             style={{ accentColor: effectiveAccent }}
-            className="h-2 w-full cursor-pointer appearance-none rounded-full bg-[var(--runner-border)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--form-focus)] disabled:cursor-not-allowed"
+            className="h-2 w-full cursor-pointer rounded-full bg-[var(--runner-border)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--form-focus)] disabled:cursor-not-allowed"
           />
           <div className="flex items-center justify-between text-[12px] text-[var(--runner-subtle-text)]">
             <span>{block.minLabel || `${block.prefix ?? ''}${min}${block.suffix ?? ''}`}</span>

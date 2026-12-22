@@ -171,7 +171,12 @@ export default async function ComparisonPage({
             blocks={[
               {
                 kind: 'code',
-                language: page.slug === 'tally' ? 'javascript' : 'json',
+                language:
+                  page.slug === 'tally' || page.slug === 'fillout'
+                    ? 'javascript'
+                    : page.slug === 'formsort' || page.slug === 'custom-code'
+                      ? 'bash'
+                      : 'json',
                 code: page.codeProof,
               },
             ]}

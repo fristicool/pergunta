@@ -12,13 +12,15 @@ import * as schema from './schema';
 
 export const SHOWCASE_FORM_SLUG = 'event-ticket-vat-checkout';
 
+export const SHOWCASE_OWNER_ID = 'system:showcase';
+
 export const SHOWCASE_FIXTURES: ScriptFixture[] = [
   {
     id: 'fixture-valid-eu-vat',
     name: 'Valid EU VAT (2 attendees)',
     values: {
       contactName: 'Ada Lovelace',
-      email: 'ada@pergunta.dev',
+      email: 'ada@pergunta.eu',
       attendees: [
         { name: 'Ada Lovelace', dietary: 'None' },
         { name: 'Grace Hopper', dietary: 'Vegetarian' },
@@ -35,7 +37,7 @@ export const SHOWCASE_FIXTURES: ScriptFixture[] = [
     name: 'Invalid VAT (blocked)',
     values: {
       contactName: 'Alan Turing',
-      email: 'alan@pergunta.dev',
+      email: 'alan@pergunta.eu',
       attendees: [{ name: 'Alan Turing', dietary: 'None' }],
       needInvoice: true,
       vatNumber: 'INVALID-123',
@@ -57,6 +59,7 @@ export function buildShowcaseFormRow(): schema.NewFormRow {
   const now = new Date().toISOString();
   return {
     id: crypto.randomUUID(),
+    ownerId: SHOWCASE_OWNER_ID,
     slug: SHOWCASE_FORM_SLUG,
     title: 'Event Ticket & VAT Checkout',
     description:
@@ -67,6 +70,7 @@ export function buildShowcaseFormRow(): schema.NewFormRow {
     themeJson: JSON.stringify(SHOWCASE_THEME),
     fixturesJson: JSON.stringify(SHOWCASE_FIXTURES),
     scriptConfigJson: JSON.stringify({ allowedDomains: [], secrets: {} }),
+    emailConfigJson: '{}',
     createdAt: now,
     updatedAt: now,
   };
@@ -81,12 +85,19 @@ export async function seedShowcaseFormIfEmpty(
   }
 
   const row = buildShowcaseFormRow();
-  await db.insert(schema.forms).values(row).onConflictDoNothing();
+  const inserted = await db
+    .insert(schema.forms)
+    .values(row)
+    .onConflictDoNothing()
+    .returning({ id: schema.forms.id });
+  if (inserted.length === 0) {
+    return false;
+  }
   await db
     .insert(schema.scriptRevisions)
     .values({
       id: crypto.randomUUID(),
-      formId: row.id,
+      formId: inserted[0]!.id,
       clientScript: row.clientScript ?? '',
       serverScript: row.serverScript ?? '',
       note: 'Initial showcase scripts',

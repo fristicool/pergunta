@@ -34,7 +34,7 @@ export const FAQ_ITEMS: FaqItem[] = [
   {
     question: 'How is Pergunta different from Tally or Typeform?',
     answer:
-      'Tally and Typeform are no-code form builders designed primarily around visual logic jumps and third-party automation glue like Zapier. Pergunta keeps the clean Notion/Tally /slash document canvas on the surface while embedding a first-class JavaScript runtime underneath: reactive client.js hooks, sandboxed node:vm server actions and onSubmit handlers, persistent per-form KV state, Form DevTools with a live REPL, bidirectional JSON form-as-code, and full self-hosting.',
+      'Tally and Typeform are no-code form builders designed primarily around visual logic jumps and third-party automation glue like Zapier. Pergunta keeps the clean Notion/Tally /slash document canvas on the surface while embedding a first-class JavaScript runtime underneath: reactive client.js hooks, sandboxed QuickJS-NG WebAssembly server actions and onSubmit handlers, persistent per-form KV state, Form DevTools with a live REPL, bidirectional JSON form-as-code, and full self-hosting.',
   },
   {
     question: 'Can I run custom JavaScript and call external APIs inside forms?',
@@ -44,12 +44,12 @@ export const FAQ_ITEMS: FaqItem[] = [
   {
     question: 'How does Pergunta sandbox server-side form scripts?',
     answer:
-      'Every onBeforeLoad, server action, and onSubmit script executes inside an isolated Node.js node:vm context with a hard 2000ms execution timeout. Scripts cannot access process, process.env, fs, require, Buffer, or host globals. Outbound ctx.fetch() and ctx.webhook() calls block localhost, loopback, RFC 1918 private IPs, and cloud metadata endpoints, and enforce per-form domain allowlists.',
+      'Every onBeforeLoad, server action, and onSubmit script executes inside a fresh QuickJS-NG WebAssembly (quickjs-emscripten) runtime isolated from Node.js and the host V8 heap, with a 32 MB memory cap, 512 KB stack cap, 2000ms CPU interrupt timeout, and eval/Function disabled. Scripts cannot access process, process.env, fs, require, Buffer, or host globals. Outbound ctx.fetch() and ctx.webhook() calls enforce per-form domain allowlists, resolve DNS before connecting, block localhost, loopback, RFC 1918 private IPs, IPv4-mapped IPv6 addresses, and cloud metadata endpoints, and re-validate every HTTP redirect hop.',
   },
   {
     question: 'Can I self-host Pergunta with PostgreSQL and Cloudflare R2?',
     answer:
-      'Yes. Pergunta ships with a standalone Next.js 16 Dockerfile and docker-compose.yml that run cleanly on Coolify or any Docker host. It connects to decoupled PostgreSQL via DATABASE_URL (with an automatic zero-setup PGlite WASM fallback for local development), supports Auth0 v4 for workspace authentication, encrypts per-form secrets with AES-256-GCM via PERGUNTA_ENCRYPTION_KEY, and stores file uploads and cover images in Cloudflare R2.',
+      'Yes. Pergunta ships with a standalone Next.js 16 Dockerfile and docker-compose.yml that run cleanly on Coolify or any Docker host. It connects to decoupled PostgreSQL via DATABASE_URL (with an automatic zero-setup PGlite WASM fallback for local development), includes built-in Better Auth backed by Postgres (email/password out of the box with zero external SaaS required, plus optional OIDC for Keycloak, Authentik, Pocket ID, Google, GitHub, or Auth0), encrypts per-form secrets with AES-256-GCM via PERGUNTA_ENCRYPTION_KEY, and stores file uploads and cover images in Cloudflare R2.',
   },
   {
     question: 'How do Pergunta webhooks verify authenticity and handle failures?',
@@ -107,7 +107,7 @@ export const DOCS_PAGES: DocPage[] = [
               ],
               [
                 'server.js',
-                'Isolated node:vm (2000ms)',
+                'Isolated QuickJS WASM (2000ms)',
                 'onBeforeLoad, actions, onSubmit, ctx.*',
                 'Allowlisted ctx.fetch(), ctx.kv, ctx.webhook(), ctx.secrets, ctx.user, reference codes',
               ],
@@ -142,7 +142,7 @@ export const DOCS_PAGES: DocPage[] = [
 6. form.callAction(name, params, options)        // Debounced/cached RPC -> server actions[name]
 7. onStepChange(fromStep, toStep, form)          // Fires when navigating page_break steps
 8. onBeforeSubmit(form)                          // Return false or call form.setError() to block
-9. onSubmit({ values, formMeta, ctx })           // Server node:vm -> persists submission + renders Thank You`,
+9. onSubmit({ values, formMeta, ctx })           // Server QuickJS WASM -> persists submission + renders Thank You`,
           },
           {
             kind: 'note',
@@ -246,7 +246,7 @@ function onBeforeSubmit(form) {
         blocks: [
           {
             kind: 'p',
-            text: 'Never trust client-computed totals for billing or reference IDs. Switch to the server.js tab and recalculate the amount inside the isolated node:vm runtime.',
+            text: 'Never trust client-computed totals for billing or reference IDs. Switch to the server.js tab and recalculate the amount inside the isolated QuickJS WASM runtime.',
           },
           {
             kind: 'code',
@@ -285,10 +285,10 @@ function onBeforeSubmit(form) {
     slug: 'blocks',
     path: '/docs/blocks',
     group: 'Reference',
-    navTitle: 'Blocks Reference (27)',
-    title: 'Blocks Reference: All 27 Block Types',
+    navTitle: 'Blocks Reference (28)',
+    title: 'Blocks Reference: All 28 Block Types',
     description:
-      'Complete reference for all 27 Pergunta block types including repeater, computed, async combobox, section, page_break, file upload, signature pad, and hidden prefill fields.',
+      'Complete reference for all 28 Pergunta block types including payment, repeater, computed, async combobox, section, page_break, file upload, signature pad, and hidden prefill fields.',
     dateModified: '2026-12-18',
     keywords: [
       'Pergunta block types',
@@ -309,9 +309,9 @@ function onBeforeSubmit(form) {
               ['heading', 'Section title with optional {{ expr }}', 'label, visibleIf', 'Non-input'],
               ['paragraph', 'Body copy supporting {{ expr }} interpolation', 'label, visibleIf', 'Non-input'],
               ['divider', 'Subtle horizontal rule', 'visibleIf', 'Non-input'],
-              ['callout', 'Tinted Notion-style banner with tone and icon', 'label, tone, visibleIf', 'Non-input'],
-              ['markdown', 'Safe rendered Markdown with reactive {{ expr }}', 'label, content, visibleIf', 'Non-input'],
-              ['image', 'Uploaded R2 or external image', 'imageUrl, label, alt', 'Non-input'],
+              ['callout', 'Tinted Notion-style banner with tone and icon', 'label, calloutTone, calloutIcon, visibleIf', 'Non-input'],
+              ['markdown', 'Safe rendered Markdown with reactive {{ expr }}', 'label, visibleIf', 'Non-input'],
+              ['image', 'Uploaded R2 or external image', 'mediaUrl, label', 'Non-input'],
             ],
           },
         ],
@@ -324,9 +324,9 @@ function onBeforeSubmit(form) {
             kind: 'table',
             headers: ['type', 'Purpose', 'Key Properties', 'Value Shape'],
             rows: [
-              ['page_break', 'Splits the form into multi-step wizard pages with progress bar', 'label, description', 'Non-input'],
-              ['section', 'Groups child blocks under one shared visibleIf rule (optionally collapsible)', 'label, collapsible, children[], visibleIf', 'Non-input'],
-              ['embed', 'Safe sandboxed iframe embed for videos, calendars, or maps', 'embedUrl, label, height', 'Non-input'],
+              ['page_break', 'Splits the form into multi-step wizard pages with progress bar', 'label', 'Non-input'],
+              ['section', 'Groups child blocks under one shared visibleIf rule (optionally collapsible)', 'label, collapsible, defaultCollapsed, children[], visibleIf', 'Non-input'],
+              ['embed', 'Safe sandboxed iframe embed for videos, calendars, or maps', 'mediaUrl, label, embedHeight', 'Non-input'],
             ],
           },
         ],
@@ -357,7 +357,7 @@ function onBeforeSubmit(form) {
             headers: ['type', 'Purpose', 'Key Properties', 'Value Shape'],
             rows: [
               ['select', 'Classic dropdown select (supports form.setOptions)', 'key, label, options[], required', 'string'],
-              ['combobox', 'Searchable select natively bound to a Named Server Action with debounce', 'key, label, action, actionParam, debounceMs, options[]', 'string'],
+              ['combobox', 'Searchable select natively bound to a Named Server Action with debounce', 'key, label, actionName, debounceMs, options[]', 'string'],
               ['radio', 'Keyboard-accessible A/B/C option cards with optional Other input', 'key, label, options[], allowOther, required', 'string'],
               ['multiselect', 'Multi-select option cards storing an array of selections', 'key, label, options[], allowOther, required', 'string[]'],
               ['checkbox', 'Boolean toggle / consent checkbox', 'key, label, required', 'boolean'],
@@ -373,7 +373,7 @@ function onBeforeSubmit(form) {
             kind: 'table',
             headers: ['type', 'Purpose', 'Key Properties', 'Value Shape'],
             rows: [
-              ['rating', '1–5 star or icon rating input', 'key, label, max, required', 'number'],
+              ['rating', '1–5 star rating input', 'key, label, required', 'number'],
               ['scale', 'NPS / opinion scale (e.g. 0–10) with optional endpoint labels', 'key, label, min, max, minLabel, maxLabel', 'number'],
               ['slider', 'Continuous or stepped numeric range slider', 'key, label, min, max, step, prefix, suffix', 'number'],
               ['file', 'Drag-and-drop upload (Cloudflare R2 or inline fallback) with MIME/size checks', 'key, label, accept, maxFileSizeMb, required', '{ name, size, type, key? | dataUrl? }'],
@@ -384,14 +384,15 @@ function onBeforeSubmit(form) {
       },
       {
         id: 'advanced-logic',
-        heading: 'Advanced & Logic blocks (3)',
+        heading: 'Advanced & Logic blocks (4)',
         blocks: [
           {
             kind: 'table',
             headers: ['type', 'Purpose', 'Key Properties', 'Value Shape'],
             rows: [
-              ['repeater', 'Dynamic list of repeating sub-forms (Add item / Remove row)', 'key, label, children[], minItems, maxItems', 'Array<Record<string, unknown>>'],
+              ['repeater', 'Dynamic list of repeating sub-forms (Add item / Remove row)', 'key, label, children[]', 'Array<Record<string, unknown>>'],
               ['computed', 'Read-only reactive field driven by an expression', 'key, label, expression, placeholder', 'number | string | boolean'],
+              ['payment', 'Native Mollie (EU iDEAL/Bancontact/SEPA) or Stripe Checkout block with server-authoritative pricing', 'key, label, paymentProvider, currency, amountExpression, paymentDescription, reserveKvKey, reserveQuantityKey', 'Submission metadata (paymentStatus, paymentAmountCents, paymentCurrency)'],
               ['hidden', 'Hidden field hydrated from URL query params or onBeforeLoad', 'key, defaultValue', 'string | number | boolean'],
             ],
           },
@@ -600,10 +601,10 @@ values.plan === 'Enterprise' || Number(values.seats || 0) >= 25
     navTitle: 'Server Scripts (server.js)',
     title: 'Server Scripts API (server.js)',
     description:
-      'Complete reference for Pergunta’s isolated node:vm server runtime: onBeforeLoad, actions, onSubmit, ctx.fetch allowlists, ctx.kv, ctx.secrets, ctx.user, and HMAC-SHA256 webhook verification in Node.js and Python.',
+      'Complete reference for Pergunta’s isolated QuickJS-NG WebAssembly server runtime: onBeforeLoad, actions, onSubmit, ctx.fetch allowlists, ctx.kv, ctx.secrets, ctx.user, and HMAC-SHA256 webhook verification in Node.js and Python.',
     dateModified: '2026-12-18',
     keywords: [
-      'node:vm sandbox',
+      'QuickJS WASM sandbox',
       'ctx.kv persistent store',
       'ctx.fetch domain allowlist SSRF',
       'X-Pergunta-Signature HMAC-SHA256',
@@ -612,16 +613,18 @@ values.plan === 'Enterprise' || Number(values.seats || 0) >= 25
     sections: [
       {
         id: 'sandbox',
-        heading: 'Isolated node:vm runtime guarantees',
+        heading: 'Isolated QuickJS-NG WebAssembly runtime guarantees',
         blocks: [
           {
             kind: 'p',
-            text: 'All server scripts execute inside a fresh Node.js node:vm context with a hard 2000ms execution timeout. Host globals including process, process.env, require, fs, Buffer, global, and arbitrary timers are inaccessible.',
+            text: 'All server scripts execute inside a fresh QuickJS-NG WebAssembly (quickjs-emscripten) runtime with a completely separate memory heap from Node.js and V8. Each invocation enforces a 32 MB memory limit, 512 KB stack limit, and a CPU interrupt timeout (2000ms for onSubmit/onBeforeLoad; 4000ms for Named Server Actions, onBeforePay, and onPaymentSucceeded), disables eval and Function, and exchanges data strictly over JSON string bridges. Host globals including process, process.env, require, fs, Buffer, global, and arbitrary timers are completely inaccessible.',
           },
           {
             kind: 'ul',
             items: [
-              'onBeforeLoad({ formMeta, urlParams, ctx }) runs on the server before /f/[slug] renders HTML and can return { initialValues, optionsOverrides, hints }.',
+              'onBeforeLoad({ formMeta, urlParams, ctx }) runs on the server before /f/[slug] renders HTML and can return { initialValues, optionsOverrides, fieldOverrides, meta }.',
+              'onBeforePay({ values, formMeta, ctx }) computes server-authoritative payment amounts ({ amountCents, currency, description, reserveKv }) before creating a Mollie or Stripe checkout.',
+              'onPaymentSucceeded({ values, payment, submissionId, formMeta, ctx }) runs after a verified Mollie/Stripe webhook marks a submission paid.',
               'const actions = { async myAction(params, ctx) { ... } } defines Named Server Actions callable from client.js via form.callAction().',
               'async function onSubmit({ values, formMeta, ctx }) validates, mutates KV state, fires webhooks, and returns JSON rendered on the Thank You screen.',
             ],
@@ -667,7 +670,7 @@ values.plan === 'Enterprise' || Number(values.seats || 0) >= 25
             kind: 'table',
             headers: ['Method', 'Description'],
             rows: [
-              ['await ctx.kv.get(key)', 'Return stored JSON value or null'],
+              ['await ctx.kv.get(key)', 'Return stored JSON value or undefined when absent'],
               ['await ctx.kv.set(key, value)', 'Persist a JSON-serializable value'],
               ['await ctx.kv.incr(key, delta = 1)', 'Atomically increment and return the new numeric value'],
               ['await ctx.kv.delete(key)', 'Remove a key from the form namespace'],
@@ -677,12 +680,29 @@ values.plan === 'Enterprise' || Number(values.seats || 0) >= 25
         ],
       },
       {
-        id: 'ctx-secrets-user',
-        heading: 'Encrypted secrets (ctx.secrets) & Auth0 identity (ctx.user)',
+        id: 'ctx-vies',
+        heading: 'EU VAT validation with ctx.vies.checkVat()',
         blocks: [
           {
             kind: 'p',
-            text: 'Per-form secrets are encrypted at rest with AES-256-GCM using PERGUNTA_ENCRYPTION_KEY and stripped from all public endpoints and JSON exports. When a respondent is logged in via Auth0, ctx.user provides a frozen object ({ sub, name, email, picture }); anonymous visitors receive null.',
+            text: 'Validate EU VAT IDs directly against the European Commission VIES REST API with automatic reverse-charge calculation and seller-country rate lookup.',
+          },
+          {
+            kind: 'code',
+            language: 'javascript',
+            filename: 'server.js',
+            code: `const vatCheck = await ctx.vies.checkVat(values.vatNumber, { sellerCountry: 'BE' });
+// Returns: { ok, valid, countryCode, vatNumber, normalized, name, address, reverseChargeEligible, effectiveVatRate }`,
+          },
+        ],
+      },
+      {
+        id: 'ctx-secrets-user',
+        heading: 'Encrypted secrets (ctx.secrets) & authenticated identity (ctx.user)',
+        blocks: [
+          {
+            kind: 'p',
+            text: 'Per-form secrets are encrypted at rest with AES-256-GCM using PERGUNTA_ENCRYPTION_KEY and stripped from all public endpoints and JSON exports. When a respondent is logged in via Better Auth email/password, OIDC (Keycloak, Authentik, Pocket ID), Google, GitHub, or optional Auth0, ctx.user provides a frozen object ({ sub, name, email, picture }); anonymous visitors receive null.',
           },
         ],
       },
@@ -692,7 +712,7 @@ values.plan === 'Enterprise' || Number(values.seats || 0) >= 25
         blocks: [
           {
             kind: 'p',
-            text: 'ctx.webhook(url, payload, { secret, maxRetries, headers, timeoutMs }) signs the raw JSON body with HMAC-SHA256, retries transient 5xx/network errors automatically, logs every delivery under Responses → Deliveries, and supports 1-click Replay.',
+            text: 'ctx.webhook(url, payload, { secret, maxRetries, headers }) signs the raw JSON body with HMAC-SHA256, retries transient 5xx/network errors automatically, logs every delivery under Responses → Deliveries, and supports 1-click Replay.',
           },
           {
             kind: 'table',
@@ -879,13 +899,163 @@ def verify_pergunta_signature(raw_body: bytes, signature_header: str, secret: st
     ],
   },
   {
+    slug: 'embed',
+    path: '/docs/embed',
+    group: 'Reference',
+    navTitle: 'Embed SDK & Widget',
+    title: 'Embeddable Form SDK & Widget (/embed.js)',
+    description:
+      'Embed Pergunta forms inline with auto-height resizing, inside a popup modal, or as a slide-over drawer with theme inheritance, prefill parameters, and host JS callbacks.',
+    dateModified: '2026-12-19',
+    keywords: [
+      'embed form sdk',
+      'inline iframe auto height',
+      'popup modal form',
+      'slide-over drawer form',
+      'React form wrapper',
+    ],
+    sections: [
+      {
+        id: 'quick-embed',
+        heading: 'Drop-in HTML embed modes',
+        blocks: [
+          {
+            kind: 'p',
+            text: 'Load /embed.js once per page (served with CORS enabled and zero dependencies) to mount Pergunta forms inline, in a centered popup modal, or in a right-hand slide-over drawer. Open any form’s Embed tab inside the builder for a live preview and copy-paste snippets.',
+          },
+          {
+            kind: 'code',
+            language: 'html',
+            filename: 'embed.html',
+            code: `<!-- Inline auto-resizing embed -->
+<div
+  data-pergunta-form="event-ticket-vat-checkout"
+  data-pergunta-theme="auto"
+  data-pergunta-min-height="480"
+  data-pergunta-prefill='{"email":"ada@acme.eu"}'
+></div>
+<script async src="https://pergunta.eu/embed.js"></script>
+
+<!-- Popup modal or slide-over drawer trigger -->
+<button
+  type="button"
+  data-pergunta-open="event-ticket-vat-checkout"
+  data-pergunta-mode="drawer"
+  data-pergunta-theme="auto"
+>
+  Register now
+</button>`,
+          },
+        ],
+      },
+      {
+        id: 'js-api',
+        heading: 'Programmatic JavaScript API (window.Pergunta)',
+        blocks: [
+          {
+            kind: 'table',
+            headers: ['Method', 'Description'],
+            rows: [
+              ['Pergunta.mount(target, options)', 'Mounts an inline auto-resizing iframe and returns { embedId, iframe, destroy() }.'],
+              ['Pergunta.openPopup(options)', 'Opens a centered accessible modal dialog (Escape and backdrop click supported).'],
+              ['Pergunta.openDrawer(options)', 'Opens a right-hand slide-over drawer (max-width 560px).'],
+              ['Pergunta.close()', 'Closes the currently open popup or drawer overlay.'],
+              ['Pergunta.init()', 'Re-scans the DOM for uninitialized [data-pergunta-form] and [data-pergunta-open] nodes.'],
+            ],
+          },
+          {
+            kind: 'p',
+            text: 'Every method accepts slug, baseUrl, theme ("auto" | "light" | "dark"), transparent, minHeight, prefill, title, onReady, onStepChange, onSubmit, and onClose callbacks.',
+          },
+        ],
+      },
+      {
+        id: 'postmessage-events',
+        heading: 'Origin-checked postMessage events',
+        blocks: [
+          {
+            kind: 'table',
+            headers: ['Event type', 'Payload', 'Triggered when'],
+            rows: [
+              ['pergunta:ready', '{ formId, slug, totalSteps }', 'The embedded form finishes hydrating'],
+              ['pergunta:resize', '{ height }', 'Content height changes (ResizeObserver)'],
+              ['pergunta:stepChange', '{ fromStep, toStep, totalSteps }', 'Respondent moves between page_break steps'],
+              ['pergunta:submit', '{ submissionId, slug, output }', 'Submission succeeds and returns serverOutput'],
+              ['pergunta:close', '{}', 'Requests closing popup/drawer overlay'],
+            ],
+          },
+          {
+            kind: 'note',
+            tone: 'info',
+            title: 'Theme inheritance & reserved query params',
+            text: 'When theme="auto", embed.js inspects the host page .dark class, data-theme attribute, and OS prefers-color-scheme, passing ?theme=light|dark to the iframe. The query keys embed, embedId, theme, and transparent are reserved and never leak into form prefill values.',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    slug: 'cli',
+    path: '/docs/cli',
+    group: 'Operations',
+    navTitle: 'CLI & CI Testing',
+    title: 'Forms-as-Code CLI (@pergunta/cli) & CI Testing',
+    description:
+      'Sync Pergunta forms with Git, run fixture tests in GitHub Actions CI, and promote drafts to production using personal Bearer API tokens.',
+    dateModified: '2026-12-19',
+    keywords: [
+      'pergunta cli',
+      'forms as code git sync',
+      'ci form testing',
+      'draft publish staging production',
+    ],
+    sections: [
+      {
+        id: 'commands',
+        heading: 'Core CLI workflow',
+        blocks: [
+          {
+            kind: 'p',
+            text: 'Create a personal API token (POST /api/tokens) starting with pg_live_ and authenticate with PERGUNTA_TOKEN. Every form syncs cleanly into form.json (secrets stripped), client.js, server.js, and fixtures.json.',
+          },
+          {
+            kind: 'code',
+            language: 'bash',
+            filename: 'terminal',
+            code: `export PERGUNTA_URL="https://pergunta.eu"
+export PERGUNTA_TOKEN="pg_live_..."
+
+# 1. Pull forms into ./pergunta-forms/<slug>/
+npx @pergunta/cli pull
+
+# 2. Validate syntax and run saved fixtures against dry-run sandbox
+npx @pergunta/cli test
+
+# 3. Push updates and promote the draft snapshot to live production
+npx @pergunta/cli push --publish`,
+          },
+        ],
+      },
+      {
+        id: 'staging-production',
+        heading: 'Staging vs. production snapshots',
+        blocks: [
+          {
+            kind: 'p',
+            text: 'Publishing freezes the current draft into publishedSnapshot. Anonymous visitors at /f/[slug] always see the last published snapshot, while authenticated workspace members can preview drafts at /f/[slug]?staging=1 before promoting.',
+          },
+        ],
+      },
+    ],
+  },
+  {
     slug: 'self-hosting',
     path: '/docs/self-hosting',
     group: 'Operations',
     navTitle: 'Self-Hosting (Coolify)',
     title: 'Self-Hosting Pergunta on Docker, Coolify, PostgreSQL & R2',
     description:
-      'Production deployment guide for Pergunta using Dockerfile or Docker Compose on Coolify with decoupled PostgreSQL, Auth0 v4, AES-256-GCM encryption, Cloudflare R2, and Cloudflare Tunnel.',
+      'Production deployment guide for Pergunta using Dockerfile or Docker Compose on Coolify with decoupled PostgreSQL, built-in Better Auth (optional OIDC/OAuth/Auth0), AES-256-GCM encryption, Cloudflare R2, and Cloudflare Tunnel.',
     dateModified: '2026-12-18',
     keywords: [
       'self-host Pergunta',
@@ -900,7 +1070,7 @@ def verify_pergunta_signature(raw_body: bytes, signature_header: str, secret: st
         blocks: [
           {
             kind: 'p',
-            text: 'Pergunta ships as a zero-native-SQLite Next.js 16 standalone container. Database tables (forms, submissions, script_revisions, form_kv, webhook_deliveries) are created and seeded automatically on first boot — no manual migration step is required.',
+            text: 'Pergunta ships as a zero-native-SQLite Next.js 16 standalone container. All 11 application tables (forms, submissions, script_revisions, form_kv, webhook_deliveries, email_deliveries, workspaces, workspace_members, api_tokens, form_analytics_events, partial_submissions) and 4 Better Auth tables (user, session, account, verification) are created and seeded automatically on first boot — no manual migration step or external auth SaaS is required.',
           },
           {
             kind: 'ul',
@@ -924,16 +1094,32 @@ def verify_pergunta_signature(raw_body: bytes, signature_header: str, secret: st
               ['DATABASE_SSL', 'Optional', 'Force TLS ("true" | "false") for managed Postgres'],
               ['PERGUNTA_ENCRYPTION_KEY', 'Production', '32-byte hex key (openssl rand -hex 32) for AES-256-GCM secret encryption'],
               ['APP_BASE_URL', 'Production', 'Canonical public URL with no trailing slash (e.g. https://pergunta.eu)'],
-              ['AUTH0_DOMAIN', 'Auth0', 'Auth0 tenant domain (e.g. your-tenant.us.auth0.com)'],
-              ['AUTH0_CLIENT_ID', 'Auth0', 'Auth0 Regular Web Application Client ID'],
-              ['AUTH0_CLIENT_SECRET', 'Auth0', 'Auth0 Client Secret'],
-              ['AUTH0_SECRET', 'Auth0', 'Session signing secret (openssl rand -hex 32)'],
+              ['PERGUNTA_AUTH_SECRET', 'Production', '32-byte hex secret (openssl rand -hex 32) for Better Auth sessions'],
+              ['AUTH_DISABLE_PASSWORD', 'Optional', 'Set to "true" to disable email/password login (SSO only)'],
+              ['AUTH_DISABLE_SIGNUP', 'Optional', 'Set to "true" to disable open self-service account registration'],
+              ['PERGUNTA_MULTI_TENANT', 'Optional', 'Set to "true" on multi-tenant SaaS so host payment/email env keys are never shared'],
+              ['PERGUNTA_ALLOW_PRIVATE_FETCH', 'Optional', 'Trusted dev only — allows outbound fetch/SMTP to private/loopback IPs'],
+              ['DATABASE_POOL_MAX', 'Optional', 'PostgreSQL connection pool max size (default 10)'],
+              ['TRUST_PROXY', 'Optional', 'Trust reverse-proxy IP headers for rate limiting (default true)'],
+              ['AUTH_OIDC_NAME', 'OIDC (optional)', 'Button label for your generic OIDC provider (e.g. Company SSO)'],
+              ['AUTH_OIDC_ISSUER', 'OIDC (optional)', 'OIDC issuer base URL (Pergunta appends /.well-known/openid-configuration)'],
+              ['AUTH_OIDC_CLIENT_ID', 'OIDC (optional)', 'OIDC Client ID'],
+              ['AUTH_OIDC_CLIENT_SECRET', 'OIDC (optional)', 'OIDC Client Secret'],
+              ['AUTH_GOOGLE_CLIENT_ID', 'Google (optional)', 'Google OAuth Client ID (pair with AUTH_GOOGLE_CLIENT_SECRET)'],
+              ['AUTH_GITHUB_CLIENT_ID', 'GitHub (optional)', 'GitHub OAuth Client ID (pair with AUTH_GITHUB_CLIENT_SECRET)'],
+              ['AUTH0_*', 'Legacy Auth0 (optional)', 'Optional legacy Auth0 v4 vars (AUTH0_DOMAIN, CLIENT_ID, CLIENT_SECRET, SECRET)'],
               ['R2_ACCOUNT_ID', 'R2 (optional)', 'Cloudflare account ID (or full S3 endpoint URL)'],
               ['R2_ENDPOINT', 'R2 (optional)', 'Optional explicit endpoint override (e.g. EU jurisdiction)'],
               ['R2_ACCESS_KEY_ID', 'R2 (optional)', 'R2 API token Access Key ID'],
               ['R2_SECRET_ACCESS_KEY', 'R2 (optional)', 'R2 API token Secret Access Key'],
               ['R2_BUCKET_NAME', 'R2 (optional)', 'Bucket name (e.g. pergunta-uploads)'],
               ['R2_PUBLIC_BASE_URL', 'R2 (optional)', 'Optional public CDN domain for cover & image blocks'],
+              ['EMAIL_FROM', 'Email (optional)', 'Default From header for transactional notifications & receipts'],
+              ['RESEND_API_KEY', 'Email (optional)', 'Resend API key for owner alerts and respondent receipts'],
+              ['POSTMARK_SERVER_TOKEN', 'Email (optional)', 'Postmark Server Token (alternative to Resend/SMTP)'],
+              ['SMTP_HOST / PORT / USER / PASS', 'Email (optional)', 'Generic SMTP transport via Nodemailer'],
+              ['MOLLIE_API_KEY', 'Payments (optional)', 'Mollie API key for EU iDEAL / Bancontact / SEPA / Card'],
+              ['STRIPE_SECRET_KEY / WEBHOOK_SECRET', 'Payments (optional)', 'Stripe Checkout secret key and webhook signing secret'],
             ],
           },
         ],
@@ -964,7 +1150,20 @@ def verify_pergunta_signature(raw_body: bytes, signature_header: str, secret: st
   "ok": true,
   "db": "postgres",
   "latencyMs": 3,
-  "auth0Configured": true,
+  "authMode": "better-auth",
+  "betterAuthEnabled": true,
+  "authProviders": {
+    "emailPassword": true,
+    "oidc": {
+      "enabled": false,
+      "name": "SSO (OIDC)",
+      "providerId": "oidc"
+    },
+    "google": false,
+    "github": false,
+    "auth0": false
+  },
+  "auth0Configured": false,
   "r2Configured": true,
   "encryptionEnabled": true
 }`,

@@ -1,14 +1,36 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { createWebhookDelivery, getFormById } from '@/db/queries';
+import {
+  createWebhookDelivery,
+  getFormById,
+  getUserRoleForForm,
+  resolveRuntimeForm,
+} from '@/db/queries';
 import { getCurrentUser, requireOwnedForm } from '@/lib/auth';
 import {
   createKvAdapter,
   runServerActionAsync,
 } from '@/lib/engine/server-runner';
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
+import { canRolePerform } from '@/lib/rbac';
 import type { ScriptConfig, ServerActionResult } from '@/lib/types';
 import { parseJsonBody, validationErrorResponse } from '../../../_lib';
+
+function sanitizeActionResultForPublic(
+  res: ServerActionResult
+): ServerActionResult {
+  return {
+    ok: res.ok,
+    action: res.action,
+    data: res.data,
+    logs: [],
+    outboundRequests: [],
+    kvChanges: [],
+    webhookDeliveries: [],
+    durationMs: res.durationMs,
+    ...(res.error ? { error: res.error } : {}),
+  };
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -21,6 +43,7 @@ const serverActionInputSchema = z.object({
   params: z.record(z.string(), z.unknown()).optional(),
   values: z.record(z.string(), z.unknown()).optional(),
   dryRun: z.boolean().optional(),
+  staging: z.boolean().optional(),
   serverScript: z.string().optional(),
   scriptConfig: z
     .object({
@@ -70,19 +93,31 @@ export async function POST(request: Request, context: RouteContext) {
     validated.data.serverScript !== undefined ||
     validated.data.scriptConfig !== undefined;
 
-  let form = await getFormById(id);
+  let rawForm = await getFormById(id);
   let user = await getCurrentUser();
+  let canInspectScripts = false;
 
   if (isDryRun || hasDraftOverrides) {
-    const ownership = await requireOwnedForm(id);
+    const ownership = await requireOwnedForm(id, 'edit_scripts');
     if (!ownership.ok) {
       return ownership.response;
     }
-    form = ownership.form;
+    rawForm = ownership.form;
     user = ownership.user;
-  } else if (!form) {
+    canInspectScripts = true;
+  } else if (!rawForm) {
     return NextResponse.json({ error: 'Form not found' }, { status: 404 });
+  } else if (user) {
+    const role = await getUserRoleForForm(rawForm, user);
+    canInspectScripts = canRolePerform(role, 'edit_scripts');
   }
+
+  const form =
+    isDryRun || hasDraftOverrides
+      ? rawForm
+      : resolveRuntimeForm(rawForm, {
+          allowDraft: Boolean(validated.data.staging && canInspectScripts),
+        });
 
   const serverScript =
     isDryRun && typeof validated.data.serverScript === 'string'
@@ -175,11 +210,20 @@ export async function POST(request: Request, context: RouteContext) {
     return NextResponse.json(
       {
         error: actionResult.error || 'Server action failed',
-        actionResult,
+        actionResult: canInspectScripts
+          ? actionResult
+          : sanitizeActionResultForPublic(actionResult),
       },
       { status: 422 }
     );
   }
 
-  return NextResponse.json({ actionResult }, { status: 200 });
+  return NextResponse.json(
+    {
+      actionResult: canInspectScripts
+        ? actionResult
+        : sanitizeActionResultForPublic(actionResult),
+    },
+    { status: 200 }
+  );
 }

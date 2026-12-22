@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
   createForm,
+  ensurePersonalWorkspace,
   ensureUserHasStarterForm,
+  getUserWorkspaceRole,
   listFormsWithCounts,
 } from '@/db/queries';
 import { requireApiUser } from '@/lib/auth';
@@ -75,7 +77,10 @@ export async function GET() {
 
   try {
     await ensureUserHasStarterForm(auth.user.sub);
-    const forms = await listFormsWithCounts(auth.user.sub);
+    const forms = await listFormsWithCounts(auth.user.sub, {
+      email: auth.user.email,
+      emailVerified: auth.user.emailVerified,
+    });
     return NextResponse.json({ forms }, { status: 200 });
   } catch (err) {
     console.error('GET /api/forms failed:', err);
@@ -175,6 +180,8 @@ export async function POST(request: Request) {
         : template.form.scriptConfig !== undefined
           ? { scriptConfig: structuredClone(template.form.scriptConfig) }
           : {}),
+      ...(raw.emailConfig !== undefined ? { emailConfig: raw.emailConfig } : {}),
+      ...(raw.workspaceId !== undefined ? { workspaceId: raw.workspaceId } : {}),
     };
   } else {
     const isDefaultTitle = raw.title === undefined;
@@ -207,6 +214,10 @@ export async function POST(request: Request) {
       ...(raw.scriptConfig !== undefined
         ? { scriptConfig: raw.scriptConfig }
         : {}),
+      ...(raw.emailConfig !== undefined ? { emailConfig: raw.emailConfig } : {}),
+      ...(raw.workspaceId !== undefined
+        ? { workspaceId: raw.workspaceId }
+        : {}),
     };
   }
 
@@ -216,7 +227,40 @@ export async function POST(request: Request) {
   }
 
   try {
-    const form = await createForm(validated.data, { ownerId: auth.user.sub });
+    let targetWorkspaceId: string | null = validated.data.workspaceId ?? null;
+    if (targetWorkspaceId) {
+      const role = await getUserWorkspaceRole(targetWorkspaceId, auth.user);
+      if (!role) {
+        return NextResponse.json(
+          { error: 'Forbidden: you are not a member of that workspace' },
+          { status: 403 }
+        );
+      }
+      if (role === 'editor') {
+        const hasPrivilegedPayload =
+          raw.clientScript !== undefined ||
+          raw.serverScript !== undefined ||
+          raw.scriptConfig !== undefined ||
+          raw.fixtures !== undefined;
+        if (hasPrivilegedPayload) {
+          return NextResponse.json(
+            {
+              error:
+                'Forbidden: Editors cannot create forms with scripts, secrets, allowed domains, or fixtures in a shared workspace.',
+            },
+            { status: 403 }
+          );
+        }
+      }
+    } else {
+      const personal = await ensurePersonalWorkspace(auth.user);
+      targetWorkspaceId = personal.id;
+    }
+
+    const form = await createForm(validated.data, {
+      ownerId: auth.user.sub,
+      workspaceId: targetWorkspaceId,
+    });
     return NextResponse.json({ form }, { status: 201 });
   } catch (err) {
     if (isUniqueConstraintError(err)) {

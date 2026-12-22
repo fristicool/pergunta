@@ -1,0 +1,30 @@
+{
+  "name": "@pergunta/cli",
+  "version": "0.1.0",
+  "description": "Forms-as-code CLI & CI fixture runner for Pergunta",
+  "type": "module",
+  "bin": {
+    "pergunta": "./bin/pergunta.mjs"
+  },
+  "exports": {
+    ".": "./src/core.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md"
+  ],
+  "homepage": "https://pergunta.eu/docs/cli",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fristicool/pergunta.git",
+    "directory": "packages/cli"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

@@ -17,7 +17,7 @@ export default function FormNotFound() {
         </p>
         <div className="pt-2">
           <Link
-            href="/"
+            href="/dashboard"
             className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)]"
           >
             <ArrowLeft className="h-4 w-4" />

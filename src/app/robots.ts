@@ -3,6 +3,10 @@ import { SHOWCASE_DEMO_PATH, SITE_URL } from '@/lib/site';
 
 const PUBLIC_ALLOW_PATHS = [
   '/',
+  '/pricing',
+  '/privacy',
+  '/terms',
+  '/imprint',
   '/docs',
   '/templates',
   '/vs',

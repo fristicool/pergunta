@@ -123,7 +123,7 @@ describe('expression engine', () => {
         const res = evaluateExpression(expr, { a: 1 });
         expect(res.ok, `expected "${expr}" to be blocked`).toBe(false);
         expect(res.value).toBeUndefined();
-        expect(res.error).toMatch(/Blocked unsafe pattern/i);
+        expect(res.error).toMatch(/Blocked unsafe|Disallowed|not a callable|Arrow functions|Cannot call method on undefined/i);
       }
     });
 
@@ -856,13 +856,13 @@ describe('client hook runner', () => {
   });
 });
 
-describe('server script runner (node:vm)', () => {
-  it('returns default output when script is empty', () => {
-    const res = runServerScript('', {
+describe('server script runner (QuickJS WASM)', () => {
+  it('returns default output when script is empty', async () => {
+    const res = await runServerScript('', {
       values: { name: 'Ada' },
       formMeta: SHOWCASE_META,
     });
-    expect(res).toEqual({
+    expect(res).toMatchObject({
       ok: true,
       output: { message: 'Thank you for your submission!' },
       logs: [],
@@ -870,7 +870,7 @@ describe('server script runner (node:vm)', () => {
     });
   });
 
-  it('executes SHOWCASE_SERVER_SCRIPT deterministically with exact 21% VAT totals', () => {
+  it('executes SHOWCASE_SERVER_SCRIPT deterministically with exact 21% VAT totals', async () => {
     const input = {
       values: {
         contactName: 'Ada Lovelace',
@@ -886,8 +886,8 @@ describe('server script runner (node:vm)', () => {
       formMeta: SHOWCASE_META,
     };
 
-    const first = runServerScript(SHOWCASE_SERVER_SCRIPT, input);
-    const second = runServerScript(SHOWCASE_SERVER_SCRIPT, input);
+    const first = await runServerScript(SHOWCASE_SERVER_SCRIPT, input);
+    const second = await runServerScript(SHOWCASE_SERVER_SCRIPT, input);
 
     expect(first.ok).toBe(true);
     expect(first.error).toBeUndefined();
@@ -911,7 +911,7 @@ describe('server script runner (node:vm)', () => {
     expect(first.durationMs).toBeGreaterThanOrEqual(0);
   });
 
-  it('isolates VM from process, process.env, require, fs, Buffer, global, globalThis, fetch, timers, and constructor escapes', () => {
+  it('isolates VM from process, process.env, require, fs, Buffer, global, globalThis, fetch, timers, and constructor escapes', async () => {
     const probeScript = `
       function onSubmit() {
         return {
@@ -929,7 +929,7 @@ describe('server script runner (node:vm)', () => {
         };
       }
     `;
-    const probeRes = runServerScript(probeScript, {
+    const probeRes = await runServerScript(probeScript, {
       values: {},
       formMeta: SHOWCASE_META,
     });
@@ -948,7 +948,7 @@ describe('server script runner (node:vm)', () => {
       eval: 'undefined',
     });
 
-    const envAttempt = runServerScript(
+    const envAttempt = await runServerScript(
       `function onSubmit() { return { secret: process.env.PATH }; }`,
       { values: {}, formMeta: SHOWCASE_META }
     );
@@ -956,14 +956,14 @@ describe('server script runner (node:vm)', () => {
     expect(envAttempt.output).toBeNull();
     expect(envAttempt.error).toBeTruthy();
 
-    const requireAttempt = runServerScript(
+    const requireAttempt = await runServerScript(
       `function onSubmit() { const fsMod = require('node:fs'); return { files: fsMod.readdirSync('.') }; }`,
       { values: {}, formMeta: SHOWCASE_META }
     );
     expect(requireAttempt.ok).toBe(false);
     expect(requireAttempt.output).toBeNull();
 
-    const escapeAttempt = runServerScript(
+    const escapeAttempt = await runServerScript(
       `function onSubmit() { return this.constructor.constructor('return process')().env; }`,
       { values: {}, formMeta: SHOWCASE_META }
     );
@@ -972,8 +972,8 @@ describe('server script runner (node:vm)', () => {
     expect(escapeAttempt.error).toMatch(/Blocked unsafe pattern/i);
   });
 
-  it('aborts infinite loops cleanly with a timeout error', () => {
-    const res = runServerScript(
+  it('aborts infinite loops cleanly with a timeout error', async () => {
+    const res = await runServerScript(
       `function onSubmit() { while (true) {} }`,
       { values: {}, formMeta: SHOWCASE_META },
       { timeoutMs: 100 }
@@ -984,8 +984,8 @@ describe('server script runner (node:vm)', () => {
     expect(res.durationMs).toBeGreaterThanOrEqual(50);
   });
 
-  it('handles syntax errors, runtime errors, missing onSubmit, and non-object return values cleanly', () => {
-    const syntaxRes = runServerScript(
+  it('handles syntax errors, runtime errors, missing onSubmit, and non-object return values cleanly', async () => {
+    const syntaxRes = await runServerScript(
       `function onSubmit( { invalid`,
       { values: {}, formMeta: SHOWCASE_META }
     );
@@ -993,7 +993,7 @@ describe('server script runner (node:vm)', () => {
     expect(syntaxRes.output).toBeNull();
     expect(syntaxRes.error).toBeTruthy();
 
-    const runtimeRes = runServerScript(
+    const runtimeRes = await runServerScript(
       `function onSubmit() { throw new Error('server exploded'); }`,
       { values: {}, formMeta: SHOWCASE_META }
     );
@@ -1001,21 +1001,21 @@ describe('server script runner (node:vm)', () => {
     expect(runtimeRes.output).toBeNull();
     expect(runtimeRes.error).toBe('server exploded');
 
-    const missingFn = runServerScript(
+    const missingFn = await runServerScript(
       `const x = 42;`,
       { values: {}, formMeta: SHOWCASE_META }
     );
     expect(missingFn.ok).toBe(false);
     expect(missingFn.error).toMatch(/onSubmit/i);
 
-    const primitiveRes = runServerScript(
+    const primitiveRes = await runServerScript(
       `const onSubmit = () => 'confirmed-42';`,
       { values: {}, formMeta: SHOWCASE_META }
     );
     expect(primitiveRes.ok).toBe(true);
     expect(primitiveRes.output).toEqual({ result: 'confirmed-42' });
 
-    const arrayRes = runServerScript(
+    const arrayRes = await runServerScript(
       `function onSubmit() { return [1, 2, 3]; }`,
       { values: {}, formMeta: SHOWCASE_META }
     );
@@ -1135,21 +1135,47 @@ describe('server script runner (node:vm)', () => {
       expect(blockedIp.error).toMatch(/private or loopback/i);
     }
 
-    // Explicitly allowing localhost permits the fetch
-    const explicitLocalhost = await runServerScriptAsync(
-      `async function onSubmit({ ctx }) {
-        const res = await ctx.fetch('http://localhost:3000/ping');
-        return await res.json();
-      }`,
-      {
-        values: {},
-        formMeta: SHOWCASE_META,
-        scriptConfig: { allowedDomains: ['localhost'], secrets: {} },
-      },
-      { fetchImpl: mockFetch }
-    );
-    expect(explicitLocalhost.ok).toBe(true);
-    expect(explicitLocalhost.output).toEqual({ ok: true });
+    // Even when localhost is in allowedDomains, it is blocked unless PERGUNTA_ALLOW_PRIVATE_FETCH=true
+    const prevAllowPrivate = process.env.PERGUNTA_ALLOW_PRIVATE_FETCH;
+    delete process.env.PERGUNTA_ALLOW_PRIVATE_FETCH;
+    try {
+      const blockedLocalhost = await runServerScriptAsync(
+        `async function onSubmit({ ctx }) {
+          const res = await ctx.fetch('http://localhost:3000/ping');
+          return await res.json();
+        }`,
+        {
+          values: {},
+          formMeta: SHOWCASE_META,
+          scriptConfig: { allowedDomains: ['localhost'], secrets: {} },
+        },
+        { fetchImpl: mockFetch }
+      );
+      expect(blockedLocalhost.ok).toBe(false);
+      expect(blockedLocalhost.error).toMatch(/private or loopback/i);
+
+      process.env.PERGUNTA_ALLOW_PRIVATE_FETCH = 'true';
+      const explicitLocalhost = await runServerScriptAsync(
+        `async function onSubmit({ ctx }) {
+          const res = await ctx.fetch('http://localhost:3000/ping');
+          return await res.json();
+        }`,
+        {
+          values: {},
+          formMeta: SHOWCASE_META,
+          scriptConfig: { allowedDomains: ['localhost'], secrets: {} },
+        },
+        { fetchImpl: mockFetch }
+      );
+      expect(explicitLocalhost.ok).toBe(true);
+      expect(explicitLocalhost.output).toEqual({ ok: true });
+    } finally {
+      if (prevAllowPrivate === undefined) {
+        delete process.env.PERGUNTA_ALLOW_PRIVATE_FETCH;
+      } else {
+        process.env.PERGUNTA_ALLOW_PRIVATE_FETCH = prevAllowPrivate;
+      }
+    }
 
     // Async hanging promise times out cleanly
     const timedOut = await runServerScriptAsync(

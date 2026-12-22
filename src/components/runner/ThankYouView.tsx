@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { ArrowRight, Check, Copy, RotateCcw } from 'lucide-react';
+import { ArrowRight, Check, Copy, Download, RotateCcw } from 'lucide-react';
 import {
   DEFAULT_ACCENT_COLOR,
   type FormRecord,
@@ -12,6 +12,7 @@ interface ThankYouViewProps {
   form: FormRecord;
   submission: SubmissionRecord;
   serverOutput: Record<string, unknown> | null;
+  invoiceDownloadUrl?: string | null;
   onReset: () => void;
   accentColor?: string;
   isEmbed?: boolean;
@@ -82,6 +83,7 @@ export function ThankYouView({
   form,
   submission,
   serverOutput,
+  invoiceDownloadUrl = null,
   onReset,
   accentColor = DEFAULT_ACCENT_COLOR,
   isEmbed = false,
@@ -251,14 +253,25 @@ export function ThankYouView({
 
         {/* Subtle footer & reset */}
         <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
-          <button
-            type="button"
-            onClick={onReset}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--runner-input-border,#DFDFDE)] bg-[var(--runner-input,#FFFFFF)] px-3.5 py-2 text-[13px] font-medium text-[var(--runner-text,#37352F)] transition-colors hover:bg-[var(--runner-hover,#F5F5F4)]"
-          >
-            <RotateCcw className="h-3.5 w-3.5 text-[var(--runner-muted,#787774)]" />
-            Submit another response
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {invoiceDownloadUrl && (
+              <a
+                href={invoiceDownloadUrl}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[var(--runner-input-border,#DFDFDE)] bg-[var(--runner-input,#FFFFFF)] px-3.5 py-2 text-[13px] font-medium text-[var(--runner-text,#37352F)] transition-colors hover:bg-[var(--runner-hover,#F5F5F4)]"
+              >
+                <Download className="h-3.5 w-3.5 text-[var(--runner-muted,#787774)]" />
+                Download PDF receipt
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={onReset}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--runner-input-border,#DFDFDE)] bg-[var(--runner-input,#FFFFFF)] px-3.5 py-2 text-[13px] font-medium text-[var(--runner-text,#37352F)] transition-colors hover:bg-[var(--runner-hover,#F5F5F4)]"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-[var(--runner-muted,#787774)]" />
+              Submit another response
+            </button>
+          </div>
           <span className="text-[12px] text-[var(--runner-subtle-text,#9B9A97)]">
             ID{' '}
             <span className="font-mono text-[var(--runner-muted,#787774)]">

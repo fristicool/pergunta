@@ -41,7 +41,7 @@ describe('FORM_TEMPLATES', () => {
     expect(getTemplateById('does-not-exist')).toBeUndefined();
   });
 
-  it('executes saas-quote computed formulas, visibility, client hooks, and deterministic QT-ref server script', () => {
+  it('executes saas-quote computed formulas, visibility, client hooks, and deterministic QT-ref server script', async () => {
     const saas = getTemplateById('saas-quote')!;
     const enterpriseNotes = saas.form.blocks.find(
       (b) => b.key === 'enterpriseNotes'
@@ -89,8 +89,8 @@ describe('FORM_TEMPLATES', () => {
         description: saas.form.description,
       },
     };
-    const first = runServerScript(saas.form.serverScript, serverInput);
-    const second = runServerScript(saas.form.serverScript, serverInput);
+    const first = await runServerScript(saas.form.serverScript, serverInput);
+    const second = await runServerScript(saas.form.serverScript, serverInput);
     expect(first.ok).toBe(true);
     expect(first.output).toMatchObject({
       plan: 'Growth',
@@ -104,7 +104,7 @@ describe('FORM_TEMPLATES', () => {
     expect(first.output?.quoteReference).toBe(second.output?.quoteReference);
   });
 
-  it('executes bug-triage client priority warning and deterministic BUG-ref + SLA server script', () => {
+  it('executes bug-triage client priority warning and deterministic BUG-ref + SLA server script', async () => {
     const bug = getTemplateById('bug-triage')!;
     const hiddenKeys = bug.form.blocks
       .filter((b) => b.type === 'hidden')
@@ -139,8 +139,8 @@ describe('FORM_TEMPLATES', () => {
         description: bug.form.description,
       },
     };
-    const first = runServerScript(bug.form.serverScript, serverInput);
-    const second = runServerScript(bug.form.serverScript, serverInput);
+    const first = await runServerScript(bug.form.serverScript, serverInput);
+    const second = await runServerScript(bug.form.serverScript, serverInput);
     expect(first.ok).toBe(true);
     expect(first.output).toMatchObject({
       priority: 'P1',
@@ -267,8 +267,8 @@ describe('FORM_TEMPLATES', () => {
       },
       formMeta,
     };
-    const first = runServerScript(addr.form.serverScript, submitInput);
-    const second = runServerScript(addr.form.serverScript, submitInput);
+    const first = await runServerScript(addr.form.serverScript, submitInput);
+    const second = await runServerScript(addr.form.serverScript, submitInput);
     expect(first.ok).toBe(true);
     expect(first.output).toMatchObject({
       country: 'US',

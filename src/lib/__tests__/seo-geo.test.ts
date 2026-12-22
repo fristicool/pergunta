@@ -35,6 +35,10 @@ describe('SEO & AI GEO endpoints', () => {
           '/docs',
           '/templates',
           '/vs',
+          '/pricing',
+          '/privacy',
+          '/terms',
+          '/imprint',
           '/llms.txt',
           '/llms-full.txt',
         ])
@@ -58,6 +62,15 @@ describe('SEO & AI GEO endpoints', () => {
     expect(urls).toContain('https://pergunta.eu/templates/event-ticket-vat');
     expect(urls).toContain('https://pergunta.eu/vs/tally');
     expect(urls).toContain('https://pergunta.eu/vs/typeform');
+    expect(urls).toContain('https://pergunta.eu/vs/formsort');
+    expect(urls).toContain('https://pergunta.eu/vs/fillout');
+    expect(urls).toContain('https://pergunta.eu/vs/custom-code');
+    expect(urls).toContain('https://pergunta.eu/docs/embed');
+    expect(urls).toContain('https://pergunta.eu/docs/cli');
+    expect(urls).toContain('https://pergunta.eu/pricing');
+    expect(urls).toContain('https://pergunta.eu/privacy');
+    expect(urls).toContain('https://pergunta.eu/terms');
+    expect(urls).toContain('https://pergunta.eu/imprint');
     expect(urls).toContain('https://pergunta.eu/f/event-ticket-vat-checkout');
     expect(urls).toContain('https://pergunta.eu/llms.txt');
     expect(urls).toContain('https://pergunta.eu/llms-full.txt');
@@ -77,6 +90,7 @@ describe('SEO & AI GEO endpoints', () => {
     const indexBody = await indexRes.text();
     expect(indexBody).toContain('# Pergunta');
     expect(indexBody).toContain('https://pergunta.eu/docs/server-scripts');
+    expect(indexBody).toContain('https://pergunta.eu/pricing');
     expect(indexBody).toContain('https://pergunta.eu/llms-full.txt');
 
     const fullRes = getLlmsFullTxt();

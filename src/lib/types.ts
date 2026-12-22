@@ -27,10 +27,27 @@ export const BLOCK_TYPES = [
   'signature',
   'repeater',
   'computed',
+  'payment',
   'hidden',
 ] as const;
 
 export type BlockType = (typeof BLOCK_TYPES)[number];
+
+export type PaymentProviderName = 'mollie' | 'stripe';
+
+export type PaymentStatus =
+  | 'pending'
+  | 'paid'
+  | 'failed'
+  | 'refunded'
+  | 'expired'
+  | 'canceled';
+
+export interface PaymentReservation {
+  kvKey: string;
+  quantity: number;
+  released?: boolean;
+}
 
 export const COVER_PRESETS = [
   {
@@ -71,7 +88,7 @@ export type CoverPresetId = CoverPreset['id'];
 export const ACCENT_PRESETS = [
   { id: 'ink', label: 'Ink', value: '#191919' },
   { id: 'vermilion', label: 'Vermilion', value: '#E04826' },
-  { id: 'blue', label: 'Tally Blue', value: '#0070D7' },
+  { id: 'blue', label: 'Ocean Blue', value: '#0070D7' },
   { id: 'forest', label: 'Forest', value: '#0F766E' },
   { id: 'berry', label: 'Berry', value: '#BE185D' },
   { id: 'indigo', label: 'Indigo', value: '#4F46E5' },
@@ -94,6 +111,7 @@ export interface FormTheme {
   layout?: FormLayout;
   font?: FormFont;
   colorMode?: FormColorMode;
+  hideBranding?: boolean;
 }
 
 const COVER_PRESET_MAP = new Map<string, CoverPreset>(
@@ -173,6 +191,13 @@ export interface Block {
   // Media (image/embed)
   mediaUrl?: string;
   embedHeight?: number;
+  // Payment
+  paymentProvider?: PaymentProviderName;
+  currency?: string;
+  amountExpression?: string;
+  paymentDescription?: string;
+  reserveKvKey?: string;
+  reserveQuantityKey?: string;
 }
 
 export interface FieldUiOverride {
@@ -216,6 +241,42 @@ export interface ScriptConfig {
   secrets: Record<string, string>;
 }
 
+export type EmailProviderName = 'auto' | 'smtp' | 'resend' | 'postmark';
+export type EmailDeliveryKind = 'owner_notification' | 'respondent_receipt';
+
+export interface EmailRuleConfig {
+  enabled: boolean;
+  to: string;
+  subject: string;
+  body: string;
+  replyTo?: string;
+  attachPdfReceipt?: boolean;
+}
+
+export interface FormEmailConfig {
+  provider?: EmailProviderName;
+  from?: string;
+  ownerNotification?: EmailRuleConfig;
+  respondentReceipt?: EmailRuleConfig;
+}
+
+export interface EmailDeliveryRecord {
+  id: string;
+  formId: string;
+  submissionId: string | null;
+  kind: EmailDeliveryKind;
+  provider: string;
+  to: string;
+  subject: string;
+  bodyText: string;
+  ok: boolean;
+  statusCode: number | null;
+  providerMessageId: string | null;
+  error: string | null;
+  attempts: number;
+  createdAt: string;
+}
+
 export interface ScriptRevision {
   id: string;
   formId: string;
@@ -232,9 +293,148 @@ export interface PublicAuthUser {
   picture?: string | null;
 }
 
+export type WorkspaceRole = 'admin' | 'developer' | 'editor';
+
+export type WorkspacePlan = 'free' | 'pro' | 'team';
+
+export type SubscriptionStatus =
+  | 'active'
+  | 'trialing'
+  | 'past_due'
+  | 'canceled'
+  | 'incomplete'
+  | 'unpaid';
+
+export interface WorkspaceRecord {
+  id: string;
+  name: string;
+  slug: string;
+  ownerId: string;
+  role: WorkspaceRole;
+  memberCount?: number;
+  plan?: WorkspacePlan;
+  subscriptionStatus?: SubscriptionStatus | null;
+  stripeCustomerId?: string | null;
+  stripeSubscriptionId?: string | null;
+  billingCurrentPeriodEnd?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceBillingSnapshot {
+  workspaceId: string;
+  workspaceName: string;
+  canManage: boolean;
+  multiTenant: boolean;
+  billingConfigured: boolean;
+  plan: WorkspacePlan;
+  effectivePlan: WorkspacePlan;
+  subscriptionStatus: SubscriptionStatus | null;
+  hasCustomer: boolean;
+  hasSubscription: boolean;
+  currentPeriodEnd: string | null;
+  entitlements: {
+    monthlySubmissionsLimit: number | null;
+    hideBranding: boolean;
+    payments: boolean;
+    emails: boolean;
+    publishAndAnalytics: boolean;
+    teamRbac: boolean;
+    maxWorkspaces: number | null;
+  };
+  usage: {
+    submissionsThisMonth: number;
+    formsCount: number;
+    membersCount: number;
+  };
+  hostEmailConfigured: boolean;
+}
+
+export interface WorkspacePaymentKeyStatus {
+  workspaceId: string;
+  workspaceName: string;
+  canManage: boolean;
+  multiTenant: boolean;
+  envFallback: {
+    mollie: boolean;
+    stripe: boolean;
+  };
+  mollie: {
+    configured: boolean;
+    mode: 'live' | 'test' | 'unknown' | null;
+    hint: string | null;
+  };
+  stripe: {
+    configured: boolean;
+    mode: 'live' | 'test' | 'unknown' | null;
+    hint: string | null;
+    webhookConfigured: boolean;
+    webhookHint: string | null;
+  };
+}
+
+export interface WorkspaceMemberRecord {
+  id: string;
+  workspaceId: string;
+  userId: string | null;
+  email: string;
+  role: WorkspaceRole;
+  createdAt: string;
+}
+
+export interface PublishedFormSnapshot {
+  title: string;
+  description: string;
+  blocks: Block[];
+  clientScript: string;
+  serverScript: string;
+  theme: FormTheme;
+  fixtures?: ScriptFixture[];
+  emailConfig?: FormEmailConfig;
+  publishedAt: string;
+}
+
+export interface ApiTokenRecord {
+  id: string;
+  userId: string;
+  name: string;
+  prefix: string;
+  lastUsedAt: string | null;
+  createdAt: string;
+}
+
+export type AnalyticsEventType = 'view' | 'start' | 'step' | 'submit';
+
+export interface PartialSubmissionRecord {
+  id: string;
+  formId: string;
+  sessionId: string;
+  stepIndex: number;
+  values: Record<string, unknown>;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export interface FormAnalyticsStepStat {
+  stepIndex: number;
+  views: number;
+  dropOffRate: number;
+}
+
+export interface FormAnalyticsSummary {
+  views: number;
+  starts: number;
+  submissions: number;
+  startRate: number;
+  completionRate: number;
+  steps: FormAnalyticsStepStat[];
+  partialCount: number;
+}
+
 export interface FormRecord {
   id: string;
   ownerId?: string | null;
+  workspaceId?: string | null;
   slug: string;
   title: string;
   description: string;
@@ -244,6 +444,9 @@ export interface FormRecord {
   theme: FormTheme;
   fixtures?: ScriptFixture[];
   scriptConfig?: ScriptConfig;
+  emailConfig?: FormEmailConfig;
+  publishedSnapshot?: PublishedFormSnapshot | null;
+  publishedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -252,6 +455,7 @@ export type Form = FormRecord;
 
 export interface FormWithCount extends FormRecord {
   submissionCount: number;
+  role?: WorkspaceRole;
 }
 
 export interface FormMeta {
@@ -266,6 +470,13 @@ export interface SubmissionRecord {
   formId: string;
   values: Record<string, unknown>;
   serverOutput: Record<string, unknown> | null;
+  paymentStatus?: PaymentStatus | null;
+  paymentProvider?: PaymentProviderName | null;
+  paymentExternalId?: string | null;
+  paymentAmountCents?: number | null;
+  paymentCurrency?: string | null;
+  paymentCheckoutUrl?: string | null;
+  paymentReservation?: PaymentReservation | null;
   createdAt: string;
 }
 
@@ -409,6 +620,7 @@ export const formThemeSchema: z.ZodType<FormTheme> = z.object({
   layout: z.enum(['doc', 'split', 'focused']).optional(),
   font: z.enum(['sans', 'serif', 'mono']).optional(),
   colorMode: z.enum(['light', 'dark']).optional(),
+  hideBranding: z.boolean().optional(),
 });
 
 export const blockSchema: z.ZodType<Block> = z.lazy(() =>
@@ -443,6 +655,12 @@ export const blockSchema: z.ZodType<Block> = z.lazy(() =>
     maxFileSizeMb: z.number().positive().max(100).optional(),
     mediaUrl: z.string().max(200_000).optional(),
     embedHeight: z.number().int().min(80).max(2000).optional(),
+    paymentProvider: z.enum(['mollie', 'stripe']).optional(),
+    currency: z.string().trim().min(3).max(3).optional(),
+    amountExpression: z.string().max(500).optional(),
+    paymentDescription: z.string().max(200).optional(),
+    reserveKvKey: z.string().max(120).optional(),
+    reserveQuantityKey: z.string().max(120).optional(),
   })
 );
 
@@ -460,8 +678,25 @@ export const scriptConfigSchema = z.object({
   secrets: z.record(z.string(), z.string()).default({}),
 });
 
-export const formJsonScriptConfigSchema = z.object({
+export const scriptConfigUpdateSchema = z.object({
   allowedDomains: z.array(z.string().trim().min(1).max(255)).default([]),
+  secrets: z.record(z.string(), z.string()).optional(),
+});
+
+export const emailRuleConfigSchema: z.ZodType<EmailRuleConfig> = z.object({
+  enabled: z.boolean().default(false),
+  to: z.string().max(500).default(''),
+  subject: z.string().max(300).default(''),
+  body: z.string().max(20_000).default(''),
+  replyTo: z.string().max(300).optional(),
+  attachPdfReceipt: z.boolean().optional(),
+});
+
+export const formEmailConfigSchema: z.ZodType<FormEmailConfig> = z.object({
+  provider: z.enum(['auto', 'smtp', 'resend', 'postmark']).optional(),
+  from: z.string().max(300).optional(),
+  ownerNotification: emailRuleConfigSchema.optional(),
+  respondentReceipt: emailRuleConfigSchema.optional(),
 });
 
 export const formInputSchema = z.object({
@@ -480,6 +715,8 @@ export const formInputSchema = z.object({
   theme: formThemeSchema.optional(),
   fixtures: z.array(scriptFixtureSchema).optional(),
   scriptConfig: scriptConfigSchema.optional(),
+  emailConfig: formEmailConfigSchema.optional(),
+  workspaceId: z.string().min(1).max(120).nullable().optional(),
 });
 
 export type FormInput = z.infer<typeof formInputSchema>;
@@ -499,10 +736,16 @@ export const formUpdateSchema = z.object({
   serverScript: z.string().optional(),
   theme: formThemeSchema.optional(),
   fixtures: z.array(scriptFixtureSchema).optional(),
-  scriptConfig: scriptConfigSchema.optional(),
+  scriptConfig: scriptConfigUpdateSchema.optional(),
+  emailConfig: formEmailConfigSchema.optional(),
+  workspaceId: z.string().min(1).max(120).nullable().optional(),
 });
 
 export type FormUpdateInput = z.infer<typeof formUpdateSchema>;
+
+export const formJsonScriptConfigSchema = z.object({
+  allowedDomains: z.array(z.string().trim().min(1).max(255)).default([]),
+});
 
 export const formJsonSchema = z.object({
   title: z.string().trim().min(1, 'Title is required').max(200),
@@ -526,6 +769,8 @@ export type FormJsonInput = z.infer<typeof formJsonSchema>;
 
 export const submissionInputSchema = z.object({
   values: z.record(z.string(), z.unknown()),
+  analyticsSessionId: z.string().trim().max(120).optional(),
+  staging: z.boolean().optional(),
 });
 
 export type SubmissionInput = z.infer<typeof submissionInputSchema>;

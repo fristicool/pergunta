@@ -5,38 +5,68 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
+  CreditCard,
   FileText,
   Home,
+  KeyRound,
   LayoutTemplate,
   Loader2,
   LogOut,
   Menu,
   Plus,
   Search,
+  Sparkles,
+  Users,
   X,
 } from 'lucide-react';
 import { FORM_TEMPLATES } from '@/lib/templates';
-import type { FormWithCount, PublicAuthUser } from '@/lib/types';
+import type {
+  FormWithCount,
+  PublicAuthUser,
+  WorkspacePlan,
+  WorkspaceRecord,
+} from '@/lib/types';
 import { BrandMark } from '@/components/marketing/BrandMark';
+import { ApiTokensPanel } from './ApiTokensPanel';
+import { BillingPanel } from './BillingPanel';
 import { FormRow } from './FormRow';
+import { PaymentSettingsPanel } from './PaymentSettingsPanel';
 import { SubmissionsDrawer } from './SubmissionsDrawer';
+import { TeamPanel } from './TeamPanel';
 import { TemplatesGallery } from './TemplatesGallery';
 
-export type DashboardView = 'forms' | 'templates';
+export type DashboardView =
+  | 'forms'
+  | 'templates'
+  | 'payments'
+  | 'team'
+  | 'billing'
+  | 'tokens';
 
 interface DashboardClientProps {
   initialForms: FormWithCount[];
+  initialWorkspaces?: WorkspaceRecord[];
   initialView?: DashboardView;
+  initialWorkspaceId?: string;
+  billingNotice?: 'success' | 'canceled' | null;
+  highlightedPlan?: WorkspacePlan | null;
   user?: PublicAuthUser | null;
 }
 
 export function DashboardClient({
   initialForms,
+  initialWorkspaces = [],
   initialView = 'forms',
+  initialWorkspaceId,
+  billingNotice = null,
+  highlightedPlan = null,
   user = null,
 }: DashboardClientProps) {
   const router = useRouter();
   const [forms, setForms] = useState<FormWithCount[]>(initialForms);
+  const [workspaces, setWorkspaces] =
+    useState<WorkspaceRecord[]>(initialWorkspaces);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>('all');
   const [activeView, setActiveView] = useState<DashboardView>(initialView);
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -48,6 +78,7 @@ export function DashboardClient({
   const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [activeDrawerFormId, setActiveDrawerFormId] = useState<string | null>(
     null
   );
@@ -59,13 +90,20 @@ export function DashboardClient({
   const trimmedQuery = searchQuery.trim().toLowerCase();
 
   const filteredForms = useMemo(() => {
-    if (!trimmedQuery) return forms;
-    return forms.filter(
+    const byWorkspace =
+      selectedWorkspaceId === 'all'
+        ? forms
+        : forms.filter((f) => f.workspaceId === selectedWorkspaceId);
+    if (!trimmedQuery) return byWorkspace;
+    return byWorkspace.filter(
       (form) =>
         form.title.toLowerCase().includes(trimmedQuery) ||
         form.slug.toLowerCase().includes(trimmedQuery)
     );
-  }, [forms, trimmedQuery]);
+  }, [forms, selectedWorkspaceId, trimmedQuery]);
+
+  const activeWorkspaceIdForCreate =
+    selectedWorkspaceId !== 'all' ? selectedWorkspaceId : undefined;
 
   const handleCreateForm = async () => {
     if (creating || creatingTemplateId) return;
@@ -75,7 +113,11 @@ export function DashboardClient({
       const res = await fetch('/api/forms', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify(
+          activeWorkspaceIdForCreate
+            ? { workspaceId: activeWorkspaceIdForCreate }
+            : {}
+        ),
       });
       const data = await res.json();
       if (!res.ok || !data?.form?.id) {
@@ -96,7 +138,12 @@ export function DashboardClient({
       const res = await fetch('/api/forms', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ templateId }),
+        body: JSON.stringify({
+          templateId,
+          ...(activeWorkspaceIdForCreate
+            ? { workspaceId: activeWorkspaceIdForCreate }
+            : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok || !data?.form?.id) {
@@ -308,7 +355,97 @@ export function DashboardClient({
             {FORM_TEMPLATES.length}
           </span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => selectView('payments')}
+          className={`flex h-8 w-full cursor-pointer items-center justify-between rounded-md px-2 text-[13px] transition-colors ${
+            activeView === 'payments'
+              ? 'bg-[#EFEFEE] font-medium text-[#37352F]'
+              : 'text-[#787774] hover:bg-[#F3F3F1] hover:text-[#37352F]'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <CreditCard className="h-3.5 w-3.5 shrink-0" />
+            <span>Payments</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => selectView('team')}
+          className={`flex h-8 w-full cursor-pointer items-center justify-between rounded-md px-2 text-[13px] transition-colors ${
+            activeView === 'team'
+              ? 'bg-[#EFEFEE] font-medium text-[#37352F]'
+              : 'text-[#787774] hover:bg-[#F3F3F1] hover:text-[#37352F]'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <Users className="h-3.5 w-3.5 shrink-0" />
+            <span>Team</span>
+          </span>
+          <span className="text-[12px] tabular-nums text-[#9B9A97]">
+            {workspaces.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => selectView('billing')}
+          className={`flex h-8 w-full cursor-pointer items-center justify-between rounded-md px-2 text-[13px] transition-colors ${
+            activeView === 'billing'
+              ? 'bg-[#EFEFEE] font-medium text-[#37352F]'
+              : 'text-[#787774] hover:bg-[#F3F3F1] hover:text-[#37352F]'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <Sparkles className="h-3.5 w-3.5 shrink-0" />
+            <span>Billing</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => selectView('tokens')}
+          className={`flex h-8 w-full cursor-pointer items-center justify-between rounded-md px-2 text-[13px] transition-colors ${
+            activeView === 'tokens'
+              ? 'bg-[#EFEFEE] font-medium text-[#37352F]'
+              : 'text-[#787774] hover:bg-[#F3F3F1] hover:text-[#37352F]'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <KeyRound className="h-3.5 w-3.5 shrink-0" />
+            <span>API Tokens</span>
+          </span>
+        </button>
       </nav>
+
+      {workspaces.length > 1 && (
+        <div className="px-3 pt-3">
+          <label
+            htmlFor="sidebar-workspace-filter"
+            className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-[#9B9A97]"
+          >
+            Workspace
+          </label>
+          <select
+            id="sidebar-workspace-filter"
+            value={selectedWorkspaceId}
+            onChange={(e) => {
+              setSelectedWorkspaceId(e.target.value);
+              if (activeView !== 'forms') setActiveView('forms');
+            }}
+            className="h-8 w-full rounded-md border border-[#EBEBEA] bg-white px-2 text-[12.5px] text-[#37352F] focus:border-[#191919] focus:outline-none"
+          >
+            <option value="all">All workspaces ({forms.length})</option>
+            {workspaces.map((ws) => (
+              <option key={ws.id} value={ws.id}>
+                {ws.name} ({ws.role})
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
 
       {/* Hairline Divider + Quiet FORMS Quick-Nav */}
       <div className="mx-3 my-3 border-t border-[#EBEBEA]" />
@@ -381,14 +518,39 @@ export function DashboardClient({
               </div>
             </div>
 
-            <a
-              href="/auth/logout"
+            <button
+              type="button"
+              disabled={loggingOut}
+              onClick={async () => {
+                if (loggingOut) return;
+                setLoggingOut(true);
+                let redirectUrl = '/dashboard';
+                try {
+                  const res = await fetch('/api/auth/logout', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                  });
+                  const data = (await res.json().catch(() => ({}))) as {
+                    redirectUrl?: string;
+                  };
+                  if (typeof data.redirectUrl === 'string' && data.redirectUrl) {
+                    redirectUrl = data.redirectUrl;
+                  }
+                } catch {
+                  // Ignore and redirect cleanly
+                }
+                window.location.assign(redirectUrl);
+              }}
               title="Log out"
               aria-label="Log out"
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#787774] transition-colors hover:bg-[#EFEFEE] hover:text-[#37352F]"
+              className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#787774] transition-colors hover:bg-[#EFEFEE] hover:text-[#37352F] disabled:opacity-50"
             >
-              <LogOut className="h-3.5 w-3.5" />
-            </a>
+              {loggingOut ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <LogOut className="h-3.5 w-3.5" />
+              )}
+            </button>
           </div>
         </div>
       )}
@@ -478,6 +640,22 @@ export function DashboardClient({
             creatingTemplateId={creatingTemplateId}
             onUseTemplate={handleUseTemplate}
           />
+        ) : activeView === 'payments' ? (
+          <PaymentSettingsPanel initialWorkspaces={workspaces} />
+        ) : activeView === 'team' ? (
+          <TeamPanel
+            initialWorkspaces={workspaces}
+            onWorkspacesChange={setWorkspaces}
+          />
+        ) : activeView === 'billing' ? (
+          <BillingPanel
+            initialWorkspaces={workspaces}
+            initialWorkspaceId={initialWorkspaceId}
+            billingNotice={billingNotice}
+            highlightedPlan={highlightedPlan}
+          />
+        ) : activeView === 'tokens' ? (
+          <ApiTokensPanel />
         ) : (
           <div className="mx-auto max-w-[880px] px-6 py-10 sm:px-8">
             {/* Clean Page Header */}

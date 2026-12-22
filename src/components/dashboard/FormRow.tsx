@@ -341,7 +341,7 @@ export function FormRow({
                   </Link>
 
                   <Link
-                    href={`/f/${form.slug}?debug=1`}
+                    href={`/f/${form.slug}?staging=1&debug=1`}
                     role="menuitem"
                     onClick={() => setMenuOpen(false)}
                     className="flex items-center gap-2.5 px-3 py-1.5 text-[13px] text-[#37352F] transition-colors hover:bg-[#F5F5F4]"
@@ -373,28 +373,32 @@ export function FormRow({
                     )}
                   </button>
 
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={handleDuplicateClick}
-                    disabled={isDuplicating}
-                    className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-[#37352F] transition-colors hover:bg-[#F5F5F4] disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <CopyPlus className="h-3.5 w-3.5 text-[#787774]" />
-                    <span>Duplicate</span>
-                  </button>
+                  {form.role !== 'editor' && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={handleDuplicateClick}
+                        disabled={isDuplicating}
+                        className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-[#37352F] transition-colors hover:bg-[#F5F5F4] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <CopyPlus className="h-3.5 w-3.5 text-[#787774]" />
+                        <span>Duplicate</span>
+                      </button>
 
-                  <div className="my-1 border-t border-[#EFEFEE]" />
+                      <div className="my-1 border-t border-[#EFEFEE]" />
 
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={handleDeleteClick}
-                    className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-[#D44C47] transition-colors hover:bg-[#FDF2F2]"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Delete</span>
-                  </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={handleDeleteClick}
+                        className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-[#D44C47] transition-colors hover:bg-[#FDF2F2]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Delete</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
             </div>

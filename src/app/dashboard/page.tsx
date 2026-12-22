@@ -1,7 +1,12 @@
 import type { Metadata } from 'next';
-import { ensureUserHasStarterForm, listFormsWithCounts } from '@/db/queries';
+import {
+  ensurePersonalWorkspace,
+  ensureUserHasStarterForm,
+  listFormsWithCounts,
+  listWorkspacesForUser,
+} from '@/db/queries';
 import { getCurrentUser } from '@/lib/auth';
-import { isAuth0Configured } from '@/lib/auth0';
+import { getAuthProvidersStatus } from '@/lib/better-auth';
 import { AuthLanding } from '@/components/auth/AuthLanding';
 import { DashboardClient } from '@/components/dashboard/DashboardClient';
 
@@ -16,26 +21,66 @@ export const metadata: Metadata = {
 };
 
 interface DashboardPageProps {
-  searchParams: Promise<{ view?: string }>;
+  searchParams: Promise<{
+    view?: string;
+    workspace?: string;
+    billing?: string;
+    plan?: string;
+  }>;
 }
 
 export default async function DashboardPage({
   searchParams,
 }: DashboardPageProps) {
-  const [{ view }, user] = await Promise.all([searchParams, getCurrentUser()]);
+  const [{ view, workspace, billing, plan }, user] = await Promise.all([
+    searchParams,
+    getCurrentUser(),
+  ]);
 
   if (!user) {
-    return <AuthLanding auth0Configured={isAuth0Configured()} />;
+    const providers = getAuthProvidersStatus();
+    return (
+      <AuthLanding
+        auth0Configured={providers.auth0}
+        providers={providers}
+      />
+    );
   }
 
   await ensureUserHasStarterForm(user.sub);
-  const forms = await listFormsWithCounts(user.sub);
-  const initialView = view === 'templates' ? 'templates' : 'forms';
+  await ensurePersonalWorkspace(user);
+  const [forms, workspaces] = await Promise.all([
+    listFormsWithCounts(user.sub, {
+      email: user.email,
+      emailVerified: user.emailVerified,
+    }),
+    listWorkspacesForUser(user),
+  ]);
+  const initialView =
+    view === 'templates'
+      ? 'templates'
+      : view === 'payments'
+        ? 'payments'
+        : view === 'team'
+          ? 'team'
+          : view === 'billing'
+            ? 'billing'
+            : view === 'tokens'
+              ? 'tokens'
+              : 'forms';
+  const billingNotice =
+    billing === 'success' || billing === 'canceled' ? billing : null;
+  const highlightedPlan =
+    plan === 'free' || plan === 'pro' || plan === 'team' ? plan : null;
 
   return (
     <DashboardClient
       initialForms={forms}
+      initialWorkspaces={workspaces}
       initialView={initialView}
+      initialWorkspaceId={workspace}
+      billingNotice={billingNotice}
+      highlightedPlan={highlightedPlan}
       user={user}
     />
   );

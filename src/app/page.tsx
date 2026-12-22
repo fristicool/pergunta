@@ -42,7 +42,7 @@ export const metadata: Metadata = {
 const CAPABILITIES = [
   {
     icon: Braces,
-    title: '27 block types + /slash canvas',
+    title: '28 block types + /slash canvas',
     description:
       'Repeater rows, computed formulas, async combobox, collapsible sections, page_break step wizards, radio/multiselect cards, slider, NPS scale, file upload, signature pad, markdown, callouts, and hidden prefill fields.',
   },
@@ -54,9 +54,9 @@ const CAPABILITIES = [
   },
   {
     icon: ShieldCheck,
-    title: 'Isolated node:vm server runtime',
+    title: 'Isolated QuickJS WASM runtime',
     description:
-      'Run onBeforeLoad, Named Server Actions, and onSubmit inside a fresh Node.js vm context with a 2000ms timeout, no process/fs/require access, per-form ctx.fetch() domain allowlists, and SSRF protection.',
+      'Run onBeforeLoad, Named Server Actions, and onSubmit inside a fresh QuickJS-NG WebAssembly isolate (32 MB memory, 512 KB stack, CPU interrupt timeout) with DNS rebinding & redirect SSRF defense.',
   },
   {
     icon: Database,
@@ -86,7 +86,7 @@ async function onChange(fieldKey, value, form) {
   }
 }
 
-// server.js — isolated node:vm onSubmit with persistent ctx.kv
+// server.js — isolated QuickJS WASM onSubmit with persistent ctx.kv
 async function onSubmit({ values, ctx }) {
   const count = (values.attendees || []).length;
   const total = Number((count * 100 * 1.21).toFixed(2));
@@ -116,7 +116,7 @@ export default function HomePage() {
               </div>
 
               <h1 className="text-[40px] font-bold leading-[1.08] tracking-[-0.035em] text-[#191919] sm:text-[54px]">
-                Tally-style forms, programmable end to end.
+                The programmable form platform for teams.
               </h1>
 
               <p className="mt-5 max-w-[680px] text-[17px] leading-[1.6] text-[#55534E] sm:text-[18px]">
@@ -155,7 +155,7 @@ export default function HomePage() {
                     Blocks
                   </dt>
                   <dd className="mt-0.5 text-[20px] font-semibold text-[#191919]">
-                    27 types
+                    28 types
                   </dd>
                 </div>
                 <div>
@@ -163,7 +163,7 @@ export default function HomePage() {
                     Server Sandbox
                   </dt>
                   <dd className="mt-0.5 text-[20px] font-semibold text-[#191919]">
-                    node:vm
+                    QuickJS WASM
                   </dd>
                 </div>
                 <div>
@@ -212,7 +212,7 @@ export default function HomePage() {
               <div className="overflow-hidden rounded-xl border border-[#2A2A28] bg-[#191918] lg:col-span-7">
                 <div className="flex items-center justify-between border-b border-[#2A2A28] px-4 py-2.5 text-[12px] font-mono text-[#A8A7A2]">
                   <span>client.js · server.js</span>
-                  <span className="text-[#7C7B76]">node:vm · 2000ms limit</span>
+                  <span className="text-[#7C7B76]">QuickJS WASM · 32 MB · 2000ms</span>
                 </div>
                 <pre className="overflow-x-auto p-5 font-mono text-[12.5px] leading-[1.7] text-[#ECEBE8]">
                   <code>{HERO_SNIPPET}</code>
@@ -378,12 +378,21 @@ export default function HomePage() {
                   DevTools, and self-hosted PostgreSQL ownership.
                 </p>
               </div>
-              <div className="flex items-center gap-4 text-[13.5px] font-medium">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[13.5px] font-medium">
                 <Link href="/vs/tally" className="text-[#E04826] hover:underline">
-                  Full vs Tally →
+                  vs Tally →
                 </Link>
                 <Link href="/vs/typeform" className="text-[#E04826] hover:underline">
-                  Full vs Typeform →
+                  vs Typeform →
+                </Link>
+                <Link href="/vs/formsort" className="text-[#E04826] hover:underline">
+                  vs Formsort →
+                </Link>
+                <Link href="/vs/fillout" className="text-[#E04826] hover:underline">
+                  vs Fillout →
+                </Link>
+                <Link href="/vs/custom-code" className="text-[#E04826] hover:underline">
+                  vs Custom Code →
                 </Link>
               </div>
             </div>

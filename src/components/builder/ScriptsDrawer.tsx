@@ -39,6 +39,7 @@ import { SCRIPT_RECIPES, type ScriptRecipe } from '@/lib/script-recipes';
 import {
   formJsonSchema,
   type Block,
+  type FormEmailConfig,
   type FormTheme,
   type KvEntry,
   type ScriptConfig,
@@ -74,6 +75,7 @@ export interface FormDraftPayload {
   theme: FormTheme;
   fixtures: ScriptFixture[];
   scriptConfig: ScriptConfig;
+  emailConfig?: FormEmailConfig;
 }
 
 export interface CodeJumpState {
@@ -1583,7 +1585,7 @@ export function ScriptsDrawer({
                   </div>
                 )}
                 <p className="text-[#9B9A97]">
-                  Runs in an isolated Node VM. Call named actions from{' '}
+                  Runs in an isolated QuickJS-NG WebAssembly sandbox. Call named actions from{' '}
                   <code>client.js</code> via{' '}
                   <code>
                     {'await form.callAction(name, params, { debounceMs, cacheTtlMs })'}

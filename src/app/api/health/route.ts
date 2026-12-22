@@ -1,21 +1,43 @@
 import { NextResponse } from 'next/server';
 import { checkDatabaseHealth } from '@/db';
 import { isAuth0Configured } from '@/lib/auth0';
+import { getAuthProvidersStatus } from '@/lib/better-auth';
+import { isBillingConfigured } from '@/lib/billing';
 import { isEncryptionConfigured } from '@/lib/crypto';
+import { detectConfiguredEmailProvider } from '@/lib/email';
+import { isMultiTenantMode } from '@/lib/payments';
 import { isR2Configured } from '@/lib/r2';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
   const db = await checkDatabaseHealth();
+  if (!db.ok && db.error) {
+    console.error('[pergunta/health] Database health check failed:', db.error);
+  }
+  const providers = getAuthProvidersStatus();
+  const auth0Configured = isAuth0Configured();
+  const authMode =
+    !providers.emailPassword &&
+    !providers.oidc.enabled &&
+    !providers.google &&
+    !providers.github &&
+    auth0Configured
+      ? 'auth0'
+      : 'better-auth';
 
   return NextResponse.json(
     {
       ok: db.ok,
       db: db.mode,
       latencyMs: db.latencyMs,
-      ...(db.error ? { dbError: db.error } : {}),
-      auth0Configured: isAuth0Configured(),
+      authMode,
+      betterAuthEnabled: true,
+      authProviders: providers,
+      auth0Configured,
+      multiTenant: isMultiTenantMode(),
+      billingConfigured: isBillingConfigured(),
+      emailConfigured: detectConfiguredEmailProvider() !== 'none',
       r2Configured: isR2Configured(),
       encryptionEnabled: isEncryptionConfigured(),
       timestamp: new Date().toISOString(),

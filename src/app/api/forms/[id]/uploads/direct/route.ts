@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getFormById } from '@/db/queries';
+import { getFormById, resolveRuntimeForm } from '@/db/queries';
 import {
   buildSubmissionObjectKey,
   findBlockByKey,
@@ -10,6 +10,8 @@ import {
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
 
 export const dynamic = 'force-dynamic';
+
+const MAX_FORM_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB hard ceiling
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -25,6 +27,24 @@ export async function POST(request: Request, context: RouteContext) {
   if (!rate.allowed) {
     return rateLimitResponse(rate);
   }
+
+  // Reject oversized bodies and non-existent forms BEFORE buffering multipart formData
+  const contentLength = Number(request.headers.get('content-length') ?? 0);
+  if (
+    Number.isFinite(contentLength) &&
+    contentLength > MAX_FORM_UPLOAD_BYTES + 1024 * 1024
+  ) {
+    return NextResponse.json(
+      { error: 'File exceeds maximum upload limit of 25 MB' },
+      { status: 413 }
+    );
+  }
+
+  const rawForm = await getFormById(id);
+  if (!rawForm) {
+    return NextResponse.json({ error: 'Form not found' }, { status: 404 });
+  }
+  const form = resolveRuntimeForm(rawForm, { allowDraft: false });
 
   let formData: FormData;
   try {
@@ -45,11 +65,6 @@ export async function POST(request: Request, context: RouteContext) {
       { error: 'blockKey and file are required' },
       { status: 400 }
     );
-  }
-
-  const form = await getFormById(id);
-  if (!form) {
-    return NextResponse.json({ error: 'Form not found' }, { status: 404 });
   }
 
   const block = findBlockByKey(form.blocks, blockKey);

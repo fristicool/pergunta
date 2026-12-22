@@ -113,6 +113,18 @@ export function DocsShell({
                 </li>
                 <li>
                   <Link
+                    href="/pricing"
+                    className={`block rounded-md px-2 py-1.5 text-[13.5px] transition-colors ${
+                      activePath === '/pricing'
+                        ? 'bg-[#F5F5F4] font-medium text-[#191919]'
+                        : 'text-[#787774] hover:bg-[#FBFBFB] hover:text-[#37352F]'
+                    }`}
+                  >
+                    Pricing
+                  </Link>
+                </li>
+                <li>
+                  <Link
                     href="/vs/tally"
                     className={`block rounded-md px-2 py-1.5 text-[13.5px] transition-colors ${
                       activePath === '/vs/tally'
@@ -133,6 +145,42 @@ export function DocsShell({
                     }`}
                   >
                     Pergunta vs Typeform
+                  </Link>
+                </li>
+                <li>
+                  <Link
+                    href="/vs/formsort"
+                    className={`block rounded-md px-2 py-1.5 text-[13.5px] transition-colors ${
+                      activePath === '/vs/formsort'
+                        ? 'bg-[#F5F5F4] font-medium text-[#191919]'
+                        : 'text-[#787774] hover:bg-[#FBFBFB] hover:text-[#37352F]'
+                    }`}
+                  >
+                    Pergunta vs Formsort
+                  </Link>
+                </li>
+                <li>
+                  <Link
+                    href="/vs/fillout"
+                    className={`block rounded-md px-2 py-1.5 text-[13.5px] transition-colors ${
+                      activePath === '/vs/fillout'
+                        ? 'bg-[#F5F5F4] font-medium text-[#191919]'
+                        : 'text-[#787774] hover:bg-[#FBFBFB] hover:text-[#37352F]'
+                    }`}
+                  >
+                    Pergunta vs Fillout
+                  </Link>
+                </li>
+                <li>
+                  <Link
+                    href="/vs/custom-code"
+                    className={`block rounded-md px-2 py-1.5 text-[13.5px] transition-colors ${
+                      activePath === '/vs/custom-code'
+                        ? 'bg-[#F5F5F4] font-medium text-[#191919]'
+                        : 'text-[#787774] hover:bg-[#FBFBFB] hover:text-[#37352F]'
+                    }`}
+                  >
+                    Pergunta vs Custom Code
                   </Link>
                 </li>
               </ul>

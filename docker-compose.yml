@@ -24,23 +24,55 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    expose:
-      - '3000'
+    ports:
+      - '${PORT:-3000}:3000'
+    healthcheck:
+      test: ['CMD-SHELL', 'node -e "fetch(\'http://127.0.0.1:3000/api/health\').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgres://pergunta:pergunta_dev_password@postgres:5432/pergunta}
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-pergunta}:${POSTGRES_PASSWORD:-pergunta_dev_password}@postgres:5432/${POSTGRES_DB:-pergunta}}
       DATABASE_SSL: ${DATABASE_SSL:-false}
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
       APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+      PERGUNTA_ENCRYPTION_KEY: ${PERGUNTA_ENCRYPTION_KEY:-}
+      PERGUNTA_AUTH_SECRET: ${PERGUNTA_AUTH_SECRET:-}
+      PERGUNTA_MULTI_TENANT: ${PERGUNTA_MULTI_TENANT:-false}
+      PERGUNTA_ALLOW_PRIVATE_FETCH: ${PERGUNTA_ALLOW_PRIVATE_FETCH:-false}
+      TRUST_PROXY: ${TRUST_PROXY:-true}
+      AUTH_DISABLE_PASSWORD: ${AUTH_DISABLE_PASSWORD:-false}
+      AUTH_DISABLE_SIGNUP: ${AUTH_DISABLE_SIGNUP:-false}
+      AUTH_OIDC_NAME: ${AUTH_OIDC_NAME:-}
+      AUTH_OIDC_ISSUER: ${AUTH_OIDC_ISSUER:-}
+      AUTH_OIDC_CLIENT_ID: ${AUTH_OIDC_CLIENT_ID:-}
+      AUTH_OIDC_CLIENT_SECRET: ${AUTH_OIDC_CLIENT_SECRET:-}
+      AUTH_GOOGLE_CLIENT_ID: ${AUTH_GOOGLE_CLIENT_ID:-}
+      AUTH_GOOGLE_CLIENT_SECRET: ${AUTH_GOOGLE_CLIENT_SECRET:-}
+      AUTH_GITHUB_CLIENT_ID: ${AUTH_GITHUB_CLIENT_ID:-}
+      AUTH_GITHUB_CLIENT_SECRET: ${AUTH_GITHUB_CLIENT_SECRET:-}
       AUTH0_DOMAIN: ${AUTH0_DOMAIN:-}
       AUTH0_CLIENT_ID: ${AUTH0_CLIENT_ID:-}
       AUTH0_CLIENT_SECRET: ${AUTH0_CLIENT_SECRET:-}
       AUTH0_SECRET: ${AUTH0_SECRET:-}
-      PERGUNTA_ENCRYPTION_KEY: ${PERGUNTA_ENCRYPTION_KEY:-}
       R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
       R2_ENDPOINT: ${R2_ENDPOINT:-}
       R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
       R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
       R2_BUCKET_NAME: ${R2_BUCKET_NAME:-}
       R2_PUBLIC_BASE_URL: ${R2_PUBLIC_BASE_URL:-}
+      MOLLIE_API_KEY: ${MOLLIE_API_KEY:-}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      POSTMARK_SERVER_TOKEN: ${POSTMARK_SERVER_TOKEN:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
 
 volumes:
   postgres_data:

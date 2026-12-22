@@ -34,6 +34,7 @@ import {
   type ClientCallActionResponse,
   type ClientProgressState,
 } from '@/lib/engine';
+import { EMBED_MESSAGE_SOURCE } from '@/lib/embed';
 import { applyUrlPrefill } from '@/lib/prefill';
 import { uploadFormFile } from '@/lib/upload-client';
 import { BrandMark } from '@/components/marketing/BrandMark';
@@ -65,7 +66,11 @@ interface FormRunnerProps {
   ssrBootstrap?: BeforeLoadResult;
   initialDebug?: boolean;
   isEmbed?: boolean;
+  embedTheme?: 'light' | 'dark';
+  embedId?: string;
+  transparentBg?: boolean;
   canEdit?: boolean;
+  isStaging?: boolean;
   urlParams?: Record<string, string | string[] | undefined>;
 }
 
@@ -114,6 +119,7 @@ const NON_INPUT_BLOCK_TYPES = new Set<BlockType>([
   'image',
   'embed',
   'computed',
+  'payment',
   'hidden',
 ]);
 
@@ -207,6 +213,7 @@ function buildInitialValues(blocks: Block[]): Record<string, unknown> {
         case 'image':
         case 'embed':
         case 'computed':
+        case 'payment':
           break;
         default:
           initial[block.key] = '';
@@ -881,12 +888,18 @@ export function FormRunner({
   ssrBootstrap,
   initialDebug = false,
   isEmbed = false,
+  embedTheme,
+  embedId,
+  transparentBg = false,
   canEdit = false,
+  isStaging = false,
   urlParams = EMPTY_URL_PARAMS,
 }: FormRunnerProps) {
   const layout = form.theme?.layout || 'doc';
   const font = form.theme?.font || 'sans';
-  const isDark = form.theme?.colorMode === 'dark';
+  const isDark = embedTheme
+    ? embedTheme === 'dark'
+    : form.theme?.colorMode === 'dark';
   const fontClass = `font-tally-${font}`;
 
   const accentColor = form.theme?.accentColor?.trim() || DEFAULT_ACCENT_COLOR;
@@ -933,6 +946,102 @@ export function FormRunner({
   const isMultiPage = layout !== 'focused' && pages.length > 1;
   const totalPages = pages.length;
 
+  const runnerRootRef = useRef<HTMLElement | null>(null);
+  const lastEmbedHeightRef = useRef<number>(0);
+  const analyticsSessionIdRef = useRef<string>('');
+  const analyticsStartedRef = useRef<boolean>(false);
+
+  const getAnalyticsSessionId = useCallback(() => {
+    if (!analyticsSessionIdRef.current) {
+      analyticsSessionIdRef.current =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `sess-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+    return analyticsSessionIdRef.current;
+  }, []);
+
+  const sendAnalyticsEvent = useCallback(
+    (
+      eventType: 'view' | 'start' | 'step' | 'submit',
+      extra?: { stepIndex?: number; partialValues?: Record<string, unknown> }
+    ) => {
+      if (initialDebug || typeof window === 'undefined') return;
+      void fetch(`/api/forms/${encodeURIComponent(form.id)}/events`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        keepalive: true,
+        body: JSON.stringify({
+          sessionId: getAnalyticsSessionId(),
+          eventType,
+          ...(extra?.stepIndex !== undefined ? { stepIndex: extra.stepIndex } : {}),
+          ...(extra?.partialValues ? { partialValues: extra.partialValues } : {}),
+        }),
+      }).catch(() => {
+        // Non-blocking analytics beacon
+      });
+    },
+    [form.id, getAnalyticsSessionId, initialDebug]
+  );
+
+  useEffect(() => {
+    sendAnalyticsEvent('view', { stepIndex: 0 });
+  }, [sendAnalyticsEvent]);
+
+  const postEmbedEvent = useCallback(
+    (type: string, payload?: Record<string, unknown>) => {
+      if (!isEmbed || typeof window === 'undefined' || window.parent === window) {
+        return;
+      }
+      window.parent.postMessage(
+        {
+          source: EMBED_MESSAGE_SOURCE,
+          embedId: embedId ?? null,
+          slug: form.slug,
+          type,
+          ...(payload ?? {}),
+        },
+        '*'
+      );
+    },
+    [embedId, form.slug, isEmbed]
+  );
+
+  useEffect(() => {
+    if (!isEmbed) return;
+    postEmbedEvent('pergunta:ready', {
+      formId: form.id,
+      totalSteps: totalPages,
+    });
+  }, [form.id, isEmbed, postEmbedEvent, totalPages]);
+
+  useEffect(() => {
+    if (!isEmbed || typeof window === 'undefined') return;
+    const node = runnerRootRef.current;
+    if (!node) return;
+
+    const emitHeight = () => {
+      const nextHeight = Math.ceil(node.scrollHeight);
+      if (nextHeight > 0 && nextHeight !== lastEmbedHeightRef.current) {
+        lastEmbedHeightRef.current = nextHeight;
+        postEmbedEvent('pergunta:resize', { height: nextHeight });
+      }
+    };
+
+    emitHeight();
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(emitHeight);
+      observer.observe(node);
+    }
+    window.addEventListener('resize', emitHeight);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', emitHeight);
+    };
+  }, [isEmbed, postEmbedEvent]);
+
   // SSR bootstrap hydration on initial render (zero loading flash!)
   const initialSeed = useMemo(() => {
     const base = buildInitialValues(form.blocks);
@@ -972,6 +1081,101 @@ export function FormRunner({
     null
   );
   const [submission, setSubmission] = useState<SubmissionRecord | null>(null);
+  const [invoiceDownloadUrl, setInvoiceDownloadUrl] = useState<string | null>(
+    null
+  );
+  const [paymentReturnState, setPaymentReturnState] = useState<{
+    submissionId: string;
+    status: string;
+    provider?: string | null;
+    amountCents?: number | null;
+    currency?: string | null;
+    serverOutput?: Record<string, unknown> | null;
+    invoiceDownloadUrl?: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    const rawReturn = urlParams.payment_return;
+    const submissionId =
+      typeof rawReturn === 'string'
+        ? rawReturn.trim()
+        : Array.isArray(rawReturn)
+          ? rawReturn[0]?.trim()
+          : '';
+    if (!submissionId) return;
+
+    const rawToken = urlParams.token;
+    const statusToken =
+      typeof rawToken === 'string'
+        ? rawToken.trim()
+        : Array.isArray(rawToken)
+          ? rawToken[0]?.trim()
+          : '';
+
+    let cancelled = false;
+    let pollTimer: number | undefined;
+    let attempts = 0;
+    const MAX_POLL_ATTEMPTS = 15;
+
+    const pollStatus = () => {
+      attempts += 1;
+      const qs = statusToken ? `?token=${encodeURIComponent(statusToken)}` : '';
+      fetch(
+        `/api/forms/${encodeURIComponent(form.id)}/submissions/${encodeURIComponent(submissionId)}/status${qs}`,
+        { cache: 'no-store' }
+      )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (cancelled || !data) return;
+          const nextStatus: string = data.paymentStatus || 'pending';
+          setPaymentReturnState({
+            submissionId,
+            status: nextStatus,
+            provider: data.paymentProvider,
+            amountCents: data.paymentAmountCents,
+            currency: data.paymentCurrency,
+            serverOutput: data.serverOutput ?? null,
+            invoiceDownloadUrl: data.invoiceDownloadUrl ?? null,
+          });
+          if (nextStatus === 'paid') {
+            if (typeof data.invoiceDownloadUrl === 'string') {
+              setInvoiceDownloadUrl(data.invoiceDownloadUrl);
+            }
+            if (isEmbed && typeof window !== 'undefined' && window.parent !== window) {
+              window.parent.postMessage(
+                {
+                  source: EMBED_MESSAGE_SOURCE,
+                  embedId: embedId ?? null,
+                  slug: form.slug,
+                  type: 'pergunta:submit',
+                  submissionId,
+                  output: data.serverOutput ?? null,
+                },
+                '*'
+              );
+            }
+            return;
+          }
+          if (nextStatus === 'pending' && attempts < MAX_POLL_ATTEMPTS) {
+            pollTimer = window.setTimeout(pollStatus, 2000);
+          }
+        })
+        .catch(() => {
+          if (!cancelled && attempts < MAX_POLL_ATTEMPTS) {
+            pollTimer = window.setTimeout(pollStatus, 2000);
+          }
+        });
+    };
+
+    pollStatus();
+
+    return () => {
+      cancelled = true;
+      if (pollTimer !== undefined) {
+        window.clearTimeout(pollTimer);
+      }
+    };
+  }, [embedId, form.id, form.slug, isEmbed, urlParams.payment_return, urlParams.token]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isTransitioningStep, setIsTransitioningStep] = useState(false);
   const [submitBannerError, setSubmitBannerError] = useState<string | null>(
@@ -1104,13 +1308,13 @@ export function FormRunner({
       for (const cmd of commands) {
         if (cmd.type === 'goToPage') {
           if (layout === 'focused') {
-            setFocusedIndex(Math.max(0, Math.floor(cmd.page) - 1));
+            setFocusedIndex(Math.max(0, Math.floor(cmd.page)));
           } else {
-            const clamped1Based = Math.min(
-              Math.max(1, Math.floor(cmd.page)),
-              Math.max(1, totalPages)
+            const clamped = Math.min(
+              Math.max(0, Math.floor(cmd.page)),
+              Math.max(0, totalPages - 1)
             );
-            setCurrentPage(clamped1Based - 1);
+            setCurrentPage(clamped);
           }
           continue;
         }
@@ -1193,6 +1397,7 @@ export function FormRunner({
               action: actionName,
               params: normalizedParams,
               values: currentValues ?? stateRef.current.values,
+              ...(isStaging ? { staging: true } : {}),
             }),
           });
 
@@ -1648,6 +1853,11 @@ export function FormRunner({
       clearedErrorKeys?: string[]
     ) => {
       const myRunId = ++runIdRef.current;
+
+      if (!analyticsStartedRef.current) {
+        analyticsStartedRef.current = true;
+        sendAnalyticsEvent('start', { stepIndex: currentPage });
+      }
 
       const current = stateRef.current;
       const prevValues = current.values;
@@ -2173,6 +2383,19 @@ export function FormRunner({
       }
 
       setCurrentPage(clampedTarget);
+      if (!analyticsStartedRef.current) {
+        analyticsStartedRef.current = true;
+        sendAnalyticsEvent('start', { stepIndex: currentPage });
+      }
+      sendAnalyticsEvent('step', {
+        stepIndex: clampedTarget,
+        partialValues: stateRef.current.values,
+      });
+      postEmbedEvent('pergunta:stepChange', {
+        fromStep: currentPage,
+        toStep: clampedTarget,
+        totalSteps: totalPages,
+      });
       if (formContainerRef.current) {
         formContainerRef.current.scrollIntoView({
           behavior: 'smooth',
@@ -2189,6 +2412,8 @@ export function FormRunner({
       isSubmitting,
       isTransitioningStep,
       pages,
+      postEmbedEvent,
+      sendAnalyticsEvent,
       totalPages,
     ]
   );
@@ -2382,17 +2607,85 @@ export function FormRunner({
         }
       }
 
+      const hasVisiblePaymentBlock = (() => {
+        const currentOverrides = stateRef.current.fieldOverrides;
+        const findVisiblePayment = (list: Block[]): boolean => {
+          for (const b of list) {
+            if (b.key && currentOverrides[b.key]?.hidden === true) {
+              continue;
+            }
+            if (b.type === 'payment') {
+              if (!b.visibleIf || evaluateVisibility(b.visibleIf, submitValues).visible) {
+                return true;
+              }
+            }
+            if (b.type === 'section' && Array.isArray(b.children)) {
+              if (
+                (!b.visibleIf || evaluateVisibility(b.visibleIf, submitValues).visible) &&
+                findVisiblePayment(b.children)
+              ) {
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+        return findVisiblePayment(form.blocks);
+      })();
+
+      if (hasVisiblePaymentBlock) {
+        const checkoutRes = await fetch(`/api/forms/${form.id}/checkout`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            values: submitValues,
+            analyticsSessionId: getAnalyticsSessionId(),
+            ...(isStaging ? { staging: true } : {}),
+          }),
+        });
+        const checkoutPayload = (await checkoutRes.json().catch(() => null)) as
+          | { checkoutUrl?: string; error?: string }
+          | null;
+        if (!checkoutRes.ok || !checkoutPayload?.checkoutUrl) {
+          setSubmitBannerError(
+            checkoutPayload?.error ||
+              `Checkout failed (HTTP ${checkoutRes.status}).`
+          );
+          return;
+        }
+        cancelPendingDraftSave();
+        clearStoredDraft(form.slug);
+        if (window.top && window.top !== window.self) {
+          try {
+            window.top.location.href = checkoutPayload.checkoutUrl;
+          } catch {
+            const opened = window.open(checkoutPayload.checkoutUrl, '_top');
+            if (!opened) {
+              window.location.assign(checkoutPayload.checkoutUrl);
+            }
+          }
+        } else {
+          window.location.assign(checkoutPayload.checkoutUrl);
+        }
+        return;
+      }
+
       const response = await fetch(`/api/forms/${form.id}/submit`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ values: submitValues }),
+        body: JSON.stringify({
+          values: submitValues,
+          analyticsSessionId: getAnalyticsSessionId(),
+          ...(isStaging ? { staging: true } : {}),
+        }),
       });
 
       const payload = (await response.json().catch(() => null)) as
         | {
             submission?: SubmissionRecord;
+            invoiceDownloadUrl?: string;
             serverResult?: ServerScriptResult;
             error?: string;
           }
@@ -2430,7 +2723,12 @@ export function FormRunner({
       setHasSavedDraft(false);
 
       setSubmission(payload.submission);
+      setInvoiceDownloadUrl(payload.invoiceDownloadUrl ?? null);
       setSubmitBannerError(null);
+      postEmbedEvent('pergunta:submit', {
+        submissionId: payload.submission.id,
+        output: payload.submission.serverOutput,
+      });
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Network error during submission.';
@@ -2446,6 +2744,7 @@ export function FormRunner({
     clearStoredDraft(form.slug);
     setHasSavedDraft(false);
     setSubmission(null);
+    setInvoiceDownloadUrl(null);
     setServerResult(null);
     setSubmitBannerError(null);
     setCurrentPage(0);
@@ -2960,13 +3259,18 @@ export function FormRunner({
   return (
     <div
       style={themeStyle}
-      className={`${fontClass} ${isDark ? 'tally-dark' : ''} flex min-h-screen flex-col bg-[var(--runner-bg)] text-[var(--runner-text)] lg:flex-row`}
+      className={`${fontClass} ${isDark ? 'tally-dark' : ''} flex flex-col ${
+        isEmbed ? '' : 'min-h-screen'
+      } ${
+        isEmbed && transparentBg ? 'bg-transparent' : 'bg-[var(--runner-bg)]'
+      } text-[var(--runner-text)] lg:flex-row`}
     >
       {/* Pure Tally Form Canvas */}
       <main
-        className={`relative flex min-w-0 flex-1 flex-col bg-[var(--runner-bg)] ${
-          devToolsOpen ? 'pb-[360px] lg:pb-0' : ''
-        }`}
+        ref={runnerRootRef}
+        className={`relative flex min-w-0 flex-1 flex-col ${
+          isEmbed && transparentBg ? 'bg-transparent' : 'bg-[var(--runner-bg)]'
+        } ${devToolsOpen ? 'pb-[360px] lg:pb-0' : ''}`}
       >
         {/* Thin 2px Top Progress Bar (Multi-page wizard or Focused layout) */}
         {showTopProgressBar && (
@@ -2987,6 +3291,33 @@ export function FormRunner({
           </div>
         )}
 
+        {paymentReturnState && !submission && paymentReturnState.status !== 'paid' && (
+          <div className="mx-auto mt-8 w-full max-w-[600px] px-6">
+            <div
+              className={`rounded-xl border p-4 text-[13.5px] ${
+                paymentReturnState.status === 'pending'
+                  ? 'border-amber-200 bg-amber-50 text-amber-900'
+                  : 'border-red-200 bg-red-50 text-red-900'
+              }`}
+            >
+              <div className="font-semibold">
+                {paymentReturnState.status === 'pending'
+                  ? 'Payment is still processing...'
+                  : `Payment ${paymentReturnState.status}`}
+              </div>
+              {typeof paymentReturnState.amountCents === 'number' && (
+                <div className="mt-1 font-mono text-[12px] opacity-85">
+                  {(paymentReturnState.amountCents / 100).toFixed(2)}{' '}
+                  {(paymentReturnState.currency ?? 'EUR').toUpperCase()}
+                  {paymentReturnState.provider
+                    ? ` via ${paymentReturnState.provider}`
+                    : ''}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {submission ? (
           <ThankYouView
             form={form}
@@ -2994,14 +3325,37 @@ export function FormRunner({
             serverOutput={
               serverResult?.output ?? submission.serverOutput ?? null
             }
+            invoiceDownloadUrl={invoiceDownloadUrl}
             onReset={handleClearDraftAndReset}
+            accentColor={buttonBgColor}
+            isEmbed={isEmbed}
+          />
+        ) : paymentReturnState?.status === 'paid' ? (
+          <ThankYouView
+            form={form}
+            submission={{
+              id: paymentReturnState.submissionId,
+              formId: form.id,
+              values: {},
+              serverOutput: paymentReturnState.serverOutput ?? null,
+              paymentStatus: 'paid',
+              paymentAmountCents: paymentReturnState.amountCents ?? null,
+              paymentCurrency: paymentReturnState.currency ?? null,
+              createdAt: new Date().toISOString(),
+            }}
+            serverOutput={paymentReturnState.serverOutput ?? null}
+            invoiceDownloadUrl={paymentReturnState.invoiceDownloadUrl ?? invoiceDownloadUrl}
+            onReset={() => {
+              setPaymentReturnState(null);
+              handleClearDraftAndReset();
+            }}
             accentColor={buttonBgColor}
             isEmbed={isEmbed}
           />
         ) : layout === 'split' ? (
           /* Split Editorial Layout: 40% sticky left cover/brand panel + 60% scrollable form canvas */
-          <div className="grid min-h-screen flex-1 grid-cols-1 lg:grid-cols-12">
-            <aside className="relative flex flex-col justify-between overflow-hidden border-b border-[var(--runner-border)] bg-[var(--runner-surface)] lg:sticky lg:top-0 lg:col-span-5 lg:h-screen lg:border-b-0 lg:border-r">
+          <div className={`grid flex-1 grid-cols-1 lg:grid-cols-12 ${isEmbed ? '' : 'min-h-screen'}`}>
+            <aside className={`relative flex flex-col justify-between overflow-hidden border-b border-[var(--runner-border)] bg-[var(--runner-surface)] lg:col-span-5 lg:border-b-0 lg:border-r ${isEmbed ? '' : 'lg:sticky lg:top-0 lg:h-screen'}`}>
               {cover && (
                 <div className="h-44 w-full shrink-0 overflow-hidden border-b border-[var(--runner-border)] lg:h-56">
                   {coverPreset ? (
@@ -3175,8 +3529,8 @@ export function FormRunner({
         </div>
       )}
 
-      {/* Discreet "Made with Pergunta" branding pill (hidden inside embeds) */}
-      {!isEmbed && (
+      {/* Discreet "Made with Pergunta" branding pill (hidden inside embeds or when hideBranding is enabled) */}
+      {!isEmbed && !form.theme?.hideBranding && (
         <Link
           href="/"
           target="_blank"

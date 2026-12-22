@@ -10,24 +10,38 @@ function getRawEncryptionKey(): string {
 }
 
 export function isEncryptionConfigured(): boolean {
-  return getRawEncryptionKey().length > 0;
+  const raw = getRawEncryptionKey();
+  return raw.length > 0 && !raw.startsWith('replace-with-');
 }
 
 function deriveAesKey(): Buffer {
   const raw = getRawEncryptionKey();
-  if (!raw) {
+  if (!raw || raw.startsWith('replace-with-')) {
     throw new Error(
-      'PERGUNTA_ENCRYPTION_KEY is not configured; cannot decrypt encrypted secrets'
+      'PERGUNTA_ENCRYPTION_KEY is not configured; cannot encrypt or decrypt secrets'
     );
   }
   return crypto.createHash('sha256').update(raw, 'utf8').digest();
 }
 
+function isBuildPhase(): boolean {
+  return process.env.NEXT_PHASE === 'phase-production-build';
+}
+
+function warnMissingEncryptionKeyOnce(): void {
+  const g = globalThis as typeof globalThis & { __perguntaWarnedNoEncKey?: boolean };
+  if (g.__perguntaWarnedNoEncKey || isBuildPhase()) return;
+  if (process.env.NODE_ENV === 'production') {
+    g.__perguntaWarnedNoEncKey = true;
+    console.warn(
+      '[pergunta/crypto] WARNING: PERGUNTA_ENCRYPTION_KEY is not set; secrets will be stored in plaintext.'
+    );
+  }
+}
+
 export function encryptString(plaintext: string): string {
   if (!isEncryptionConfigured()) {
-    return plaintext;
-  }
-  if (plaintext.startsWith(ENCRYPTED_PREFIX)) {
+    warnMissingEncryptionKeyOnce();
     return plaintext;
   }
 
@@ -73,28 +87,47 @@ export function decryptString(value: string): string {
   return decrypted.toString('utf8');
 }
 
-export function encryptScriptConfigSecrets(config: ScriptConfig): ScriptConfig {
+export function encryptSecretMap(
+  secrets: Record<string, string>
+): Record<string, string> {
   const encryptedSecrets: Record<string, string> = {};
-  for (const [k, v] of Object.entries(config.secrets ?? {})) {
+  for (const [k, v] of Object.entries(secrets ?? {})) {
     if (typeof v === 'string') {
       encryptedSecrets[k] = encryptString(v);
     }
   }
+  return encryptedSecrets;
+}
+
+export function decryptSecretMap(
+  secrets: Record<string, string>
+): Record<string, string> {
+  const decryptedSecrets: Record<string, string> = {};
+  for (const [k, v] of Object.entries(secrets ?? {})) {
+    if (typeof v === 'string') {
+      try {
+        decryptedSecrets[k] = decryptString(v);
+      } catch (err) {
+        console.error(
+          `[pergunta/crypto] Failed to decrypt secret key "${k}":`,
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+  }
+  return decryptedSecrets;
+}
+
+export function encryptScriptConfigSecrets(config: ScriptConfig): ScriptConfig {
   return {
     allowedDomains: [...(config.allowedDomains ?? [])],
-    secrets: encryptedSecrets,
+    secrets: encryptSecretMap(config.secrets ?? {}),
   };
 }
 
 export function decryptScriptConfigSecrets(config: ScriptConfig): ScriptConfig {
-  const decryptedSecrets: Record<string, string> = {};
-  for (const [k, v] of Object.entries(config.secrets ?? {})) {
-    if (typeof v === 'string') {
-      decryptedSecrets[k] = decryptString(v);
-    }
-  }
   return {
     allowedDomains: [...(config.allowedDomains ?? [])],
-    secrets: decryptedSecrets,
+    secrets: decryptSecretMap(config.secrets ?? {}),
   };
 }

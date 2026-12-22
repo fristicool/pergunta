@@ -1,8 +1,18 @@
 import { normalizeOptions, type Block, type BlockType } from './types';
 
-export const RESERVED_PREFILL_PARAMS = new Set(['debug', 'preview', 'embed']);
+export const RESERVED_PREFILL_PARAMS = new Set([
+  'debug',
+  'preview',
+  'staging',
+  'embed',
+  'theme',
+  'embedId',
+  'transparent',
+  'payment_return',
+  'token',
+]);
 
-const PREFILLABLE_TYPES = new Set<BlockType>([
+export const PREFILLABLE_TYPES = new Set<BlockType>([
   'text',
   'textarea',
   'email',
@@ -46,14 +56,16 @@ function matchOptionValue(
   return { ok: false };
 }
 
-function flattenPrefillableBlocks(blocks: Block[]): Block[] {
+export function flattenPrefillableBlocks(blocks: Block[]): Block[] {
   const result: Block[] = [];
   for (const block of blocks) {
     if (block.type === 'section' && Array.isArray(block.children)) {
       result.push(...flattenPrefillableBlocks(block.children));
       continue;
     }
-    result.push(block);
+    if (block.key && PREFILLABLE_TYPES.has(block.type)) {
+      result.push(block);
+    }
   }
   return result;
 }

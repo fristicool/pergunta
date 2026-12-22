@@ -875,7 +875,6 @@ const PRO_WORKSHOP_BLOCKS: Block[] = [
     key: 'orderTotal',
     type: 'computed',
     label: 'Estimated Workshop Total',
-    prefix: '€',
     expression:
       "((values.ticketTier === 'vip' ? 349 : 199) * Math.max(1, Number(values.seats || 1))).toFixed(2)",
     placeholder: "€{{ values.orderTotal || '199.00' }}",

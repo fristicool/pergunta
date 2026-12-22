@@ -1,9 +1,16 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
   AlertCircle,
   ArrowLeft,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  ExternalLink,
+  KeyRound,
   Loader2,
   Plus,
   Trash2,
@@ -18,12 +25,18 @@ import {
   type BlockType,
   type CalloutTone,
   type SelectOption,
+  type WorkspacePaymentKeyStatus,
+  type WorkspaceRole,
 } from '@/lib/types';
 import { getCatalogItem } from './block-catalog';
 import { BlockTypeIcon } from './SlashCommandMenu';
 
 interface BlockInspectorProps {
   formId?: string;
+  workspaceId?: string | null;
+  userRole?: WorkspaceRole;
+  formSecrets?: Record<string, string>;
+  onUpdateFormSecret?: (key: string, value: string | null) => void;
   block: Block;
   parentBlock: Block | null;
   siblingKeys: string[];
@@ -105,6 +118,10 @@ function ToggleRow({
 
 export function BlockInspector({
   formId,
+  workspaceId = null,
+  userRole = 'admin',
+  formSecrets,
+  onUpdateFormSecret,
   block,
   parentBlock,
   siblingKeys,
@@ -117,6 +134,133 @@ export function BlockInspector({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [imageUploadError, setImageUploadError] = useState<string | null>(null);
+
+  // Payment key inline configuration state
+  const [wsPaymentStatus, setWsPaymentStatus] =
+    useState<WorkspacePaymentKeyStatus | null>(null);
+  const [wsPaymentLoading, setWsPaymentLoading] = useState(false);
+  const [showKeyForm, setShowKeyForm] = useState(false);
+  const [keyInput, setKeyInput] = useState('');
+  const [webhookInput, setWebhookInput] = useState('');
+  const [showKeyPlain, setShowKeyPlain] = useState(false);
+  const [savingKey, setSavingKey] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [keySuccess, setKeySuccess] = useState<string | null>(null);
+  const [copiedStripeHook, setCopiedStripeHook] = useState(false);
+
+  const loadWsPaymentStatus = useCallback(async () => {
+    if (!workspaceId) return;
+    setWsPaymentLoading(true);
+    try {
+      const res = await fetch(`/api/workspaces/${workspaceId}/payments`, {
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = (await res.json()) as WorkspacePaymentKeyStatus;
+        setWsPaymentStatus(data);
+      }
+    } catch {
+      // Non-fatal: inspector still lets users configure form overrides
+    } finally {
+      setWsPaymentLoading(false);
+    }
+  }, [workspaceId]);
+
+  useEffect(() => {
+    if (block.type === 'payment' && workspaceId) {
+      void loadWsPaymentStatus();
+    }
+  }, [block.type, workspaceId, loadWsPaymentStatus]);
+
+  const paymentProvider = block.paymentProvider === 'stripe' ? 'stripe' : 'mollie';
+  const canManagePaymentKeys =
+    wsPaymentStatus?.canManage ?? (userRole === 'admin' || userRole === 'developer');
+  const formOverrideConfigured =
+    paymentProvider === 'stripe'
+      ? Boolean(formSecrets?.STRIPE_SECRET_KEY?.trim())
+      : Boolean(formSecrets?.MOLLIE_API_KEY?.trim());
+  const workspaceKeyConfigured =
+    paymentProvider === 'stripe'
+      ? Boolean(wsPaymentStatus?.stripe.configured)
+      : Boolean(wsPaymentStatus?.mollie.configured);
+  const envFallbackConfigured =
+    paymentProvider === 'stripe'
+      ? Boolean(wsPaymentStatus?.envFallback.stripe)
+      : Boolean(wsPaymentStatus?.envFallback.mollie);
+  const paymentKeyConnected =
+    formOverrideConfigured || workspaceKeyConfigured || envFallbackConfigured;
+  const paymentKeySourceLabel = formOverrideConfigured
+    ? 'Form override'
+    : workspaceKeyConfigured
+      ? wsPaymentStatus?.[paymentProvider].mode === 'live'
+        ? 'Workspace · Live'
+        : wsPaymentStatus?.[paymentProvider].mode === 'test'
+          ? 'Workspace · Test'
+          : 'Workspace'
+      : envFallbackConfigured
+        ? 'Server env'
+        : 'Not connected';
+
+  const handleSaveKeyToWorkspace = async () => {
+    if (!workspaceId || savingKey) return;
+    const trimmedKey = keyInput.trim();
+    const trimmedHook = webhookInput.trim();
+    if (!trimmedKey && !(paymentProvider === 'stripe' && trimmedHook)) return;
+
+    setSavingKey(true);
+    setKeyError(null);
+    setKeySuccess(null);
+    try {
+      const payload =
+        paymentProvider === 'stripe'
+          ? {
+              ...(trimmedKey ? { stripeSecretKey: trimmedKey } : {}),
+              ...(trimmedHook ? { stripeWebhookSecret: trimmedHook } : {}),
+            }
+          : { mollieApiKey: trimmedKey };
+
+      const res = await fetch(`/api/workspaces/${workspaceId}/payments`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as Partial<
+        WorkspacePaymentKeyStatus & { error: string }
+      >;
+      if (!res.ok) {
+        setKeyError(data.error || `Failed to save key (HTTP ${res.status})`);
+        return;
+      }
+      setWsPaymentStatus(data as WorkspacePaymentKeyStatus);
+      setKeyInput('');
+      setWebhookInput('');
+      setShowKeyForm(false);
+      setKeySuccess('Saved to workspace (encrypted).');
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Network error');
+    } finally {
+      setSavingKey(false);
+    }
+  };
+
+  const handleSaveKeyToForm = () => {
+    if (!onUpdateFormSecret) return;
+    const trimmedKey = keyInput.trim();
+    const trimmedHook = webhookInput.trim();
+    if (!trimmedKey && !(paymentProvider === 'stripe' && trimmedHook)) return;
+
+    if (paymentProvider === 'stripe') {
+      if (trimmedKey) onUpdateFormSecret('STRIPE_SECRET_KEY', trimmedKey);
+      if (trimmedHook) onUpdateFormSecret('STRIPE_WEBHOOK_SECRET', trimmedHook);
+    } else {
+      onUpdateFormSecret('MOLLIE_API_KEY', trimmedKey);
+    }
+    setKeyInput('');
+    setWebhookInput('');
+    setShowKeyForm(false);
+    setKeyError(null);
+    setKeySuccess('Added to form secrets. Click Save in the top bar.');
+  };
   const meta = getCatalogItem(block.type);
   const isDuplicateKey =
     block.key.trim().length > 0 && siblingKeys.includes(block.key.trim());
@@ -620,7 +764,8 @@ export function BlockInspector({
                   <input
                     id="inspector-step"
                     type="number"
-                    min="any"
+                    min={0}
+                    step="any"
                     value={block.step ?? ''}
                     onChange={(e) => {
                       const val = parseOptionalNumber(e.target.value);
@@ -636,7 +781,7 @@ export function BlockInspector({
               )}
             </div>
 
-            {block.type === 'scale' && (
+            {(block.type === 'scale' || block.type === 'slider') && (
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label
@@ -1019,6 +1164,345 @@ export function BlockInspector({
                   </div>
                 ))
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Payment Block Configuration */}
+        {block.type === 'payment' && (
+          <div className="space-y-3 rounded-lg border border-[#EBE9E4] bg-[#FAF9F7] p-3">
+            <div className="text-[11.5px] font-semibold uppercase tracking-[0.04em] text-[#6F6D66]">
+              Checkout Settings
+            </div>
+            <div>
+              <label
+                htmlFor="inspector-payment-provider"
+                className="block text-[12px] font-medium text-[#37352F]"
+              >
+                Provider
+              </label>
+              <select
+                id="inspector-payment-provider"
+                value={block.paymentProvider ?? 'mollie'}
+                onChange={(e) => {
+                  const nextProvider =
+                    e.target.value === 'stripe' ? 'stripe' : 'mollie';
+                  setKeyError(null);
+                  setKeySuccess(null);
+                  setKeyInput('');
+                  setWebhookInput('');
+                  onChange((prev) => ({
+                    ...prev,
+                    paymentProvider: nextProvider,
+                  }));
+                }}
+                className="mt-1 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 py-1.5 text-[12.5px] text-[#37352F] focus:border-[#37352F] focus:outline-none"
+              >
+                <option value="mollie">Mollie (iDEAL, Bancontact, SEPA, Card)</option>
+                <option value="stripe">Stripe Checkout</option>
+              </select>
+            </div>
+
+            {/* Inline Payment API Key Setup */}
+            <div className="space-y-2 rounded-md border border-[#E5E3DC] bg-white p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#37352F]">
+                  <KeyRound className="h-3 w-3 text-[#787774]" />
+                  {paymentProvider === 'stripe' ? 'Stripe API key' : 'Mollie API key'}
+                </span>
+                {wsPaymentLoading ? (
+                  <Loader2 className="h-3 w-3 animate-spin text-[#9B9A97]" />
+                ) : (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                      paymentKeyConnected
+                        ? 'bg-[#EDF7F3] text-[#0F766E]'
+                        : 'bg-[#FEF3C7] text-[#92400E]'
+                    }`}
+                  >
+                    {paymentKeySourceLabel}
+                  </span>
+                )}
+              </div>
+
+              {keyError && (
+                <p className="text-[11px] text-[#D44C47]">{keyError}</p>
+              )}
+              {keySuccess && (
+                <p className="text-[11px] text-[#0F766E]">{keySuccess}</p>
+              )}
+
+              {paymentKeyConnected && !showKeyForm && (
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[#787774]">
+                  <span className="truncate font-mono">
+                    {formOverrideConfigured
+                      ? 'Form secret set'
+                      : workspaceKeyConfigured
+                        ? wsPaymentStatus?.[paymentProvider].hint || 'Configured'
+                        : 'Using server env'}
+                  </span>
+                  {canManagePaymentKeys && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowKeyForm(true);
+                        setKeySuccess(null);
+                      }}
+                      className="shrink-0 cursor-pointer font-medium text-[#37352F] underline underline-offset-2 hover:text-[#191919]"
+                    >
+                      Change key
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {canManagePaymentKeys && (!paymentKeyConnected || showKeyForm) && (
+                <div className="space-y-2">
+                  <div className="relative">
+                    <input
+                      type={showKeyPlain ? 'text' : 'password'}
+                      autoComplete="off"
+                      value={keyInput}
+                      onChange={(e) => setKeyInput(e.target.value)}
+                      placeholder={
+                        paymentProvider === 'stripe'
+                          ? 'sk_live_... or sk_test_...'
+                          : 'live_... or test_...'
+                      }
+                      className="w-full rounded border border-[#DFDFDE] bg-white py-1.5 pl-2.5 pr-8 font-mono text-[11.5px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowKeyPlain((prev) => !prev)}
+                      aria-label={showKeyPlain ? 'Hide key' : 'Show key'}
+                      className="absolute inset-y-0 right-0 flex w-7 cursor-pointer items-center justify-center text-[#9B9A97] hover:text-[#37352F]"
+                    >
+                      {showKeyPlain ? (
+                        <EyeOff className="h-3 w-3" />
+                      ) : (
+                        <Eye className="h-3 w-3" />
+                      )}
+                    </button>
+                  </div>
+
+                  {paymentProvider === 'stripe' && (
+                    <>
+                      <input
+                        type={showKeyPlain ? 'text' : 'password'}
+                        autoComplete="off"
+                        value={webhookInput}
+                        onChange={(e) => setWebhookInput(e.target.value)}
+                        placeholder="whsec_... (optional webhook secret)"
+                        className="w-full rounded border border-[#DFDFDE] bg-white px-2.5 py-1.5 font-mono text-[11.5px] text-[#37352F] placeholder:text-[#9B9A97] focus:border-[#37352F] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const hookUrl = `${
+                            typeof window !== 'undefined'
+                              ? window.location.origin
+                              : 'https://pergunta.eu'
+                          }/api/payments/webhook/stripe`;
+                          try {
+                            await navigator.clipboard.writeText(hookUrl);
+                            setCopiedStripeHook(true);
+                            setTimeout(() => setCopiedStripeHook(false), 1500);
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                        className="inline-flex cursor-pointer items-center gap-1 text-[10.5px] text-[#787774] hover:text-[#37352F]"
+                      >
+                        {copiedStripeHook ? (
+                          <>
+                            <Check className="h-3 w-3 text-[#0F766E]" />
+                            Webhook URL copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            Copy Stripe webhook URL
+                          </>
+                        )}
+                      </button>
+                    </>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {workspaceId && (
+                      <button
+                        type="button"
+                        onClick={handleSaveKeyToWorkspace}
+                        disabled={
+                          savingKey ||
+                          (!keyInput.trim() &&
+                            !(paymentProvider === 'stripe' && webhookInput.trim()))
+                        }
+                        className="inline-flex cursor-pointer items-center gap-1 rounded bg-[#191919] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2F2F2F] disabled:opacity-50"
+                      >
+                        {savingKey && (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        )}
+                        Save to Workspace
+                      </button>
+                    )}
+                    {onUpdateFormSecret && (
+                      <button
+                        type="button"
+                        onClick={handleSaveKeyToForm}
+                        disabled={
+                          !keyInput.trim() &&
+                          !(paymentProvider === 'stripe' && webhookInput.trim())
+                        }
+                        className="cursor-pointer rounded border border-[#DFDFDE] bg-white px-2 py-1 text-[11px] font-medium text-[#37352F] hover:bg-[#F5F5F4] disabled:opacity-50"
+                      >
+                        This form only
+                      </button>
+                    )}
+                    {showKeyForm && paymentKeyConnected && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowKeyForm(false);
+                          setKeyInput('');
+                          setWebhookInput('');
+                        }}
+                        className="cursor-pointer px-1 text-[11px] text-[#787774] hover:text-[#37352F]"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {!canManagePaymentKeys && !paymentKeyConnected && (
+                <p className="text-[11px] text-[#787774]">
+                  Ask a workspace Admin or Developer to connect a{' '}
+                  {paymentProvider === 'stripe' ? 'Stripe' : 'Mollie'} key.
+                </p>
+              )}
+
+              <Link
+                href="/dashboard?view=payments"
+                className="inline-flex items-center gap-1 text-[11px] text-[#787774] hover:text-[#37352F]"
+              >
+                <span>Manage in Dashboard → Payments</span>
+                <ExternalLink className="h-2.5 w-2.5" />
+              </Link>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label
+                  htmlFor="inspector-payment-currency"
+                  className="block text-[12px] font-medium text-[#37352F]"
+                >
+                  Currency
+                </label>
+                <select
+                  id="inspector-payment-currency"
+                  value={(block.currency ?? 'EUR').toUpperCase()}
+                  onChange={(e) =>
+                    onChange((prev) => ({
+                      ...prev,
+                      currency: e.target.value.toUpperCase(),
+                    }))
+                  }
+                  className="mt-1 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 py-1.5 font-mono text-[12px] text-[#37352F] focus:border-[#37352F] focus:outline-none"
+                >
+                  <option value="EUR">EUR</option>
+                  <option value="USD">USD</option>
+                  <option value="GBP">GBP</option>
+                </select>
+              </div>
+              <div>
+                <label
+                  htmlFor="inspector-payment-reserve"
+                  className="block text-[12px] font-medium text-[#37352F]"
+                >
+                  KV Reserve Key
+                </label>
+                <input
+                  id="inspector-payment-reserve"
+                  type="text"
+                  value={block.reserveKvKey ?? ''}
+                  onChange={(e) =>
+                    onChange((prev) => ({
+                      ...prev,
+                      reserveKvKey: e.target.value || undefined,
+                    }))
+                  }
+                  placeholder="seats_left"
+                  className="mt-1 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 py-1.5 font-mono text-[12px] text-[#37352F] focus:border-[#37352F] focus:outline-none"
+                />
+              </div>
+              <div className="col-span-2">
+                <label
+                  htmlFor="inspector-payment-reserve-qty"
+                  className="block text-[12px] font-medium text-[#37352F]"
+                >
+                  KV Reserve Quantity Field Key
+                </label>
+                <input
+                  id="inspector-payment-reserve-qty"
+                  type="text"
+                  value={block.reserveQuantityKey ?? ''}
+                  onChange={(e) =>
+                    onChange((prev) => ({
+                      ...prev,
+                      reserveQuantityKey: e.target.value || undefined,
+                    }))
+                  }
+                  placeholder="quantity (defaults to 1)"
+                  className="mt-1 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 py-1.5 font-mono text-[12px] text-[#37352F] focus:border-[#37352F] focus:outline-none"
+                />
+              </div>
+            </div>
+            <div>
+              <label
+                htmlFor="inspector-payment-amount-expr"
+                className="block text-[12px] font-medium text-[#37352F]"
+              >
+                Amount Expression (major units)
+              </label>
+              <input
+                id="inspector-payment-amount-expr"
+                type="text"
+                value={block.amountExpression ?? ''}
+                onChange={(e) =>
+                  onChange((prev) => ({
+                    ...prev,
+                    amountExpression: e.target.value || undefined,
+                  }))
+                }
+                placeholder="(values.quantity || 1) * 25"
+                className="mt-1 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 py-1.5 font-mono text-[12px] text-[#37352F] focus:border-[#37352F] focus:outline-none"
+              />
+              <p className="mt-1 text-[11px] text-[#787774]">
+                Recomputed strictly on the server (or override via{' '}
+                <code>onBeforePay()</code> in <code>server.js</code>).
+              </p>
+            </div>
+            <div>
+              <label
+                htmlFor="inspector-payment-desc"
+                className="block text-[12px] font-medium text-[#37352F]"
+              >
+                Checkout Description
+              </label>
+              <input
+                id="inspector-payment-desc"
+                type="text"
+                value={block.paymentDescription ?? ''}
+                onChange={(e) =>
+                  onChange((prev) => ({
+                    ...prev,
+                    paymentDescription: e.target.value || undefined,
+                  }))
+                }
+                placeholder="Event ticket checkout"
+                className="mt-1 w-full rounded-md border border-[#DFDFDE] bg-white px-2.5 py-1.5 text-[12.5px] text-[#37352F] focus:border-[#37352F] focus:outline-none"
+              />
             </div>
           </div>
         )}

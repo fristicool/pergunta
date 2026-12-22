@@ -98,6 +98,7 @@ const DISPLAY_ONLY = new Set([
   'markdown',
   'image',
   'embed',
+  'payment',
 ]);
 
 function generateMockValueForBlock(block: Block): unknown {
@@ -246,7 +247,7 @@ function KvChangesSection({ changes }: { changes?: KvChangeLog[] }) {
           KV Changes (simulated) ({changes.length})
         </span>
         <span className="text-[10px] text-[#9B9A97]">
-          Real SQLite KV was not mutated
+          Real PostgreSQL/PGlite KV was not mutated
         </span>
       </div>
       <div className="space-y-1">
@@ -818,6 +819,12 @@ export function TestBenchTab({
     try {
       const currentValues =
         parsedPayload.ok && parsedPayload.data ? parsedPayload.data : {};
+      const urlParams: Record<string, string> = {};
+      for (const [k, v] of Object.entries(currentValues)) {
+        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+          urlParams[k] = String(v);
+        }
+      }
       const response = await fetch(`/api/forms/${formId}/dry-run`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -825,7 +832,7 @@ export function TestBenchTab({
           mode: 'onBeforeLoad',
           serverScript,
           scriptConfig,
-          values: currentValues,
+          urlParams,
         }),
       });
       const data = (await response.json().catch(() => ({}))) as {

@@ -715,6 +715,24 @@ export function HeaderCustomizer({
               />
             </div>
 
+            {/* Hide branding toggle */}
+            <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-[var(--border-input)] bg-[var(--surface-canvas)] px-2.5 py-2">
+              <span className="text-[12px] font-medium text-[var(--text-secondary)]">
+                Hide &ldquo;Made with Pergunta&rdquo; badge
+              </span>
+              <input
+                type="checkbox"
+                checked={Boolean(theme.hideBranding)}
+                onChange={(e) =>
+                  onThemeChange((prev) => ({
+                    ...prev,
+                    hideBranding: e.target.checked || undefined,
+                  }))
+                }
+                className="h-3.5 w-3.5 cursor-pointer accent-[#E04826]"
+              />
+            </label>
+
             {/* Editable Form Slug */}
             <div>
               <label

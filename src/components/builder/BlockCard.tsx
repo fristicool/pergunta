@@ -94,7 +94,7 @@ interface BlockCardProps {
 
 const CALLOUT_TONE_CLASSES: Record<CalloutTone, string> = {
   neutral: 'border-[var(--border-hairline)] bg-[var(--surface-subtle)]',
-  info: 'border-[#0070D7]/25 bg-[#E04826]/[0.06]',
+  info: 'border-[#0070D7]/25 bg-[#0070D7]/[0.06]',
   success: 'border-[#0F766E]/25 bg-[#0F766E]/[0.07]',
   warning: 'border-[#D97706]/30 bg-[#D97706]/[0.08]',
   danger: 'border-[#D44C47]/30 bg-[#D44C47]/[0.07]',
@@ -1513,6 +1513,34 @@ export function BlockCard({
               {block.prefix ?? ''}
               {block.placeholder?.trim() || `= ${block.expression || '0'}`}
               {block.suffix ?? ''}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {block.type === 'payment' && (
+        <div className="space-y-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-subtle)] px-4 py-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <input
+              type="text"
+              value={block.label}
+              onChange={(e) => handleLabelChange(e.target.value)}
+              placeholder="Payment summary label..."
+              className="w-full bg-transparent text-[15px] font-semibold text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]/75 focus:outline-none"
+            />
+            <span className="shrink-0 rounded-full border border-[#F9CFC4] bg-[#FEF3F0] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[#E04826]">
+              {(block.paymentProvider ?? 'mollie') === 'stripe'
+                ? 'Stripe'
+                : 'Mollie · EU'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-2 text-[12px] text-[var(--text-secondary)]">
+            <span className="truncate font-mono">
+              {(block.currency ?? 'EUR').toUpperCase()} · expr:{' '}
+              {block.amountExpression || 'onBeforePay()'}
+            </span>
+            <span className="shrink-0 text-[11.5px] text-[var(--text-tertiary)]">
+              Server-verified checkout
             </span>
           </div>
         </div>

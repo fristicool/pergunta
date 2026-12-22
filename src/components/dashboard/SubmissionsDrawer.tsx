@@ -299,9 +299,19 @@ export function SubmissionsDrawer({
                           {sub.id.slice(0, 8)}
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5 text-[11px] text-[#9B9A97]">
-                        <Clock className="h-3 w-3" />
-                        <span>{formatTimestamp(sub.createdAt)}</span>
+                      <div className="flex items-center gap-2">
+                        <a
+                          href={`/api/forms/${form.id}/submissions/${sub.id}/invoice.pdf`}
+                          className="inline-flex items-center gap-1 rounded border border-[#EBEBEA] bg-white px-2 py-0.5 text-[11px] font-medium text-[#37352F] transition-colors hover:bg-[#F3F3F1]"
+                          title="Download PDF invoice / receipt"
+                        >
+                          <Download className="h-3 w-3 text-[#787774]" />
+                          <span>PDF</span>
+                        </a>
+                        <div className="flex items-center gap-1.5 text-[11px] text-[#9B9A97]">
+                          <Clock className="h-3 w-3" />
+                          <span>{formatTimestamp(sub.createdAt)}</span>
+                        </div>
                       </div>
                     </div>
 
