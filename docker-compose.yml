@@ -24,8 +24,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    ports:
-      - '${PORT:-3000}:3000'
+    # Coolify/Traefik routes traffic internally; no host port binding needed.
+    # For plain `docker compose up` locally, add: ports: ['3000:3000']
+    expose:
+      - '3000'
     healthcheck:
       test:
         - CMD
