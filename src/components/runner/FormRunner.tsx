@@ -3532,7 +3532,7 @@ export function FormRunner({
       {/* Discreet "Made with Pergunta" branding pill (hidden inside embeds or when hideBranding is enabled) */}
       {!isEmbed && !form.theme?.hideBranding && (
         <Link
-          href="/"
+          href="/?utm_source=form_badge&utm_medium=referral"
           target="_blank"
           rel="noopener noreferrer"
           className="fixed bottom-4 left-4 z-20 inline-flex items-center gap-1.5 rounded-md border border-[var(--runner-border)] bg-[var(--runner-bg)]/95 px-2.5 py-1 text-[11.5px] font-medium text-[var(--runner-muted)] shadow-sm backdrop-blur transition-colors hover:text-[var(--runner-text)]"

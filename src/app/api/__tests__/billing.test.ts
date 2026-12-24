@@ -16,6 +16,7 @@ import {
   deleteForm,
   getWorkspaceById,
   updateWorkspaceBilling,
+  updateWorkspaceSecrets,
 } from '@/db/queries';
 import { submissions, workspaces } from '@/db/schema';
 import { setTestAuthSession } from '@/lib/auth';
@@ -131,10 +132,11 @@ describe('SaaS Billing & Cloud-only Entitlements', () => {
             type: 'payment',
             label: 'Pay',
             paymentProvider: 'mollie',
-            amountCents: 1000,
+            amountExpression: '10',
           },
         ],
-        serverScript: 'function onSubmit() { return { ok: true }; }',
+        serverScript:
+          'function onBeforePay() { return { amountCents: 1000, currency: "EUR", description: "Cloud test" }; } function onSubmit() { return { ok: true }; }',
       })
     );
     expect(formRes.status).toBe(201);
@@ -164,13 +166,76 @@ describe('SaaS Billing & Cloud-only Entitlements', () => {
     );
     expect(analyticsRes.status).toBe(402);
 
-    const checkoutRes = await checkoutRoute(
+    // Free + no key configured returns 400 guiding user to test_... key
+    const noKeyCheckoutRes = await checkoutRoute(
       jsonReq(`http://localhost/api/forms/${form.id}/checkout`, 'POST', {
         values: { name: 'Ada' },
       }),
       { params: Promise.resolve({ id: form.id }) }
     );
-    expect(checkoutRes.status).toBe(402);
+    expect(noKeyCheckoutRes.status).toBe(400);
+    const noKeyJson = await noKeyCheckoutRes.json();
+    expect(noKeyJson.error).toContain('test_...');
+
+    // Free + live Mollie key is blocked with 402
+    await updateWorkspaceSecrets(workspace.id, {
+      MOLLIE_API_KEY: 'live_cloud_blocked_key',
+    });
+    const liveKeyCheckoutRes = await checkoutRoute(
+      jsonReq(`http://localhost/api/forms/${form.id}/checkout`, 'POST', {
+        values: { name: 'Ada' },
+      }),
+      { params: Promise.resolve({ id: form.id }) }
+    );
+    expect(liveKeyCheckoutRes.status).toBe(402);
+    const liveKeyJson = await liveKeyCheckoutRes.json();
+    expect(liveKeyJson.code).toBe('PLAN_FEATURE_LOCKED');
+    expect(liveKeyJson.requiredPlan).toBe('pro');
+
+    // Free + unknown prefix key fails closed with 402
+    await updateWorkspaceSecrets(workspace.id, {
+      MOLLIE_API_KEY: 'custom_unknown_key',
+    });
+    const unknownKeyCheckoutRes = await checkoutRoute(
+      jsonReq(`http://localhost/api/forms/${form.id}/checkout`, 'POST', {
+        values: { name: 'Ada' },
+      }),
+      { params: Promise.resolve({ id: form.id }) }
+    );
+    expect(unknownKeyCheckoutRes.status).toBe(402);
+
+    // Free + test Mollie key is allowed end-to-end
+    await updateWorkspaceSecrets(workspace.id, {
+      MOLLIE_API_KEY: 'test_free_sandbox_key',
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: 'tr_free_test_1',
+          status: 'open',
+          _links: {
+            checkout: { href: 'https://www.mollie.com/checkout/test/1' },
+          },
+        }),
+        { status: 201 }
+      )
+    );
+    const testKeyCheckoutRes = await checkoutRoute(
+      jsonReq(`http://localhost/api/forms/${form.id}/checkout`, 'POST', {
+        values: { name: 'Ada' },
+      }),
+      { params: Promise.resolve({ id: form.id }) }
+    );
+    expect(testKeyCheckoutRes.status).toBe(201);
+    const testKeyJson = await testKeyCheckoutRes.json();
+    expect(testKeyJson.checkoutUrl).toBe(
+      'https://www.mollie.com/checkout/test/1'
+    );
+
+    // Clear workspace payment key before quota checks
+    await updateWorkspaceSecrets(workspace.id, {
+      MOLLIE_API_KEY: null,
+    });
 
     const inviteRes = await inviteMemberRoute(
       jsonReq(`http://localhost/api/workspaces/${workspace.id}/members`, 'POST', {
@@ -181,11 +246,11 @@ describe('SaaS Billing & Cloud-only Entitlements', () => {
     );
     expect(inviteRes.status).toBe(402);
 
-    // Simulate hitting 250 monthly submissions on Free
+    // Simulate hitting 250 monthly submissions on Free (1 already created by test checkout)
     const db = await ensureSeeded();
     const now = new Date().toISOString();
     await db.insert(submissions).values(
-      Array.from({ length: 250 }, (_, idx) => ({
+      Array.from({ length: 249 }, (_, idx) => ({
         id: `quota-${workspace.id}-${idx}`,
         formId: form.id,
         valuesJson: '{}',
@@ -250,7 +315,7 @@ describe('SaaS Billing & Cloud-only Entitlements', () => {
     );
     expect(proAnalytics.status).toBe(200);
 
-    // Checkout now passes the 402 plan gate (returns 400 only because no Mollie key is connected)
+    // Checkout now passes the 402 plan gate with no key (400) and with a live key (201)
     const proCheckout = await checkoutRoute(
       jsonReq(`http://localhost/api/forms/${form.id}/checkout`, 'POST', {
         values: { name: 'Ada' },
@@ -258,6 +323,29 @@ describe('SaaS Billing & Cloud-only Entitlements', () => {
       { params: Promise.resolve({ id: form.id }) }
     );
     expect(proCheckout.status).toBe(400);
+
+    await updateWorkspaceSecrets(workspace.id, {
+      MOLLIE_API_KEY: 'live_pro_allowed_key',
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: 'tr_pro_live_1',
+          status: 'open',
+          _links: {
+            checkout: { href: 'https://www.mollie.com/checkout/live/1' },
+          },
+        }),
+        { status: 201 }
+      )
+    );
+    const proLiveCheckout = await checkoutRoute(
+      jsonReq(`http://localhost/api/forms/${form.id}/checkout`, 'POST', {
+        values: { name: 'Ada' },
+      }),
+      { params: Promise.resolve({ id: form.id }) }
+    );
+    expect(proLiveCheckout.status).toBe(201);
 
     const proInvite = await inviteMemberRoute(
       jsonReq(`http://localhost/api/workspaces/${workspace.id}/members`, 'POST', {

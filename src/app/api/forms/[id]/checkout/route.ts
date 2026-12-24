@@ -11,7 +11,10 @@ import {
   updateSubmissionPayment,
 } from '@/db/queries';
 import { getCurrentUser } from '@/lib/auth';
-import { planFeatureBlockedResponse } from '@/lib/billing';
+import {
+  canUsePaymentKeyOnPlan,
+  planFeatureBlockedResponse,
+} from '@/lib/billing';
 import {
   prepareServerSubmissionValues,
   validateRequiredBlocks,
@@ -130,14 +133,6 @@ export async function POST(request: Request, context: RouteContext) {
   });
 
   const { workspaceId, entitlements } = await getFormWorkspaceEntitlements(rawForm);
-  if (entitlements.multiTenant && !entitlements.payments) {
-    return planFeatureBlockedResponse({
-      message:
-        'Mollie & Stripe payment blocks require Pergunta Cloud Pro or Team.',
-      currentPlan: entitlements.effectivePlan,
-      requiredPlan: 'pro',
-    });
-  }
   if (
     entitlements.multiTenant &&
     workspaceId &&
@@ -167,6 +162,18 @@ export async function POST(request: Request, context: RouteContext) {
   const effectiveSecrets = await getEffectiveFormSecrets(rawForm);
   const apiKey = resolvePaymentApiKey(providerName, effectiveSecrets);
   if (!apiKey) {
+    if (entitlements.multiTenant && !entitlements.payments) {
+      const testKeyLabel =
+        providerName === 'stripe'
+          ? 'Stripe test key (sk_test_...)'
+          : 'Mollie test key (test_...)';
+      return NextResponse.json(
+        {
+          error: `Payment provider "${providerName}" is not configured. Add a ${testKeyLabel} in Dashboard → Payments to test checkout flows free on the Free plan, or upgrade to Pro for live keys.`,
+        },
+        { status: 400 }
+      );
+    }
     const expectedSecret =
       providerName === 'stripe' ? 'STRIPE_SECRET_KEY' : 'MOLLIE_API_KEY';
     return NextResponse.json(
@@ -175,6 +182,15 @@ export async function POST(request: Request, context: RouteContext) {
       },
       { status: 400 }
     );
+  }
+
+  if (!canUsePaymentKeyOnPlan(entitlements, apiKey)) {
+    return planFeatureBlockedResponse({
+      message:
+        'Live Mollie & Stripe payments require Pergunta Cloud Pro or Team. Use a test API key (test_... or sk_test_...) to test checkout flows free on the Free plan.',
+      currentPlan: entitlements.effectivePlan,
+      requiredPlan: 'pro',
+    });
   }
 
   const values = prepareServerSubmissionValues(

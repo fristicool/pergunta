@@ -46,7 +46,7 @@ export function AuthNavCta() {
         href="/dashboard"
         className="inline-flex h-8 items-center rounded-md bg-[#191919] px-3 text-[13px] font-medium text-white transition-colors hover:bg-[#2F2F2F]"
       >
-        Start building
+        Start free
       </Link>
     </div>
   );

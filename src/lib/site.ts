@@ -8,7 +8,7 @@ export const SITE_TITLE_DEFAULT =
   'Pergunta — The Programmable Form Platform for Teams';
 
 export const SITE_DEFINITION =
-  'The programmable form platform for teams: Notion-simple /slash editing for ops, Git-tested JavaScript & EU-sovereign infrastructure for engineers — with isolated QuickJS WASM server scripts, native Mollie & Stripe payments, transactional emails, team RBAC, and zero-SaaS self-hosting.';
+  'The programmable form platform for teams: Notion-simple /slash editing with native Mollie (iDEAL, Bancontact, SEPA) & Stripe payments at 0% extra fee, live EU VIES VAT checks & automatic A4 PDF invoices, isolated QuickJS WASM server scripts, team RBAC, and zero-SaaS MIT self-hosting.';
 
 export const SITE_DESCRIPTION =
   'Build programmable forms with 28 block types (including native Mollie & Stripe payments), QuickJS WASM server scripts, EU VIES VAT + PDF invoices, transactional emails, Embed SDK, team RBAC, @pergunta/cli, and privacy-first analytics on PostgreSQL + R2.';

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   AlertCircle,
   Check,
@@ -331,6 +332,29 @@ export function PaymentSettingsPanel({
               .
             </div>
           </div>
+
+          {status?.multiTenant && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F9CFC4] bg-[#FEF3F0] px-4 py-3 text-[12.5px] text-[#7A271A]">
+              <div>
+                <strong>Test checkouts are free on Free Cloud.</strong> Connect
+                a Mollie test key (
+                <code className="font-mono text-[11.5px]">test_...</code>) or
+                Stripe test key (
+                <code className="font-mono text-[11.5px]">sk_test_...</code>)
+                to run full test checkouts and download EU VAT PDF invoices at
+                €0. Live keys (
+                <code className="font-mono text-[11.5px]">live_...</code> /{' '}
+                <code className="font-mono text-[11.5px]">sk_live_...</code>)
+                unlock automatically on Pro (€29/mo).
+              </div>
+              <Link
+                href="/dashboard?view=billing&plan=pro"
+                className="shrink-0 font-medium text-[#E04826] hover:underline"
+              >
+                Upgrade to Pro →
+              </Link>
+            </div>
+          )}
 
           {/* Mollie Card */}
           <section className="rounded-xl border border-[#EBEBEA] bg-white p-5">

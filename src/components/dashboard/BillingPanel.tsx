@@ -44,6 +44,7 @@ const PLAN_CARDS: Array<{
     subtitle: '250 submissions / month',
     features: [
       'Unlimited forms & 28 block types',
+      'Test-mode Mollie & Stripe checkouts + PDF invoices',
       'QuickJS WASM server scripts & ctx.kv',
       'Embed SDK (/embed.js) & @pergunta/cli',
       '"Made with Pergunta" badge',
@@ -55,10 +56,10 @@ const PLAN_CARDS: Array<{
     price: '€29',
     subtitle: '5,000 submissions / month',
     features: [
+      'Live Mollie (iDEAL/Bancontact) & Stripe payments (0% fee)',
+      'Auto-emailed EU VAT PDF invoices & delivery logs',
       'Remove "Made with Pergunta" badge',
-      'Mollie & Stripe payment blocks (0% fee)',
-      'Auto-attached PDF invoices & emails',
-      'Staging snapshots & funnel analytics',
+      'Staging snapshots, funnel analytics & 3 workspaces',
     ],
   },
   {

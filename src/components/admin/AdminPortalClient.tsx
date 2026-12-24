@@ -343,11 +343,6 @@ export function AdminPortalClient({
               }
             />
             <StatusRow
-              label="Multi-tenant mode"
-              ok={true}
-              detail={diagnostics.multiTenant ? 'Cloud SaaS' : 'Self-hosted MIT'}
-            />
-            <StatusRow
               label="Cloudflare IP trust"
               ok={diagnostics.trustCloudflareIp}
               detail={diagnostics.trustCloudflareIp ? 'Enabled' : 'Disabled'}

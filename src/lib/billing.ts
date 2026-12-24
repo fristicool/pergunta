@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { isMultiTenantMode } from '@/lib/payments';
+import { detectPaymentKeyMode, isMultiTenantMode } from '@/lib/payments';
 import type { SubscriptionStatus, WorkspacePlan } from '@/lib/types';
 
 export interface PlanDefinition {
@@ -159,6 +159,16 @@ export function getWorkspaceEntitlementsFromRow(
     teamRbac: def.teamRbac,
     maxWorkspaces: def.maxWorkspaces,
   };
+}
+
+export function canUsePaymentKeyOnPlan(
+  entitlements: Pick<WorkspaceEntitlements, 'multiTenant' | 'payments'>,
+  apiKey: string
+): boolean {
+  if (!entitlements.multiTenant || entitlements.payments) {
+    return true;
+  }
+  return detectPaymentKeyMode(apiKey) === 'test';
 }
 
 export function planFeatureBlockedResponse(input: {

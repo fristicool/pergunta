@@ -25,12 +25,13 @@ const TIERS = [
     price: '€0',
     period: '/month · start in 10 seconds',
     description:
-      'Build and launch programmable forms directly on pergunta.eu with zero setup and no credit card required.',
-    ctaLabel: 'Start free',
+      'Build and test full programmable checkouts directly on pergunta.eu with zero setup and no credit card required.',
+    ctaLabel: 'Start free — no card required',
     ctaHref: '/dashboard',
     highlighted: false,
     features: [
       'Unlimited forms · 250 submissions/month',
+      'Test-mode Mollie & Stripe checkouts (test_ / sk_test_) + PDF invoice download',
       'All 28 block types, multi-column rows & wizard steps',
       'QuickJS WASM isolated server runtime (32 MB / 2000ms)',
       'client.js hooks, ctx.kv, ctx.fetch, ctx.vies & HMAC webhooks',
@@ -44,16 +45,16 @@ const TIERS = [
     price: '€29',
     period: '/month · EU Cloud',
     description:
-      'For developers, studios, and growing products running production checkouts, intake flows, and quotes on pergunta.eu.',
+      'For studios, educators, and products running live EU checkouts and quotes. Pays for itself on your first €500 of tickets or first hour of dev time saved.',
     ctaLabel: 'Upgrade to Pro',
     ctaHref: '/dashboard?view=billing&plan=pro',
     highlighted: true,
     features: [
-      'Everything in Free · 5,000 submissions/month',
+      'Everything in Free · 3 workspaces · 5,000 submissions/month',
+      'Live Mollie (iDEAL, Bancontact, SEPA) & Stripe payments (0% fee)',
+      'Auto-emailed EU reverse-charge PDF invoices & delivery logs',
       'Remove "Made with Pergunta" branding (hideBranding toggle)',
-      'Mollie (iDEAL/Bancontact/SEPA) & Stripe blocks (0% fee)',
-      'Auto-attached EU reverse-charge PDF invoices',
-      'Pre-configured transactional emails & delivery replay',
+      'Pre-configured transactional emails & 1-click delivery replay',
       'Staging/production publish snapshots & funnel analytics',
     ],
   },
@@ -63,18 +64,36 @@ const TIERS = [
     price: '€79',
     period: '/month · EU Cloud',
     description:
-      'For product teams and agencies where ops/clients edit copy while engineers lock server logic, secrets, and CI workflows.',
+      'For web agencies & EU teams managing client forms: clients edit copy safely while devs lock scripts, secrets, and CI workflows.',
     ctaLabel: 'Upgrade to Team',
     ctaHref: '/dashboard?view=billing&plan=team',
     highlighted: false,
     features: [
       'Everything in Pro · 25,000 submissions/month',
-      'Unlimited workspaces & Ops/Editor vs. Developer RBAC',
+      'Unlimited client workspaces & Ops/Editor vs. Developer RBAC',
       'Broken script key-reference warnings for non-dev editors',
       'Signed GDPR DPA (Data Processing Agreement)',
       'SSO / OIDC (Keycloak, Authentik, Google, GitHub, Auth0)',
       'Priority email & Slack support',
     ],
+  },
+];
+
+const ROI_COMPARISONS = [
+  {
+    label: 'vs. Ticketing tools (Eventbrite / Weezevent)',
+    body: '€2,000 in workshop tickets costs ~€120–€160 in platform fees.',
+    verdict: 'On Pergunta Pro: €29/mo + €0 Pergunta fee.',
+  },
+  {
+    label: 'vs. Custom-coding a client form',
+    body: '2–3 dev days (~€1,600+) plus ongoing edits every time copy changes.',
+    verdict: 'On Pergunta: ship in 30 min, hand copy edits to clients via Editor RBAC.',
+  },
+  {
+    label: 'vs. Tally + Zapier + PDF invoicing stack',
+    body: 'Tally Pro (€29) + Zapier/Make (€20+) + invoicing tool (€15+) — still without native Mollie/Bancontact.',
+    verdict: 'On Pergunta Pro: €29/mo all-in-one.',
   },
 ];
 
@@ -88,6 +107,11 @@ const SELF_HOST_FEATURES = [
 ];
 
 const PRICING_FAQS = [
+  {
+    question: 'Can I test Mollie or Stripe payments and PDF invoices before upgrading?',
+    answer:
+      'Yes. Free Cloud supports full end-to-end test checkouts using your Mollie test key (test_...) or Stripe test key (sk_test_...), including server-authoritative onBeforePay pricing, ctx.kv seat reservations, and downloadable A4 EU VAT PDF invoices. Live payment keys (live_... / sk_live_...) unlock immediately when you upgrade to Pro (€29/mo).',
+  },
   {
     question: 'Why pay for Pergunta Cloud if self-hosting is MIT and includes everything?',
     answer:
@@ -117,8 +141,8 @@ const COMPARE_ROWS = [
   ['28 Blocks & QuickJS WASM', 'Included', 'Included', 'Included', 'Included'],
   ['Embed SDK & @pergunta/cli', 'Included', 'Included', 'Included', 'Included'],
   ['Remove "Made with Pergunta"', '—', 'Included', 'Included', 'Included'],
-  ['Mollie / Stripe (BYO key, 0% fee)', '—', 'Included', 'Included', 'Included'],
-  ['PDF Invoices & Email Delivery', '—', 'Included (pre-configured)', 'Included (pre-configured)', 'Included (BYO SMTP/API)'],
+  ['Mollie / Stripe (BYO key, 0% fee)', 'Test keys (test_ / sk_test_)', 'Live + Test keys (0% fee)', 'Live + Test keys (0% fee)', 'Live + Test keys (0% fee)'],
+  ['PDF Invoices & Email Delivery', 'PDF invoice download (test & live)', 'Auto-emailed PDF invoices (pre-configured)', 'Auto-emailed PDF invoices (pre-configured)', 'Auto-emailed PDF invoices (BYO SMTP/API)'],
   ['Staging Publish & Funnel Analytics', '—', 'Included', 'Included', 'Included'],
   ['Team RBAC (Editor vs Dev)', '—', '—', 'Included', 'Included'],
   ['Signed GDPR DPA & Backups', 'EU hosted', 'EU hosted', 'Included', 'Self-managed'],
@@ -257,6 +281,33 @@ export default function PricingPage() {
             </div>
           ))}
         </div>
+
+        {/* ROI Strip */}
+        <section className="mt-10 rounded-xl border border-[#EBE9E4] bg-white p-6 sm:p-7">
+          <h2 className="text-[18px] font-semibold tracking-[-0.015em] text-[#191919]">
+            Why Pergunta Pro (€29/mo) pays for itself immediately
+          </h2>
+          <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
+            {ROI_COMPARISONS.map((item) => (
+              <div
+                key={item.label}
+                className="flex flex-col justify-between rounded-lg border border-[#EBE9E4] bg-[#FAF9F7] p-4"
+              >
+                <div>
+                  <div className="text-[13px] font-semibold text-[#191919]">
+                    {item.label}
+                  </div>
+                  <p className="mt-1.5 text-[13px] leading-relaxed text-[#55534E]">
+                    {item.body}
+                  </p>
+                </div>
+                <p className="mt-3 border-t border-[#EBE9E4] pt-2.5 text-[13px] font-medium text-[#E04826]">
+                  {item.verdict}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
 
         {/* Full-Featured Self-Hosted MIT Banner */}
         <section className="mt-8 rounded-xl border border-[#EBE9E4] bg-[#FAF9F7] p-7 sm:p-8">
