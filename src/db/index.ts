@@ -96,8 +96,11 @@ export const POSTGRES_SCHEMA_SQL = `
     user_id TEXT,
     email TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'editor',
+    invite_token TEXT,
     created_at TEXT NOT NULL
   );
+
+  ALTER TABLE workspace_members ADD COLUMN IF NOT EXISTS invite_token TEXT;
 
   CREATE INDEX IF NOT EXISTS idx_workspace_members_workspace_id
     ON workspace_members(workspace_id);
@@ -107,6 +110,13 @@ export const POSTGRES_SCHEMA_SQL = `
     ON workspace_members(email);
   CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_members_unique_email
     ON workspace_members(workspace_id, email);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_members_invite_token
+    ON workspace_members(invite_token) WHERE invite_token IS NOT NULL;
+
+  CREATE TABLE IF NOT EXISTS processed_stripe_events (
+    event_id TEXT PRIMARY KEY NOT NULL,
+    created_at TEXT NOT NULL
+  );
 
   CREATE TABLE IF NOT EXISTS api_tokens (
     id TEXT PRIMARY KEY NOT NULL,
@@ -275,21 +285,27 @@ export const POSTGRES_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_form_analytics_form_id
     ON form_analytics_events(form_id);
 
-  DELETE FROM form_analytics_events
-  WHERE id IN (
-    SELECT id FROM (
-      SELECT id,
-             ROW_NUMBER() OVER (
-               PARTITION BY form_id, session_id, event_type, step_index
-               ORDER BY created_at ASC, id ASC
-             ) AS rn
-      FROM form_analytics_events
-    ) dupes
-    WHERE dupes.rn > 1
-  );
-
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_form_analytics_dedup
-    ON form_analytics_events(form_id, session_id, event_type, step_index);
+  DO $$
+  BEGIN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_indexes WHERE indexname = 'idx_form_analytics_dedup'
+    ) THEN
+      DELETE FROM form_analytics_events
+      WHERE id IN (
+        SELECT id FROM (
+          SELECT id,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY form_id, session_id, event_type, step_index
+                   ORDER BY created_at ASC, id ASC
+                 ) AS rn
+          FROM form_analytics_events
+        ) dupes
+        WHERE dupes.rn > 1
+      );
+      CREATE UNIQUE INDEX idx_form_analytics_dedup
+        ON form_analytics_events(form_id, session_id, event_type, step_index);
+    END IF;
+  END $$;
 
   CREATE TABLE IF NOT EXISTS partial_submissions (
     id TEXT PRIMARY KEY NOT NULL,
@@ -304,21 +320,27 @@ export const POSTGRES_SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_partial_submissions_form_id
     ON partial_submissions(form_id);
 
-  DELETE FROM partial_submissions
-  WHERE id IN (
-    SELECT id FROM (
-      SELECT id,
-             ROW_NUMBER() OVER (
-               PARTITION BY form_id, session_id
-               ORDER BY updated_at DESC, id DESC
-             ) AS rn
-      FROM partial_submissions
-    ) dupes
-    WHERE dupes.rn > 1
-  );
-
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_partial_submissions_form_session
-    ON partial_submissions(form_id, session_id);
+  DO $$
+  BEGIN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_indexes WHERE indexname = 'idx_partial_submissions_form_session'
+    ) THEN
+      DELETE FROM partial_submissions
+      WHERE id IN (
+        SELECT id FROM (
+          SELECT id,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY form_id, session_id
+                   ORDER BY updated_at DESC, id DESC
+                 ) AS rn
+          FROM partial_submissions
+        ) dupes
+        WHERE dupes.rn > 1
+      );
+      CREATE UNIQUE INDEX idx_partial_submissions_form_session
+        ON partial_submissions(form_id, session_id);
+    END IF;
+  END $$;
 `;
 
 export async function initSchema(
@@ -368,7 +390,7 @@ function resolvePostgresSslConfig(
     return { rejectUnauthorized: rejectEnv !== 'false' };
   }
   if (envSsl === 'true' || requireMode) {
-    return { rejectUnauthorized: rejectEnv === 'true' };
+    return { rejectUnauthorized: rejectEnv !== 'false' };
   }
   return undefined;
 }

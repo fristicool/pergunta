@@ -186,6 +186,15 @@ describe('REST API routes (/api/forms/**)', () => {
       );
       expect(conflictPatch.status).toBe(409);
 
+      // 7a. Missing required field returns 400
+      const missingReqRes = await submitFormRoute(
+        makeJsonRequest(`http://localhost/api/forms/${formId}/submit`, 'POST', {
+          values: { rating: 5 },
+        }),
+        { params: Promise.resolve({ id: formId }) }
+      );
+      expect(missingReqRes.status).toBe(400);
+
       // 7. POST submit succeeds -> 201 and stores submission
       const submitRes = await submitFormRoute(
         makeJsonRequest(`http://localhost/api/forms/${formId}/submit`, 'POST', {

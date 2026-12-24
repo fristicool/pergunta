@@ -127,7 +127,8 @@ export function isValidCoverValue(value: string): boolean {
   if (value === '') return true;
   if (COVER_PRESET_MAP.has(value)) return true;
   if (value.startsWith('/api/uploads/asset?')) return true;
-  return /^(https?:\/\/|data:)/i.test(value);
+  if (/^https?:\/\//i.test(value)) return true;
+  return /^data:image\/(png|jpeg|jpg|webp|gif|avif);base64,/i.test(value);
 }
 
 export type SelectOption = string | { label: string; value: string };
@@ -379,6 +380,7 @@ export interface WorkspaceMemberRecord {
   userId: string | null;
   email: string;
   role: WorkspaceRole;
+  inviteToken?: string | null;
   createdAt: string;
 }
 
@@ -611,11 +613,15 @@ export const formThemeSchema: z.ZodType<FormTheme> = z.object({
     .string()
     .max(200_000)
     .refine(isValidCoverValue, {
-      message: 'Cover must be a preset token or an http(s)/data URL',
+      message: 'Cover must be a preset token, http(s) URL, or raster image data URL',
     })
     .optional(),
   icon: z.string().max(32).optional(),
-  accentColor: z.string().max(32).optional(),
+  accentColor: z
+    .string()
+    .max(32)
+    .regex(/^#[0-9a-fA-F]{3,8}$/, 'Accent color must be a valid hex color')
+    .optional(),
   submitLabel: z.string().max(80).optional(),
   layout: z.enum(['doc', 'split', 'focused']).optional(),
   font: z.enum(['sans', 'serif', 'mono']).optional(),
@@ -699,6 +705,26 @@ export const formEmailConfigSchema: z.ZodType<FormEmailConfig> = z.object({
   respondentReceipt: emailRuleConfigSchema.optional(),
 });
 
+const MAX_TOTAL_BLOCKS = 500;
+const MAX_BLOCK_DEPTH = 6;
+const MAX_SCRIPT_LENGTH = 200_000;
+
+function checkBlocksDepthAndCount(blocks: Block[]): boolean {
+  let count = 0;
+  const walk = (list: Block[], depth: number): boolean => {
+    if (depth > MAX_BLOCK_DEPTH) return false;
+    for (const block of list) {
+      count += 1;
+      if (count > MAX_TOTAL_BLOCKS) return false;
+      if (Array.isArray(block.children) && block.children.length > 0) {
+        if (!walk(block.children, depth + 1)) return false;
+      }
+    }
+    return true;
+  };
+  return walk(blocks, 1);
+}
+
 export const formInputSchema = z.object({
   title: z.string().trim().min(1, 'Title is required').max(200),
   slug: z
@@ -709,9 +735,15 @@ export const formInputSchema = z.object({
     .regex(SLUG_REGEX, 'Slug must be lowercase letters, numbers, and hyphens')
     .optional(),
   description: z.string().max(2000).optional().default(''),
-  blocks: z.array(blockSchema).optional().default([]),
-  clientScript: z.string().optional().default(''),
-  serverScript: z.string().optional().default(''),
+  blocks: z
+    .array(blockSchema)
+    .refine(checkBlocksDepthAndCount, {
+      message: `Blocks must not exceed ${MAX_TOTAL_BLOCKS} total blocks or ${MAX_BLOCK_DEPTH} nesting levels`,
+    })
+    .optional()
+    .default([]),
+  clientScript: z.string().max(MAX_SCRIPT_LENGTH).optional().default(''),
+  serverScript: z.string().max(MAX_SCRIPT_LENGTH).optional().default(''),
   theme: formThemeSchema.optional(),
   fixtures: z.array(scriptFixtureSchema).optional(),
   scriptConfig: scriptConfigSchema.optional(),
@@ -731,9 +763,14 @@ export const formUpdateSchema = z.object({
     .regex(SLUG_REGEX, 'Slug must be lowercase letters, numbers, and hyphens')
     .optional(),
   description: z.string().max(2000).optional(),
-  blocks: z.array(blockSchema).optional(),
-  clientScript: z.string().optional(),
-  serverScript: z.string().optional(),
+  blocks: z
+    .array(blockSchema)
+    .refine(checkBlocksDepthAndCount, {
+      message: `Blocks must not exceed ${MAX_TOTAL_BLOCKS} total blocks or ${MAX_BLOCK_DEPTH} nesting levels`,
+    })
+    .optional(),
+  clientScript: z.string().max(MAX_SCRIPT_LENGTH).optional(),
+  serverScript: z.string().max(MAX_SCRIPT_LENGTH).optional(),
   theme: formThemeSchema.optional(),
   fixtures: z.array(scriptFixtureSchema).optional(),
   scriptConfig: scriptConfigUpdateSchema.optional(),

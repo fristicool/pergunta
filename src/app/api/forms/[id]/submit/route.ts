@@ -13,7 +13,11 @@ import {
 import { getCurrentUser } from '@/lib/auth';
 import { planFeatureBlockedResponse } from '@/lib/billing';
 import { dispatchFormEmails } from '@/lib/email';
-import { evaluateVisibility } from '@/lib/engine/expression';
+import {
+  evaluateVisibility,
+  prepareServerSubmissionValues,
+  validateRequiredBlocks,
+} from '@/lib/engine/expression';
 import {
   createKvAdapter,
   runServerScriptAsync,
@@ -112,10 +116,27 @@ export async function POST(request: Request, context: RouteContext) {
     allowDraft: Boolean(validated.data.staging && userRole),
   });
 
-  if (hasVisiblePaymentBlock(form.blocks, validated.data.values)) {
+  const authoritativeValues = prepareServerSubmissionValues(
+    form.blocks,
+    validated.data.values
+  );
+
+  if (hasVisiblePaymentBlock(form.blocks, authoritativeValues)) {
     return NextResponse.json(
       { error: 'This form requires payment. Please submit via /checkout.' },
       { status: 402 }
+    );
+  }
+
+  const requiredErrors = validateRequiredBlocks(
+    form.blocks,
+    authoritativeValues
+  );
+  const firstRequiredError = Object.values(requiredErrors)[0];
+  if (firstRequiredError) {
+    return NextResponse.json(
+      { error: firstRequiredError, fieldErrors: requiredErrors },
+      { status: 400 }
     );
   }
 
@@ -143,7 +164,7 @@ export async function POST(request: Request, context: RouteContext) {
     serverResult = await runServerScriptAsync(
       form.serverScript,
       {
-        values: validated.data.values,
+        values: authoritativeValues,
         formMeta: {
           id: form.id,
           slug: form.slug,
@@ -217,7 +238,7 @@ export async function POST(request: Request, context: RouteContext) {
   try {
     const submission = await createSubmission({
       formId: form.id,
-      values: validated.data.values,
+      values: authoritativeValues,
       serverOutput: serverResult.output,
     });
 

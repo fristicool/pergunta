@@ -13,6 +13,10 @@ import {
 import { getCurrentUser } from '@/lib/auth';
 import { planFeatureBlockedResponse } from '@/lib/billing';
 import {
+  prepareServerSubmissionValues,
+  validateRequiredBlocks,
+} from '@/lib/engine/expression';
+import {
   computeServerAuthoritativeAmountCents,
   createKvAdapter,
   runBeforePayAsync,
@@ -173,9 +177,21 @@ export async function POST(request: Request, context: RouteContext) {
     );
   }
 
-  const values = validated.data.values;
+  const values = prepareServerSubmissionValues(
+    form.blocks,
+    validated.data.values
+  );
 
-  // Strictly compute amount server-side (ignore any client-submitted amount)
+  const requiredErrors = validateRequiredBlocks(form.blocks, values);
+  const firstRequiredError = Object.values(requiredErrors)[0];
+  if (firstRequiredError) {
+    return NextResponse.json(
+      { error: firstRequiredError, fieldErrors: requiredErrors },
+      { status: 400 }
+    );
+  }
+
+  // Strictly compute amount server-side (ignore any client-submitted amount or computed fields)
   const beforePay = await runBeforePayAsync(
     form.serverScript,
     {
@@ -199,9 +215,15 @@ export async function POST(request: Request, context: RouteContext) {
     );
   }
 
+  const currency = (
+    beforePay.currency ||
+    paymentBlock.currency ||
+    'EUR'
+  ).toUpperCase();
+
   const amountCents = beforePay.found
     ? beforePay.amountCents ?? null
-    : computeServerAuthoritativeAmountCents(paymentBlock, values);
+    : computeServerAuthoritativeAmountCents(paymentBlock, values, currency);
 
   if (
     amountCents === null ||
@@ -216,12 +238,6 @@ export async function POST(request: Request, context: RouteContext) {
       { status: 422 }
     );
   }
-
-  const currency = (
-    beforePay.currency ||
-    paymentBlock.currency ||
-    'EUR'
-  ).toUpperCase();
   const description = (
     beforePay.description ||
     paymentBlock.paymentDescription ||

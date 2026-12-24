@@ -5,6 +5,7 @@ import {
   createWebhookDelivery,
   getEffectiveFormSecrets,
   getFormById,
+  getFormWorkspaceEntitlements,
   getSubmissionById,
   getSubmissionByPaymentExternalId,
   kvIncr,
@@ -24,6 +25,7 @@ import {
 } from '@/lib/payments';
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
 import type { PaymentProviderName } from '@/lib/types';
+import { readRawBodyCapped } from '../../../_lib';
 
 export const dynamic = 'force-dynamic';
 
@@ -49,7 +51,14 @@ export async function POST(request: Request, context: RouteContext) {
   }
   const provider = getPaymentProvider(providerName);
 
-  const rawBody = await request.text();
+  const bodyResult = await readRawBodyCapped(request, 1024 * 1024);
+  if (!bodyResult.ok) {
+    return NextResponse.json(
+      { error: bodyResult.error },
+      { status: bodyResult.status }
+    );
+  }
+  const rawBody = bodyResult.text;
   const url = new URL(request.url);
   const querySubmissionId = url.searchParams.get('submissionId')?.trim() || '';
   const queryFormId = url.searchParams.get('formId')?.trim() || '';
@@ -161,10 +170,22 @@ export async function POST(request: Request, context: RouteContext) {
       { status: 400 }
     );
   }
+  const isStripeRelatedObjectEvent =
+    providerName === 'stripe' &&
+    Boolean(submission.paymentExternalId?.startsWith('cs_')) &&
+    Boolean(
+      verification.externalId &&
+        (verification.externalId.startsWith('pi_') ||
+          verification.externalId.startsWith('ch_'))
+    ) &&
+    verification.metadata?.submissionId === submission.id &&
+    verification.metadata?.formId === submission.formId;
+
   if (
     submission.paymentExternalId &&
     verification.externalId &&
-    submission.paymentExternalId !== verification.externalId
+    submission.paymentExternalId !== verification.externalId &&
+    !isStripeRelatedObjectEvent
   ) {
     return NextResponse.json(
       { error: 'Webhook external payment id mismatch' },
@@ -329,9 +350,11 @@ export async function POST(request: Request, context: RouteContext) {
       serverOutput: finalOutput,
     });
 
+    const { entitlements } = await getFormWorkspaceEntitlements(form);
     if (
-      targetForm.emailConfig?.ownerNotification?.enabled ||
-      targetForm.emailConfig?.respondentReceipt?.enabled
+      entitlements.emails &&
+      (targetForm.emailConfig?.ownerNotification?.enabled ||
+        targetForm.emailConfig?.respondentReceipt?.enabled)
     ) {
       await dispatchFormEmails({
         form: targetForm,
@@ -355,11 +378,12 @@ export async function POST(request: Request, context: RouteContext) {
     });
   }
 
-  // Refunded or other valid forward status update
+  // Refunded or other valid forward status update (preserve original cs_ session id)
   if (nextStatus !== previousStatus) {
     await updateSubmissionPayment(submission.id, {
       paymentStatus: nextStatus,
-      paymentExternalId: verification.externalId ?? submission.paymentExternalId,
+      paymentExternalId:
+        submission.paymentExternalId ?? verification.externalId,
     });
   }
 

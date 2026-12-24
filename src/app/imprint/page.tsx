@@ -5,6 +5,8 @@ import { JsonLd } from '@/components/marketing/JsonLd';
 import { SiteFooter } from '@/components/marketing/SiteFooter';
 import { SiteHeader } from '@/components/marketing/SiteHeader';
 
+export const dynamic = 'force-dynamic';
+
 export const metadata: Metadata = {
   title: 'Imprint & Contact',
   description:

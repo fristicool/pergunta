@@ -52,12 +52,23 @@ const nextConfig: NextConfig = {
         headers: baseSecurityHeaders,
       },
       {
-        source: '/',
-        headers: [{ key: 'X-Frame-Options', value: 'SAMEORIGIN' }],
+        source: '/((?!f/).*)',
+        headers: [
+          { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+          {
+            key: 'Content-Security-Policy',
+            value: "frame-ancestors 'self'; base-uri 'self'; object-src 'none';",
+          },
+        ],
       },
       {
-        source: '/dashboard',
-        headers: [{ key: 'X-Frame-Options', value: 'SAMEORIGIN' }],
+        source: '/f/:path*',
+        headers: [
+          {
+            key: 'Content-Security-Policy',
+            value: "frame-ancestors *; base-uri 'self'; object-src 'none';",
+          },
+        ],
       },
       {
         source: '/embed.js',
@@ -65,10 +76,6 @@ const nextConfig: NextConfig = {
           { key: 'Access-Control-Allow-Origin', value: '*' },
           { key: 'Cache-Control', value: 'public, max-age=300' },
         ],
-      },
-      {
-        source: '/builder/:path*',
-        headers: [{ key: 'X-Frame-Options', value: 'SAMEORIGIN' }],
       },
     ];
   },

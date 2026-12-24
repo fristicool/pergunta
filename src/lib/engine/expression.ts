@@ -1344,3 +1344,107 @@ export function computeDerivedValues(
 
   return { values: nextValues, errors };
 }
+
+const NON_INPUT_BLOCK_TYPES = new Set<string>([
+  'heading',
+  'paragraph',
+  'divider',
+  'page_break',
+  'section',
+  'callout',
+  'markdown',
+  'image',
+  'embed',
+  'computed',
+  'payment',
+  'hidden',
+]);
+
+/**
+ * Strips any client-supplied values for `computed` block keys and recomputes
+ * all derived values authoritatively on the server.
+ */
+export function prepareServerSubmissionValues(
+  blocks: Block[],
+  rawValues: Record<string, unknown>
+): Record<string, unknown> {
+  const cleaned = safeClone(rawValues ?? {});
+  const stripComputed = (list: Block[]) => {
+    for (const block of list) {
+      if (block.type === 'section' && Array.isArray(block.children)) {
+        stripComputed(block.children);
+        continue;
+      }
+      if (block.type === 'computed' && block.key && !isDangerousKey(block.key)) {
+        delete cleaned[block.key];
+      }
+    }
+  };
+  if (Array.isArray(blocks)) {
+    stripComputed(blocks);
+  }
+  return computeDerivedValues(blocks, cleaned).values;
+}
+
+/**
+ * Validates all visible required input blocks on the server.
+ * Skips display-only, hidden, computed, and payment blocks.
+ */
+export function validateRequiredBlocks(
+  blocks: Block[],
+  values: Record<string, unknown>
+): Record<string, string> {
+  const errors: Record<string, string> = {};
+  if (!Array.isArray(blocks)) return errors;
+
+  const isMissingValue = (block: Block, val: unknown): boolean => {
+    if (val === undefined || val === null) return true;
+    if (block.type === 'checkbox') {
+      return val !== true;
+    }
+    if (block.type === 'multiselect' || block.type === 'repeater') {
+      return !Array.isArray(val) || val.length === 0;
+    }
+    if (
+      block.type === 'number' ||
+      block.type === 'rating' ||
+      block.type === 'scale' ||
+      block.type === 'slider'
+    ) {
+      if (typeof val === 'string' && val.trim() === '') return true;
+      const num = Number(val);
+      return !Number.isFinite(num);
+    }
+    if (block.type === 'file' || block.type === 'signature') {
+      if (typeof val === 'string') return val.trim().length === 0;
+      if (Array.isArray(val)) return val.length === 0;
+      if (typeof val === 'object') return Object.keys(val as object).length === 0;
+      return true;
+    }
+    if (typeof val === 'string') {
+      return val.trim().length === 0;
+    }
+    return false;
+  };
+
+  const walk = (list: Block[]) => {
+    for (const block of list) {
+      if (block.visibleIf && !evaluateVisibility(block.visibleIf, values).visible) {
+        continue;
+      }
+      if (block.type === 'section' && Array.isArray(block.children)) {
+        walk(block.children);
+        continue;
+      }
+      if (NON_INPUT_BLOCK_TYPES.has(block.type) || !block.required || !block.key) {
+        continue;
+      }
+      if (isMissingValue(block, values[block.key])) {
+        errors[block.key] = `${block.label || block.key} is required`;
+      }
+    }
+  };
+
+  walk(blocks);
+  return errors;
+}

@@ -9,9 +9,79 @@ import {
 export const QUICKJS_DEFAULT_MEMORY_LIMIT_BYTES = 32 * 1024 * 1024; // 32 MB
 export const QUICKJS_DEFAULT_MAX_STACK_BYTES = 512 * 1024; // 512 KB
 
+const QUICKJS_MAX_CONCURRENT = Math.max(
+  1,
+  Number(process.env.PERGUNTA_QUICKJS_MAX_CONCURRENCY) || 8
+);
+const QUICKJS_MAX_QUEUE = 32;
+
 const globalForQuickJS = globalThis as typeof globalThis & {
   __perguntaQuickJSModulePromise?: Promise<QuickJSWASMModule>;
+  __perguntaQuickJSSem?: {
+    active: number;
+    waiters: Array<{
+      grant: () => void;
+      cancel: () => void;
+    }>;
+  };
 };
+
+function getQuickJSSemaphore() {
+  if (!globalForQuickJS.__perguntaQuickJSSem) {
+    globalForQuickJS.__perguntaQuickJSSem = { active: 0, waiters: [] };
+  }
+  return globalForQuickJS.__perguntaQuickJSSem;
+}
+
+async function acquireQuickJSSlot(waitMs: number): Promise<() => void> {
+  const sem = getQuickJSSemaphore();
+  const makeRelease = () => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = sem.waiters.shift();
+      if (next) {
+        next.grant();
+      } else {
+        sem.active = Math.max(0, sem.active - 1);
+      }
+    };
+  };
+
+  if (sem.active < QUICKJS_MAX_CONCURRENT) {
+    sem.active += 1;
+    return makeRelease();
+  }
+
+  if (sem.waiters.length >= QUICKJS_MAX_QUEUE) {
+    throw new Error('Server script runtime is busy; please retry shortly');
+  }
+
+  return await new Promise<() => void>((resolve, reject) => {
+    let settled = false;
+    const waiter = {
+      grant: () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(makeRelease());
+      },
+      cancel: () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(new Error('Server script runtime is busy; please retry shortly'));
+      },
+    };
+    const timer = setTimeout(() => {
+      const idx = sem.waiters.indexOf(waiter);
+      if (idx !== -1) sem.waiters.splice(idx, 1);
+      waiter.cancel();
+    }, Math.max(100, Math.min(waitMs, 3000)));
+    sem.waiters.push(waiter);
+  });
+}
 
 export async function getQuickJSModule(): Promise<QuickJSWASMModule> {
   if (!globalForQuickJS.__perguntaQuickJSModulePromise) {
@@ -65,11 +135,23 @@ function formatQuickJSError(dump: unknown): string {
 export async function executeInQuickJS(
   options: QuickJSExecuteOptions
 ): Promise<string> {
-  const mod = await getQuickJSModule();
   const timeoutMs =
     Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
       ? Math.floor(options.timeoutMs)
       : 2000;
+  const releaseSlot = await acquireQuickJSSlot(timeoutMs);
+  try {
+    return await executeInQuickJSInner({ ...options, timeoutMs });
+  } finally {
+    releaseSlot();
+  }
+}
+
+async function executeInQuickJSInner(
+  options: QuickJSExecuteOptions & { timeoutMs: number }
+): Promise<string> {
+  const mod = await getQuickJSModule();
+  const timeoutMs = options.timeoutMs;
   const memoryLimitBytes =
     typeof options.memoryLimitBytes === 'number' && options.memoryLimitBytes > 0
       ? options.memoryLimitBytes

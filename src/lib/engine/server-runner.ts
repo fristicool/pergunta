@@ -2183,9 +2183,20 @@ export interface PaymentSucceededResult {
   error?: string;
 }
 
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  'JPY',
+  'ISK',
+  'KRW',
+  'VND',
+  'CLP',
+  'PYG',
+  'UGX',
+]);
+
 export function computeServerAuthoritativeAmountCents(
   block: Pick<Block, 'amountExpression'>,
-  values: Record<string, unknown>
+  values: Record<string, unknown>,
+  currency = 'EUR'
 ): number | null {
   const expr = block.amountExpression?.trim();
   if (!expr) return null;
@@ -2193,6 +2204,9 @@ export function computeServerAuthoritativeAmountCents(
   if (evaluated.error) return null;
   const num = Number(evaluated.value);
   if (!Number.isFinite(num) || num <= 0) return null;
+  if (ZERO_DECIMAL_CURRENCIES.has(currency.toUpperCase())) {
+    return Math.round(num);
+  }
   return Math.round(num * 100);
 }
 

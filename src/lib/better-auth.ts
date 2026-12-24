@@ -5,9 +5,15 @@ import { genericOAuth } from 'better-auth/plugins/generic-oauth';
 import { ensureInitialized, type AppDatabase } from '@/db';
 import { account, session, user, verification } from '@/db/schema';
 import { isAuth0Configured } from './auth0';
+import {
+  detectConfiguredEmailProvider,
+  sendTransactionalEmail,
+} from './email';
 
 export interface AuthProvidersStatus {
   emailPassword: boolean;
+  signUpDisabled: boolean;
+  passwordResetEnabled: boolean;
   oidc: {
     enabled: boolean;
     name: string;
@@ -60,6 +66,8 @@ export function getAuthProvidersStatus(): AuthProvidersStatus {
   const oidc = getOidcConfig();
   return {
     emailPassword: process.env.AUTH_DISABLE_PASSWORD?.toLowerCase() !== 'true',
+    signUpDisabled: process.env.AUTH_DISABLE_SIGNUP?.toLowerCase() === 'true',
+    passwordResetEnabled: detectConfiguredEmailProvider() !== 'none',
     oidc: {
       enabled: oidc.enabled,
       name: oidc.name,
@@ -160,6 +168,22 @@ function buildBetterAuth(db: AppDatabase) {
       enabled: process.env.AUTH_DISABLE_PASSWORD?.toLowerCase() !== 'true',
       disableSignUp: process.env.AUTH_DISABLE_SIGNUP?.toLowerCase() === 'true',
       minPasswordLength: 8,
+      sendResetPassword: async ({ user: resetUser, url }) => {
+        if (detectConfiguredEmailProvider() === 'none') {
+          console.warn(
+            '[pergunta/auth] Password reset requested, but no email provider is configured.'
+          );
+          return;
+        }
+        await sendTransactionalEmail(
+          {
+            to: resetUser.email,
+            subject: 'Reset your Pergunta password',
+            text: `Hi ${resetUser.name || resetUser.email},\n\nClick the link below to reset your Pergunta password (valid for 1 hour):\n${url}\n\nIf you did not request this, you can safely ignore this email.`,
+          },
+          { singleRecipient: true }
+        );
+      },
     },
     ...(Object.keys(socialProviders).length > 0 ? { socialProviders } : {}),
     plugins,

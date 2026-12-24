@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
-import { deleteSubmission } from '@/db/queries';
+import { deleteSubmission, getSubmissionById } from '@/db/queries';
 import { requireOwnedForm } from '@/lib/auth';
+import {
+  deleteObjectKeys,
+  extractSubmissionR2Keys,
+  isR2Configured,
+} from '@/lib/r2';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,12 +21,22 @@ export async function DELETE(_request: Request, context: RouteContext) {
   }
 
   try {
+    const existing = isR2Configured()
+      ? await getSubmissionById(submissionId)
+      : null;
     const deleted = await deleteSubmission(id, submissionId);
     if (!deleted) {
       return NextResponse.json(
         { error: 'Submission not found' },
         { status: 404 }
       );
+    }
+
+    if (existing && existing.formId === id) {
+      const keys = extractSubmissionR2Keys(id, existing.values);
+      if (keys.length > 0) {
+        await deleteObjectKeys(keys);
+      }
     }
 
     return NextResponse.json({ deleted: true }, { status: 200 });

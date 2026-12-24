@@ -11,6 +11,10 @@ import type {
   SelectOption,
 } from '@/lib/types';
 import {
+  canUseSandboxedIframe,
+  executeClientInSandboxedIframe,
+} from './client-sandbox-iframe';
+import {
   FORBIDDEN_CLIENT_GLOBALS,
   detectUnsafePattern,
   formatError,
@@ -684,6 +688,40 @@ export async function runClientHookAsync(
     };
   }
 
+  // Execute in an opaque-origin sandboxed iframe in browser contexts
+  if (canUseSandboxedIframe()) {
+    const sandboxed = await executeClientInSandboxedIframe({
+      mode: 'hook',
+      code: script,
+      hookName,
+      timeoutMs,
+      values: state.currentValues,
+      errors: state.currentErrors,
+      optionsOverrides: state.currentOptionsOverrides,
+      fieldOverrides: state.currentFieldOverrides,
+      fieldKey: ctx.fieldKey,
+      fieldValue: ctx.fieldValue,
+      fromStep: ctx.fromStep,
+      toStep: ctx.toStep,
+      callAction: ctx.callAction,
+      onProgress: ctx.onProgress,
+    });
+    state.markSettled();
+    return {
+      values: sandboxed.values,
+      errors: sandboxed.errors,
+      optionsOverrides: sandboxed.optionsOverrides,
+      fieldOverrides: sandboxed.fieldOverrides,
+      toasts: sandboxed.toasts,
+      uiCommands: sandboxed.uiCommands,
+      logs: sandboxed.logs,
+      actionCalls: sandboxed.actionCalls,
+      durationMs: sandboxed.durationMs,
+      blocked: sandboxed.blocked,
+      ...(sandboxed.error ? { error: sandboxed.error } : {}),
+    };
+  }
+
   const pendingSleepTimers = new Set<ReturnType<typeof setTimeout>>();
 
   const safeSleep = (ms: unknown): Promise<void> => {
@@ -839,6 +877,35 @@ export async function runReplExpressionAsync(
       logs: state.logs,
       durationMs,
       error: unsafeReason,
+    };
+  }
+
+  // Execute in an opaque-origin sandboxed iframe in browser contexts
+  if (canUseSandboxedIframe()) {
+    const sandboxed = await executeClientInSandboxedIframe({
+      mode: 'repl',
+      code: trimmed,
+      timeoutMs,
+      values: state.currentValues,
+      errors: state.currentErrors,
+      optionsOverrides: state.currentOptionsOverrides,
+      fieldOverrides: state.currentFieldOverrides,
+      callAction: ctx.callAction,
+      onProgress: ctx.onProgress,
+    });
+    state.markSettled();
+    return {
+      result: sandboxed.result,
+      values: sandboxed.values,
+      errors: sandboxed.errors,
+      optionsOverrides: sandboxed.optionsOverrides,
+      fieldOverrides: sandboxed.fieldOverrides,
+      toasts: sandboxed.toasts,
+      uiCommands: sandboxed.uiCommands,
+      actionCalls: sandboxed.actionCalls,
+      logs: sandboxed.logs,
+      durationMs: sandboxed.durationMs,
+      ...(sandboxed.error ? { error: sandboxed.error } : {}),
     };
   }
 

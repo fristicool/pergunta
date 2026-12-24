@@ -232,6 +232,7 @@ export const workspaceMembers = pgTable(
     userId: text('user_id'),
     email: text('email').notNull(),
     role: text('role').notNull().default('editor'),
+    inviteToken: text('invite_token'),
     createdAt: text('created_at').notNull(),
   },
   (table) => [
@@ -244,6 +245,11 @@ export const workspaceMembers = pgTable(
     ),
   ]
 );
+
+export const processedStripeEvents = pgTable('processed_stripe_events', {
+  eventId: text('event_id').primaryKey(),
+  createdAt: text('created_at').notNull(),
+});
 
 export type FormRow = typeof forms.$inferSelect;
 export type NewFormRow = typeof forms.$inferInsert;

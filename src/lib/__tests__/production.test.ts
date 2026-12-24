@@ -66,37 +66,64 @@ describe('Production security & storage helpers', () => {
     expect(() => decryptString(enc1)).toThrow();
   });
 
-  it('enforces sliding-window rate limits and extracts Cloudflare / proxy client IPs', async () => {
-    const cfReq = new Request('http://localhost/api/test', {
-      headers: {
-        'cf-connecting-ip': '203.0.113.42',
-        'x-forwarded-for': '10.0.0.1',
-      },
-    });
-    expect(extractClientIp(cfReq)).toBe('203.0.113.42');
+  it('enforces sliding-window rate limits and extracts Cloudflare / proxy client IPs (CF opt-in)', async () => {
+    const prevTrustCf = process.env.TRUST_CLOUDFLARE_IP;
+    try {
+      const cfReq = new Request('http://localhost/api/test', {
+        headers: {
+          'cf-connecting-ip': '203.0.113.42',
+          'x-forwarded-for': '198.51.100.99, 10.0.0.1',
+        },
+      });
+      // Default: ignore spoofable cf-connecting-ip
+      delete process.env.TRUST_CLOUDFLARE_IP;
+      expect(extractClientIp(cfReq)).toBe('198.51.100.99');
 
-    const xffReq = new Request('http://localhost/api/test', {
-      headers: { 'x-forwarded-for': '198.51.100.7, 10.0.0.2' },
-    });
-    expect(extractClientIp(xffReq)).toBe('198.51.100.7');
+      // Opt-in: trust cf-connecting-ip when behind Cloudflare
+      process.env.TRUST_CLOUDFLARE_IP = 'true';
+      expect(extractClientIp(cfReq)).toBe('203.0.113.42');
 
-    const opts = { limit: 2, windowMs: 60_000, forceInTest: true };
-    const r1 = checkRateLimit(cfReq, 'test-bucket', opts);
-    const r2 = checkRateLimit(cfReq, 'test-bucket', opts);
-    const r3 = checkRateLimit(cfReq, 'test-bucket', opts);
-    const otherIp = checkRateLimit(xffReq, 'test-bucket', opts);
+      const xffReq = new Request('http://localhost/api/test', {
+        headers: { 'x-forwarded-for': '198.51.100.7, 10.0.0.2' },
+      });
+      expect(extractClientIp(xffReq)).toBe('198.51.100.7');
 
-    expect(r1.allowed).toBe(true);
-    expect(r1.remaining).toBe(1);
-    expect(r2.allowed).toBe(true);
-    expect(r2.remaining).toBe(0);
-    expect(r3.allowed).toBe(false);
-    expect(otherIp.allowed).toBe(true);
+      const opts = { limit: 2, windowMs: 60_000, forceInTest: true };
+      const r1 = checkRateLimit(cfReq, 'test-bucket', opts);
+      const r2 = checkRateLimit(cfReq, 'test-bucket', opts);
+      const r3 = checkRateLimit(cfReq, 'test-bucket', opts);
+      const otherIp = checkRateLimit(xffReq, 'test-bucket', opts);
 
-    const res429 = rateLimitResponse(r3);
-    expect(res429.status).toBe(429);
-    expect(Number(res429.headers.get('Retry-After'))).toBeGreaterThanOrEqual(1);
-    expect(res429.headers.get('X-RateLimit-Remaining')).toBe('0');
+      expect(r1.allowed).toBe(true);
+      expect(r1.remaining).toBe(1);
+      expect(r2.allowed).toBe(true);
+      expect(r2.remaining).toBe(0);
+      expect(r3.allowed).toBe(false);
+      expect(otherIp.allowed).toBe(true);
+
+      const res429 = rateLimitResponse(r3);
+      expect(res429.status).toBe(429);
+      expect(Number(res429.headers.get('Retry-After'))).toBeGreaterThanOrEqual(1);
+      expect(res429.headers.get('X-RateLimit-Remaining')).toBe('0');
+    } finally {
+      if (prevTrustCf === undefined) delete process.env.TRUST_CLOUDFLARE_IP;
+      else process.env.TRUST_CLOUDFLARE_IP = prevTrustCf;
+    }
+  });
+
+  it('fails fast in production when PERGUNTA_ENCRYPTION_KEY is missing', () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevPhase = process.env.NEXT_PHASE;
+    try {
+      delete process.env.PERGUNTA_ENCRYPTION_KEY;
+      delete process.env.NEXT_PHASE;
+      (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+      expect(() => encryptString('secret-value')).toThrow(/PERGUNTA_ENCRYPTION_KEY/);
+    } finally {
+      (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
+      if (prevPhase === undefined) delete process.env.NEXT_PHASE;
+      else process.env.NEXT_PHASE = prevPhase;
+    }
   });
 
   it('sanitizes R2 filenames/keys and validates upload constraints', () => {

@@ -4,9 +4,11 @@ import { getUserWorkspaceRole, getWorkspaceById } from '@/db/queries';
 import { requireApiUser } from '@/lib/auth';
 import {
   createBillingCheckoutSession,
+  createBillingPortalSession,
   getMissingBillingEnvVars,
   isBillingConfigured,
   resolveAppBaseUrl,
+  resolveEffectivePlan,
 } from '@/lib/billing';
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
 import { canRolePerform } from '@/lib/rbac';
@@ -74,6 +76,39 @@ export async function POST(request: Request, context: RouteContext) {
   const baseUrl = resolveAppBaseUrl(request);
   const successUrl = `${baseUrl}/dashboard?view=billing&billing=success&workspace=${encodeURIComponent(workspace.id)}`;
   const cancelUrl = `${baseUrl}/dashboard?view=billing&billing=canceled&workspace=${encodeURIComponent(workspace.id)}`;
+  const returnUrl = `${baseUrl}/dashboard?view=billing&workspace=${encodeURIComponent(workspace.id)}`;
+
+  // Route existing active subscribers to the Billing Portal instead of creating a duplicate subscription
+  const activeEffectivePlan = resolveEffectivePlan(
+    {
+      plan: workspace.plan,
+      subscriptionStatus: workspace.subscriptionStatus,
+    },
+    { multiTenant: true }
+  );
+  if (
+    workspace.stripeSubscriptionId &&
+    workspace.stripeCustomerId &&
+    activeEffectivePlan !== 'free'
+  ) {
+    try {
+      const portal = await createBillingPortalSession({
+        customerId: workspace.stripeCustomerId,
+        returnUrl,
+      });
+      return NextResponse.json(
+        { url: portal.url, portal: true },
+        { status: 200 }
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Failed to open Stripe Billing Portal';
+      console.error('[pergunta/billing/checkout] portal redirect failed:', message);
+      return NextResponse.json({ error: message }, { status: 502 });
+    }
+  }
 
   try {
     const session = await createBillingCheckoutSession({

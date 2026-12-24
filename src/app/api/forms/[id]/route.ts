@@ -9,6 +9,12 @@ import {
 } from '@/db/queries';
 import { requireOwnedForm } from '@/lib/auth';
 import { planFeatureBlockedResponse } from '@/lib/billing';
+import {
+  deleteObjectKeys,
+  extractFormAssetR2Keys,
+  extractSubmissionR2Keys,
+  isR2Configured,
+} from '@/lib/r2';
 import { canRolePerform, stripSecretsForRole } from '@/lib/rbac';
 import { formUpdateSchema } from '@/lib/types';
 import {
@@ -174,9 +180,25 @@ export async function DELETE(_request: Request, context: RouteContext) {
   }
 
   try {
+    let r2KeysToDelete: string[] = [];
+    if (isR2Configured()) {
+      const subs = await listSubmissionsByFormId(id, 5000);
+      r2KeysToDelete = [
+        ...extractFormAssetR2Keys(id, {
+          cover: ownership.form.theme?.cover,
+          blocks: ownership.form.blocks,
+        }),
+        ...subs.flatMap((s) => extractSubmissionR2Keys(id, s.values)),
+      ];
+    }
+
     const deleted = await deleteForm(id);
     if (!deleted) {
       return NextResponse.json({ error: 'Form not found' }, { status: 404 });
+    }
+
+    if (r2KeysToDelete.length > 0) {
+      await deleteObjectKeys(r2KeysToDelete);
     }
 
     return NextResponse.json({ deleted: true }, { status: 200 });

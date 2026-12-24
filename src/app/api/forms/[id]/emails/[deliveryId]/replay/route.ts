@@ -4,8 +4,10 @@ import {
   getEffectiveFormSecrets,
   getEmailDeliveryById,
   getFormById,
+  getFormWorkspaceEntitlements,
 } from '@/db/queries';
 import { requireOwnedForm } from '@/lib/auth';
+import { planFeatureBlockedResponse } from '@/lib/billing';
 import { sendTransactionalEmail } from '@/lib/email';
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
 
@@ -29,6 +31,15 @@ export async function POST(request: Request, context: RouteContext) {
     return ownership.response;
   }
   const rawForm = (await getFormById(ownership.form.id)) ?? ownership.form;
+  const { entitlements } = await getFormWorkspaceEntitlements(rawForm);
+  if (entitlements.multiTenant && !entitlements.emails) {
+    return planFeatureBlockedResponse({
+      message:
+        'Transactional email notifications and replays require Pergunta Cloud Pro or Team.',
+      currentPlan: entitlements.effectivePlan,
+      requiredPlan: 'pro',
+    });
+  }
   const effectiveSecrets = await getEffectiveFormSecrets(rawForm);
 
   const original = await getEmailDeliveryById(rawForm.id, deliveryId);

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Loader2, Plus, Trash2, UserPlus, Users } from 'lucide-react';
+import { AlertTriangle, Check, Copy, Loader2, Plus, Trash2, UserPlus, Users } from 'lucide-react';
 import type {
   WorkspaceMemberRecord,
   WorkspaceRecord,
@@ -32,7 +32,20 @@ export function TeamPanel({
   const [hostEmailConfigured, setHostEmailConfigured] = useState(true);
   const [multiTenant, setMultiTenant] = useState(false);
   const [teamRbacEnabled, setTeamRbacEnabled] = useState(true);
+  const [copiedInviteId, setCopiedInviteId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const handleCopyInviteLink = async (member: WorkspaceMemberRecord) => {
+    if (!member.inviteToken || typeof window === 'undefined') return;
+    const url = `${window.location.origin}/dashboard?invite=${encodeURIComponent(member.inviteToken)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedInviteId(member.id);
+      setTimeout(() => setCopiedInviteId(null), 2000);
+    } catch {
+      setError(`Copy this invite link manually: ${url}`);
+    }
+  };
 
   const activeWorkspace =
     workspaces.find((w) => w.id === selectedId) ?? workspaces[0] ?? null;
@@ -211,14 +224,10 @@ export function TeamPanel({
         <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12.5px] text-amber-900">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
-            <strong>Launch notice:</strong> No SMTP/Resend provider is
-            configured. Invites match teammates directly by email when they sign
-            in — no invite email is sent. For public multi-tenant launches,
-            configure email delivery or set{' '}
-            <code className="font-mono text-[11.5px]">
-              AUTH_DISABLE_SIGNUP=true
-            </code>{' '}
-            to prevent unauthorized sign-ups from claiming pending invites.
+            <strong>Manual invite links:</strong> No SMTP/Resend provider is
+            configured, so invite emails are not sent automatically. Share the
+            signed <strong>Copy invite link</strong> for any pending member, or
+            verify their email address before they join.
           </div>
         </div>
       )}
@@ -385,16 +394,37 @@ export function TeamPanel({
                       )}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      {isAdmin && !isOwner && (
-                        <button
-                          type="button"
-                          onClick={() => void handleRemove(m.id)}
-                          aria-label={`Remove ${m.email}`}
-                          className="rounded p-1 text-[#9B9A97] hover:bg-red-50 hover:text-red-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
+                      <div className="inline-flex items-center gap-1.5">
+                        {isAdmin && !m.userId && m.inviteToken && (
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyInviteLink(m)}
+                            className="inline-flex items-center gap-1 rounded border border-[#EBE9E4] bg-[#FAF9F7] px-2 py-1 text-[11.5px] font-medium text-[#37352F] hover:bg-[#EFEFEE]"
+                          >
+                            {copiedInviteId === m.id ? (
+                              <>
+                                <Check className="h-3 w-3 text-emerald-600" />
+                                Copied
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                Copy invite link
+                              </>
+                            )}
+                          </button>
+                        )}
+                        {isAdmin && !isOwner && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRemove(m.id)}
+                            aria-label={`Remove ${m.email}`}
+                            className="rounded p-1 text-[#9B9A97] hover:bg-red-50 hover:text-red-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );

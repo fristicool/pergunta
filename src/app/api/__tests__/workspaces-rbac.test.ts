@@ -9,6 +9,7 @@ import {
 } from '@/app/api/forms/[id]/route';
 import { GET as listFormsRoute, POST as createFormRoute } from '@/app/api/forms/route';
 import { POST as inviteMemberRoute } from '@/app/api/workspaces/[id]/members/route';
+import { POST as acceptInviteRoute } from '@/app/api/workspaces/invites/accept/route';
 import {
   GET as listWorkspacesRoute,
   POST as createWorkspaceRoute,
@@ -48,11 +49,13 @@ describe('Team Workspaces & Ops/Dev RBAC', () => {
       sub: 'rbac-editor-1',
       name: 'Editor Eva',
       email: 'eva@team.eu',
+      emailVerified: true,
     };
     const devUser = {
       sub: 'rbac-dev-1',
       name: 'Dev Dan',
       email: 'dan@team.eu',
+      emailVerified: true,
     };
     const outsiderUser = {
       sub: 'rbac-outsider-1',
@@ -209,7 +212,7 @@ describe('Team Workspaces & Ops/Dev RBAC', () => {
     expect(devInvite.status).toBe(403);
   });
 
-  it('matches and claims email invites directly even when emailVerified is false', async () => {
+  it('blocks unverified invite hijacking, allows verified auto-claim, and accepts invites via signed token', async () => {
     const owner = {
       sub: 'direct-owner-1',
       name: 'Owner',
@@ -219,7 +222,7 @@ describe('Team Workspaces & Ops/Dev RBAC', () => {
     const existingUserId = `direct-existing-${Date.now()}`;
     const existingMixedEmail = `Existing.User.${Date.now()}@Direct.EU`;
     const pendingEmail = `pending.user.${Date.now()}@direct.eu`;
-    const pendingUserId = `direct-pending-${Date.now()}`;
+    const pendingVerifiedEmail = `verified.user.${Date.now()}@direct.eu`;
     const db = await ensureSeeded();
 
     try {
@@ -249,7 +252,7 @@ describe('Team Workspaces & Ops/Dev RBAC', () => {
       const { form } = await formRes.json();
       createdFormIds.push(form.id);
 
-      // 1. Existing unverified account is matched case-insensitively and bound immediately
+      // 1. Existing account is matched case-insensitively and bound immediately by admin
       const invExisting = await inviteMemberRoute(
         jsonReq(
           `http://localhost/api/workspaces/${workspace.id}/members`,
@@ -265,7 +268,7 @@ describe('Team Workspaces & Ops/Dev RBAC', () => {
       const invExistingJson = await invExisting.json();
       expect(invExistingJson.member.userId).toBe(existingUserId);
 
-      // 2. Pending invite for an account that doesn't exist yet is claimed on access
+      // 2. Pending invite gets a signed inviteToken and cannot be hijacked by an unverified account
       const invPending = await inviteMemberRoute(
         jsonReq(
           `http://localhost/api/workspaces/${workspace.id}/members`,
@@ -280,36 +283,89 @@ describe('Team Workspaces & Ops/Dev RBAC', () => {
       expect(invPending.status).toBe(201);
       const invPendingJson = await invPending.json();
       expect(invPendingJson.member.userId).toBeNull();
+      expect(invPendingJson.member.inviteToken).toBeTruthy();
+      expect(invPendingJson.inviteUrl).toContain(invPendingJson.member.inviteToken);
 
       setTestAuthSession({
-        sub: pendingUserId,
-        name: 'Pending User',
+        sub: `attacker-${Date.now()}`,
+        name: 'Unverified Attacker',
         email: pendingEmail,
         emailVerified: false,
       });
 
-      const wsListRes = await listWorkspacesRoute();
-      expect(wsListRes.status).toBe(200);
-      const wsListJson = await wsListRes.json();
+      const unverifiedWs = await (await listWorkspacesRoute()).json();
       expect(
-        wsListJson.workspaces.some(
+        unverifiedWs.workspaces.some((w: { id: string }) => w.id === workspace.id)
+      ).toBe(false);
+      const unverifiedFormGet = await getFormRoute(
+        new Request(`http://localhost/api/forms/${form.id}`),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(unverifiedFormGet.status).toBe(403);
+
+      // 3. Wrong-email user with the token is rejected (403)
+      setTestAuthSession({
+        sub: `wrong-email-${Date.now()}`,
+        name: 'Wrong Email',
+        email: 'someone-else@direct.eu',
+        emailVerified: false,
+      });
+      const wrongEmailAccept = await acceptInviteRoute(
+        jsonReq('http://localhost/api/workspaces/invites/accept', 'POST', {
+          token: invPendingJson.member.inviteToken,
+        })
+      );
+      expect(wrongEmailAccept.status).toBe(403);
+
+      // 4. Matching user WITH the inviteToken claims membership
+      setTestAuthSession({
+        sub: `invited-${Date.now()}`,
+        name: 'Invited User',
+        email: pendingEmail,
+        emailVerified: false,
+      });
+      const acceptRes = await acceptInviteRoute(
+        jsonReq('http://localhost/api/workspaces/invites/accept', 'POST', {
+          token: invPendingJson.member.inviteToken,
+        })
+      );
+      expect(acceptRes.status).toBe(200);
+      expect((await acceptRes.json()).workspaceId).toBe(workspace.id);
+
+      const claimedFormGet = await getFormRoute(
+        new Request(`http://localhost/api/forms/${form.id}`),
+        { params: Promise.resolve({ id: form.id }) }
+      );
+      expect(claimedFormGet.status).toBe(200);
+
+      // 5. Verified email user auto-claims pending invite
+      setTestAuthSession(owner);
+      const invVerified = await inviteMemberRoute(
+        jsonReq(
+          `http://localhost/api/workspaces/${workspace.id}/members`,
+          'POST',
+          {
+            email: pendingVerifiedEmail,
+            role: 'editor',
+          }
+        ),
+        { params: Promise.resolve({ id: workspace.id }) }
+      );
+      expect(invVerified.status).toBe(201);
+
+      setTestAuthSession({
+        sub: `verified-user-${Date.now()}`,
+        name: 'Verified User',
+        email: pendingVerifiedEmail,
+        emailVerified: true,
+      });
+      const verifiedWs = await (await listWorkspacesRoute()).json();
+      expect(
+        verifiedWs.workspaces.some(
           (w: { id: string; role: string }) =>
             w.id === workspace.id && w.role === 'editor'
         )
       ).toBe(true);
-
-      const formsListRes = await listFormsRoute();
-      expect(formsListRes.status).toBe(200);
-      const formsListJson = await formsListRes.json();
-      expect(
-        formsListJson.forms.some((f: { id: string }) => f.id === form.id)
-      ).toBe(true);
-
-      const pendingGetForm = await getFormRoute(
-        new Request(`http://localhost/api/forms/${form.id}`),
-        { params: Promise.resolve({ id: form.id }) }
-      );
-      expect(pendingGetForm.status).toBe(200);
     } finally {
       await db.delete(authUsers).where(eq(authUsers.id, existingUserId));
     }

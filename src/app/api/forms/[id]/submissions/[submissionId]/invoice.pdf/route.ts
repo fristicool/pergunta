@@ -1,6 +1,12 @@
 import { NextResponse } from 'next/server';
-import { getFormById, getSubmissionById } from '@/db/queries';
+import {
+  getEffectiveFormSecrets,
+  getFormById,
+  getSubmissionById,
+  getWorkspaceById,
+} from '@/db/queries';
 import { requireOwnedForm } from '@/lib/auth';
+import { isMultiTenantMode } from '@/lib/payments';
 import {
   generateSubmissionInvoicePdf,
   verifyInvoiceDownloadToken,
@@ -42,9 +48,25 @@ export async function GET(request: Request, context: RouteContext) {
     return NextResponse.json({ error: 'Submission not found' }, { status: 404 });
   }
 
+  const [effectiveSecrets, workspace] = await Promise.all([
+    getEffectiveFormSecrets(form),
+    form.workspaceId ? getWorkspaceById(form.workspaceId) : Promise.resolve(null),
+  ]);
+  const sellerName =
+    effectiveSecrets.SELLER_NAME?.trim() ||
+    workspace?.name ||
+    (!isMultiTenantMode() ? process.env.OPERATOR_LEGAL_NAME?.trim() : '') ||
+    'Pergunta';
+  const sellerVat =
+    effectiveSecrets.SELLER_VAT_ID?.trim() ||
+    (!isMultiTenantMode() ? process.env.OPERATOR_VAT_ID?.trim() : '') ||
+    undefined;
+
   const { buffer, filename } = await generateSubmissionInvoicePdf({
     form,
     submission,
+    sellerName,
+    sellerVat,
   });
 
   return new NextResponse(new Uint8Array(buffer), {

@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 import {
   getFormBySlug,
@@ -9,6 +10,7 @@ import {
   toPublicForm,
 } from '@/db/queries';
 import { getCurrentUser } from '@/lib/auth';
+import { checkRateLimit } from '@/lib/rate-limit';
 import { canRolePerform } from '@/lib/rbac';
 import { SHOWCASE_PUBLIC_SLUGS } from '@/lib/site';
 import {
@@ -95,24 +97,53 @@ export default async function LiveFormPage({
   // Serve published snapshot in production when available (draft isolated for staging/preview)
   const form = resolveRuntimeForm(rawForm, { allowDraft: useDraft });
 
-  // Execute server-side onBeforeLoad hook BEFORE rendering (with real KV & server secrets)
-  const rawBeforeLoad = await runBeforeLoadAsync(
-    form.serverScript,
-    {
-      formMeta: {
-        id: form.id,
-        slug: form.slug,
-        title: form.title,
-        description: form.description,
-      },
-      urlParams: resolvedSearchParams,
-      scriptConfig: form.scriptConfig,
-      user,
-    },
-    {
-      kvStore: createKvAdapter(form.id, { dryRun: false }),
+  // Execute server-side onBeforeLoad hook BEFORE rendering (with rate limit, real KV & server secrets)
+  const hasBeforeLoad = /\bonBeforeLoad\b/.test(form.serverScript || '');
+  let rawBeforeLoad: Awaited<ReturnType<typeof runBeforeLoadAsync>>;
+  if (hasBeforeLoad) {
+    const reqHeaders = await headers();
+    const syntheticReq = new Request(`http://localhost/f/${encodeURIComponent(form.slug)}`, {
+      headers: reqHeaders,
+    });
+    const rate = checkRateLimit(syntheticReq, `before-load:${form.id}`, {
+      limit: 60,
+      windowMs: 60_000,
+    });
+    if (!rate.allowed) {
+      rawBeforeLoad = {
+        ok: false,
+        logs: [],
+        outboundRequests: [],
+        durationMs: 0,
+        error: 'Rate limit exceeded',
+      };
+    } else {
+      rawBeforeLoad = await runBeforeLoadAsync(
+        form.serverScript,
+        {
+          formMeta: {
+            id: form.id,
+            slug: form.slug,
+            title: form.title,
+            description: form.description,
+          },
+          urlParams: resolvedSearchParams,
+          scriptConfig: form.scriptConfig,
+          user,
+        },
+        {
+          kvStore: createKvAdapter(form.id, { dryRun: false }),
+        }
+      );
     }
-  );
+  } else {
+    rawBeforeLoad = {
+      ok: true,
+      logs: [],
+      outboundRequests: [],
+      durationMs: 0,
+    };
+  }
 
   // Strip debug telemetry from public SSR bootstrap unless caller can edit scripts
   const beforeLoadResult = canInspectScripts

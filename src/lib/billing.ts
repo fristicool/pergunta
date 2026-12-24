@@ -371,8 +371,16 @@ export interface StripeBillingEventObject {
   subscription?: string | { id?: string };
   client_reference_id?: string;
   status?: string;
+  payment_status?: string;
   current_period_end?: number;
   metadata?: Record<string, string>;
+  lines?: {
+    data?: Array<{
+      period?: {
+        end?: number;
+      };
+    }>;
+  };
   items?: {
     data?: Array<{
       price?: {

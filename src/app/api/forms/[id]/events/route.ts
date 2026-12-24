@@ -31,7 +31,7 @@ export async function POST(request: Request, context: RouteContext) {
     return rateLimitResponse(rate);
   }
 
-  const parsed = await parseJsonBody(request);
+  const parsed = await parseJsonBody(request, { maxBytes: 64 * 1024 });
   if (!parsed.ok) {
     return NextResponse.json(
       { error: parsed.error },

@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import {
+  acceptWorkspaceInviteByToken,
   ensurePersonalWorkspace,
   ensureUserHasStarterForm,
   listFormsWithCounts,
@@ -26,13 +27,14 @@ interface DashboardPageProps {
     workspace?: string;
     billing?: string;
     plan?: string;
+    invite?: string;
   }>;
 }
 
 export default async function DashboardPage({
   searchParams,
 }: DashboardPageProps) {
-  const [{ view, workspace, billing, plan }, user] = await Promise.all([
+  const [{ view, workspace, billing, plan, invite }, user] = await Promise.all([
     searchParams,
     getCurrentUser(),
   ]);
@@ -43,8 +45,13 @@ export default async function DashboardPage({
       <AuthLanding
         auth0Configured={providers.auth0}
         providers={providers}
+        inviteToken={invite}
       />
     );
+  }
+
+  if (invite && invite.trim().length >= 16) {
+    await acceptWorkspaceInviteByToken(invite, user);
   }
 
   await ensureUserHasStarterForm(user.sub);

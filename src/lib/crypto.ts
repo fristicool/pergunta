@@ -41,6 +41,11 @@ function warnMissingEncryptionKeyOnce(): void {
 
 export function encryptString(plaintext: string): string {
   if (!isEncryptionConfigured()) {
+    if (process.env.NODE_ENV === 'production' && !isBuildPhase()) {
+      throw new Error(
+        'PERGUNTA_ENCRYPTION_KEY must be configured in production to encrypt secrets.'
+      );
+    }
     warnMissingEncryptionKeyOnce();
     return plaintext;
   }

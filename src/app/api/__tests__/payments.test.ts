@@ -378,6 +378,91 @@ describe('Native Payment Block (Mollie & Stripe)', () => {
       confirmed: true,
       amountCents: 4900,
     });
+
+    // Refund webhook (ch_...) reconciles paid Checkout Session (cs_...) and preserves cs_ external ID
+    const refundBody = JSON.stringify({
+      type: 'charge.refunded',
+      data: {
+        object: {
+          id: 'ch_test_001',
+          amount: 4900,
+          currency: 'eur',
+          metadata: { formId: form.id, submissionId: submission.id },
+        },
+      },
+    });
+    const refundSig = signStripeWebhookPayload(refundBody, whSecret);
+    const refundWh = await paymentWebhookRoute(
+      new Request('https://pergunta.eu/api/payments/webhook/stripe', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Stripe-Signature': refundSig,
+        },
+        body: refundBody,
+      }),
+      { params: Promise.resolve({ provider: 'stripe' }) }
+    );
+    expect(refundWh.status).toBe(200);
+    const refundedSub = await getSubmissionById(submission.id);
+    expect(refundedSub?.paymentStatus).toBe('refunded');
+    expect(refundedSub?.paymentExternalId).toBe('cs_test_001');
+  });
+
+  it('recomputes computed blocks server-side so tampering amountExpression target fails', async () => {
+    const form = await createForm({
+      title: 'Computed Total Tamper Check',
+      description: '',
+      blocks: [
+        { id: 'qty', key: 'qty', type: 'number', label: 'Quantity', required: true },
+        {
+          id: 'total',
+          key: 'total',
+          type: 'computed',
+          label: 'Total',
+          expression: 'Number(values.qty || 1) * 50',
+        },
+        {
+          id: 'pay',
+          key: 'payment',
+          type: 'payment',
+          label: 'Pay',
+          paymentProvider: 'mollie',
+          currency: 'EUR',
+          amountExpression: 'values.total',
+        },
+      ],
+      clientScript: '',
+      serverScript: '',
+      scriptConfig: {
+        allowedDomains: [],
+        secrets: { MOLLIE_API_KEY: 'test_mollie_computed_key' },
+      },
+    });
+    createdFormIds.push(form.id);
+
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          id: 'tr_comp_001',
+          status: 'open',
+          _links: { checkout: { href: 'https://www.mollie.com/checkout/comp' } },
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } }
+      )
+    ) as typeof fetch;
+
+    const res = await checkoutRoute(
+      jsonReq(`https://pergunta.eu/api/forms/${form.id}/checkout`, {
+        values: { qty: 3, total: 0.01 },
+      }),
+      { params: Promise.resolve({ id: form.id }) }
+    );
+    expect(res.status).toBe(201);
+    const data = await res.json();
+    // 3 * 50 EUR = 15000 cents, NOT client-tampered 0.01 EUR (1 cent)
+    expect(data.submission.paymentAmountCents).toBe(15000);
+    expect(data.submission.values.total).toBe(150);
   });
 
   it('blocks global payment env fallback when PERGUNTA_MULTI_TENANT=true', () => {

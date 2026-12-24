@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import {
+  claimStripeEventProcessed,
   getWorkspaceById,
   getWorkspaceByStripeCustomerId,
   getWorkspaceByStripeSubscriptionId,
@@ -14,6 +15,7 @@ import {
   type StripeBillingEventObject,
 } from '@/lib/billing';
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
+import { readRawBodyCapped } from '../../../_lib';
 
 export const dynamic = 'force-dynamic';
 
@@ -51,7 +53,14 @@ export async function POST(request: Request) {
     return rateLimitResponse(rate);
   }
 
-  const rawBody = await request.text();
+  const bodyResult = await readRawBodyCapped(request, 1024 * 1024);
+  if (!bodyResult.ok) {
+    return NextResponse.json(
+      { error: bodyResult.error },
+      { status: bodyResult.status }
+    );
+  }
+  const rawBody = bodyResult.text;
   const signatureHeader = request.headers.get('stripe-signature') ?? '';
 
   const verified = verifyStripeBillingWebhook({ rawBody, signatureHeader });
@@ -63,6 +72,16 @@ export async function POST(request: Request) {
   const obj = event.data?.object;
   if (!obj) {
     return NextResponse.json({ received: true }, { status: 200 });
+  }
+
+  if (event.id?.trim()) {
+    const claimed = await claimStripeEventProcessed(event.id);
+    if (!claimed) {
+      return NextResponse.json(
+        { received: true, duplicate: true },
+        { status: 200 }
+      );
+    }
   }
 
   const workspace = await resolveTargetWorkspace(obj);
@@ -86,9 +105,11 @@ export async function POST(request: Request) {
       const plan =
         rawPlan === 'pro' || rawPlan === 'team' ? rawPlan : workspace.plan;
       const subscriptionId = extractStripeId(obj.subscription);
+      const nextStatus =
+        obj.payment_status === 'unpaid' ? 'incomplete' : 'active';
       await updateWorkspaceBilling(workspace.id, {
         plan: normalizeWorkspacePlan(plan),
-        subscriptionStatus: 'active',
+        subscriptionStatus: nextStatus,
         ...(customerId ? { stripeCustomerId: customerId } : {}),
         ...(subscriptionId ? { stripeSubscriptionId: subscriptionId } : {}),
       });
@@ -132,6 +153,14 @@ export async function POST(request: Request) {
     }
 
     case 'invoice.payment_failed': {
+      const invoiceSubId = extractStripeId(obj.subscription);
+      if (
+        workspace.stripeSubscriptionId &&
+        invoiceSubId &&
+        invoiceSubId !== workspace.stripeSubscriptionId
+      ) {
+        break;
+      }
       await updateWorkspaceBilling(workspace.id, {
         subscriptionStatus: 'past_due',
         ...(customerId ? { stripeCustomerId: customerId } : {}),
@@ -140,10 +169,23 @@ export async function POST(request: Request) {
     }
 
     case 'invoice.paid': {
+      const invoiceSubId = extractStripeId(obj.subscription);
+      if (
+        workspace.stripeSubscriptionId &&
+        invoiceSubId &&
+        invoiceSubId !== workspace.stripeSubscriptionId
+      ) {
+        break;
+      }
+      const invoicePeriodEndEpoch =
+        obj.lines?.data?.[0]?.period?.end ?? obj.current_period_end ?? null;
+      const invoicePeriodEndIso = epochToIsoString(invoicePeriodEndEpoch);
       await updateWorkspaceBilling(workspace.id, {
         subscriptionStatus: 'active',
         ...(customerId ? { stripeCustomerId: customerId } : {}),
-        ...(periodEndIso ? { billingCurrentPeriodEnd: periodEndIso } : {}),
+        ...(invoicePeriodEndIso
+          ? { billingCurrentPeriodEnd: invoicePeriodEndIso }
+          : {}),
       });
       break;
     }

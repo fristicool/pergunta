@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { buildClientSandboxSrcdoc } from '@/lib/engine/client-sandbox-iframe';
 import { evaluateExpression } from '@/lib/engine/expression';
 import {
   isPrivateOrLoopbackHost,
@@ -251,5 +252,15 @@ describe('QuickJS WASM sandbox adversarial security tests', () => {
       hasHostFetch: 'undefined',
       hasSecretsJson: 'undefined',
     });
+  });
+
+  it('builds an opaque-origin client sandbox iframe srcdoc with strict CSP', () => {
+    const srcdoc = buildClientSandboxSrcdoc();
+    expect(srcdoc).toContain("default-src 'none'");
+    expect(srcdoc).toContain("connect-src 'none'");
+    expect(srcdoc).toContain("frame-src 'none'");
+    expect(srcdoc).toContain("form-action 'none'");
+    expect(srcdoc).toContain("img-src 'none'");
+    expect(srcdoc).toContain('pergunta-client-sandbox');
   });
 });

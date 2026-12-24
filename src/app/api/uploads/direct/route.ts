@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { requireOwnedForm } from '@/lib/auth';
+import { requireApiUser, requireOwnedForm } from '@/lib/auth';
 import {
   buildAssetObjectKey,
   isR2Configured,
@@ -21,6 +21,12 @@ export async function POST(request: Request) {
   });
   if (!rate.allowed) {
     return rateLimitResponse(rate);
+  }
+
+  // Authenticate BEFORE buffering multipart formData
+  const auth = await requireApiUser();
+  if (!auth.ok) {
+    return auth.response;
   }
 
   const contentLength = Number(request.headers.get('content-length') ?? 0);

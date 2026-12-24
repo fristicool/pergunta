@@ -4,6 +4,7 @@ import { requireOwnedForm } from '@/lib/auth';
 import {
   buildAssetObjectKey,
   createPresignedUploadUrl,
+  hasBlockedUploadSignature,
   isR2Configured,
   resolvePublicAssetUrl,
   SAFE_RASTER_IMAGE_MIMES,
@@ -53,6 +54,18 @@ export async function POST(request: Request) {
   const validated = assetPresignSchema.safeParse(parsedBody.data);
   if (!validated.success) {
     return validationErrorResponse(validated.error);
+  }
+
+  if (
+    hasBlockedUploadSignature(
+      validated.data.filename,
+      validated.data.contentType
+    )
+  ) {
+    return NextResponse.json(
+      { error: 'Unsupported or unsafe file type' },
+      { status: 400 }
+    );
   }
 
   const ownership = await requireOwnedForm(validated.data.formId);

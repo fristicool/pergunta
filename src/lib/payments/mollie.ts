@@ -100,6 +100,7 @@ export const mollieProvider: PaymentProvider = {
         webhookUrl: input.webhookUrl,
         ...(input.metadata ? { metadata: input.metadata } : {}),
       }),
+      signal: AbortSignal.timeout(15_000),
     });
 
     const data = (await res.json().catch(() => ({}))) as MolliePaymentResponse;
@@ -142,6 +143,7 @@ export const mollieProvider: PaymentProvider = {
         headers: {
           Authorization: `Bearer ${input.apiKey}`,
         },
+        signal: AbortSignal.timeout(15_000),
       }
     );
 

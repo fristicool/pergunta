@@ -1,12 +1,14 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { ArrowRight, ExternalLink, Loader2, ShieldCheck } from 'lucide-react';
 import { BrandMark } from '@/components/marketing/BrandMark';
 
 export interface AuthProvidersView {
   emailPassword: boolean;
+  signUpDisabled?: boolean;
+  passwordResetEnabled?: boolean;
   oidc: {
     enabled: boolean;
     name: string;
@@ -20,10 +22,13 @@ export interface AuthProvidersView {
 interface AuthLandingProps {
   auth0Configured?: boolean;
   providers?: AuthProvidersView;
+  inviteToken?: string;
 }
 
 const DEFAULT_PROVIDERS: AuthProvidersView = {
   emailPassword: true,
+  signUpDisabled: false,
+  passwordResetEnabled: false,
   oidc: { enabled: false, name: 'SSO (OIDC)', providerId: 'oidc' },
   google: false,
   github: false,
@@ -33,26 +38,96 @@ const DEFAULT_PROVIDERS: AuthProvidersView = {
 export function AuthLanding({
   auth0Configured = false,
   providers,
+  inviteToken,
 }: AuthLandingProps) {
   const activeProviders: AuthProvidersView = providers ?? {
     ...DEFAULT_PROVIDERS,
     auth0: auth0Configured,
   };
 
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const postAuthRedirect = inviteToken?.trim()
+    ? `/dashboard?invite=${encodeURIComponent(inviteToken.trim())}`
+    : '/dashboard';
+
+  const [mode, setMode] = useState<'signin' | 'signup' | 'forgot' | 'reset'>(
+    'signin'
+  );
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [resetToken, setResetToken] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ssoLoading, setSsoLoading] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('token')?.trim();
+    if (token) {
+      setResetToken(token);
+      setMode('reset');
+    }
+  }, []);
+
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError(null);
+    setNotice(null);
     setSubmitting(true);
 
     try {
+      if (mode === 'forgot') {
+        const res = await fetch('/api/auth/request-password-reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: email.trim(),
+            redirectTo: '/dashboard',
+          }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          message?: string;
+          error?: string;
+        } | null;
+        if (!res.ok) {
+          throw new Error(
+            data?.message || data?.error || 'Could not request password reset.'
+          );
+        }
+        setNotice(
+          data?.message ||
+            'If an account exists for that email, a reset link has been sent.'
+        );
+        return;
+      }
+
+      if (mode === 'reset') {
+        const res = await fetch('/api/auth/reset-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            newPassword: password,
+            token: resetToken ?? '',
+          }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          message?: string;
+          error?: string;
+        } | null;
+        if (!res.ok) {
+          throw new Error(
+            data?.message || data?.error || 'Invalid or expired reset link.'
+          );
+        }
+        setPassword('');
+        setResetToken(null);
+        setMode('signin');
+        setNotice('Password updated. You can sign in now.');
+        return;
+      }
+
       const endpoint =
         mode === 'signin'
           ? '/api/auth/sign-in/email'
@@ -83,7 +158,7 @@ export function AuthLanding({
         );
       }
 
-      window.location.href = '/dashboard';
+      window.location.href = postAuthRedirect;
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Authentication failed. Try again.'
@@ -202,36 +277,41 @@ export function AuthLanding({
               )}
             {activeProviders.emailPassword && (
               <>
-                <div className="mb-5 grid grid-cols-2 rounded-md border border-[#EBE9E4] bg-[#FAF9F7] p-0.5 text-[13px] font-medium">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('signin');
-                      setError(null);
-                    }}
-                    className={`rounded-[5px] py-1.5 transition-colors ${
-                      mode === 'signin'
-                        ? 'bg-white text-[#191919] shadow-2xs'
-                        : 'text-[#787774] hover:text-[#37352F]'
-                    }`}
-                  >
-                    Sign in
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('signup');
-                      setError(null);
-                    }}
-                    className={`rounded-[5px] py-1.5 transition-colors ${
-                      mode === 'signup'
-                        ? 'bg-white text-[#191919] shadow-2xs'
-                        : 'text-[#787774] hover:text-[#37352F]'
-                    }`}
-                  >
-                    Create account
-                  </button>
-                </div>
+                {!activeProviders.signUpDisabled &&
+                  (mode === 'signin' || mode === 'signup') && (
+                    <div className="mb-5 grid grid-cols-2 rounded-md border border-[#EBE9E4] bg-[#FAF9F7] p-0.5 text-[13px] font-medium">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('signin');
+                          setError(null);
+                          setNotice(null);
+                        }}
+                        className={`rounded-[5px] py-1.5 transition-colors ${
+                          mode === 'signin'
+                            ? 'bg-white text-[#191919] shadow-2xs'
+                            : 'text-[#787774] hover:text-[#37352F]'
+                        }`}
+                      >
+                        Sign in
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('signup');
+                          setError(null);
+                          setNotice(null);
+                        }}
+                        className={`rounded-[5px] py-1.5 transition-colors ${
+                          mode === 'signup'
+                            ? 'bg-white text-[#191919] shadow-2xs'
+                            : 'text-[#787774] hover:text-[#37352F]'
+                        }`}
+                      >
+                        Create account
+                      </button>
+                    </div>
+                  )}
 
                 <form onSubmit={handleSubmit} className="space-y-3.5">
                   {mode === 'signup' && (
@@ -254,46 +334,77 @@ export function AuthLanding({
                     </div>
                   )}
 
-                  <div>
-                    <label
-                      htmlFor="auth-email"
-                      className="mb-1 block text-[12.5px] font-medium text-[#37352F]"
-                    >
-                      Email
-                    </label>
-                    <input
-                      id="auth-email"
-                      type="email"
-                      required
-                      autoComplete="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@company.eu"
-                      className="h-9 w-full rounded-md border border-[#DCDAD3] bg-white px-3 text-[13.5px] text-[#191919] placeholder:text-[#9B9A97] focus:border-[#E04826] focus:outline-none"
-                    />
-                  </div>
+                  {mode !== 'reset' && (
+                    <div>
+                      <label
+                        htmlFor="auth-email"
+                        className="mb-1 block text-[12.5px] font-medium text-[#37352F]"
+                      >
+                        Email
+                      </label>
+                      <input
+                        id="auth-email"
+                        type="email"
+                        required
+                        autoComplete="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="you@company.eu"
+                        className="h-9 w-full rounded-md border border-[#DCDAD3] bg-white px-3 text-[13.5px] text-[#191919] placeholder:text-[#9B9A97] focus:border-[#E04826] focus:outline-none"
+                      />
+                    </div>
+                  )}
 
-                  <div>
-                    <label
-                      htmlFor="auth-password"
-                      className="mb-1 block text-[12.5px] font-medium text-[#37352F]"
+                  {mode !== 'forgot' && (
+                    <div>
+                      <div className="mb-1 flex items-center justify-between">
+                        <label
+                          htmlFor="auth-password"
+                          className="block text-[12.5px] font-medium text-[#37352F]"
+                        >
+                          {mode === 'reset' ? 'New password' : 'Password'}
+                        </label>
+                        {mode === 'signin' &&
+                          activeProviders.passwordResetEnabled && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMode('forgot');
+                                setError(null);
+                                setNotice(null);
+                              }}
+                              className="text-[12px] text-[#787774] hover:text-[#191919] hover:underline"
+                            >
+                              Forgot password?
+                            </button>
+                          )}
+                      </div>
+                      <input
+                        id="auth-password"
+                        type="password"
+                        required
+                        minLength={8}
+                        autoComplete={
+                          mode === 'signin'
+                            ? 'current-password'
+                            : 'new-password'
+                        }
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Minimum 8 characters"
+                        className="h-9 w-full rounded-md border border-[#DCDAD3] bg-white px-3 text-[13.5px] text-[#191919] placeholder:text-[#9B9A97] focus:border-[#E04826] focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  {notice && (
+                    <div
+                      role="status"
+                      className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12.5px] text-emerald-800"
                     >
-                      Password
-                    </label>
-                    <input
-                      id="auth-password"
-                      type="password"
-                      required
-                      minLength={8}
-                      autoComplete={
-                        mode === 'signin' ? 'current-password' : 'new-password'
-                      }
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Minimum 8 characters"
-                      className="h-9 w-full rounded-md border border-[#DCDAD3] bg-white px-3 text-[13.5px] text-[#191919] placeholder:text-[#9B9A97] focus:border-[#E04826] focus:outline-none"
-                    />
-                  </div>
+                      {notice}
+                    </div>
+                  )}
 
                   {error && (
                     <div
@@ -313,18 +424,44 @@ export function AuthLanding({
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" />
                         <span>
-                          {mode === 'signin' ? 'Signing in…' : 'Creating…'}
+                          {mode === 'signin'
+                            ? 'Signing in…'
+                            : mode === 'signup'
+                              ? 'Creating…'
+                              : mode === 'forgot'
+                                ? 'Sending…'
+                                : 'Updating…'}
                         </span>
                       </>
                     ) : (
                       <>
                         <span>
-                          {mode === 'signin' ? 'Sign in' : 'Create account'}
+                          {mode === 'signin'
+                            ? 'Sign in'
+                            : mode === 'signup'
+                              ? 'Create account'
+                              : mode === 'forgot'
+                                ? 'Send reset link'
+                                : 'Update password'}
                         </span>
                         <ArrowRight className="h-4 w-4" />
                       </>
                     )}
                   </button>
+
+                  {(mode === 'forgot' || mode === 'reset') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('signin');
+                        setError(null);
+                        setNotice(null);
+                      }}
+                      className="block w-full pt-1 text-center text-[12.5px] text-[#787774] hover:text-[#191919]"
+                    >
+                      Back to sign in
+                    </button>
+                  )}
                 </form>
               </>
             )}
@@ -344,7 +481,7 @@ export function AuthLanding({
                     onClick={() =>
                       void handleOAuth('oidc', '/api/auth/sign-in/oauth2', {
                         providerId: activeProviders.oidc.providerId,
-                        callbackURL: '/dashboard',
+                        callbackURL: postAuthRedirect,
                       })
                     }
                     className="flex h-9 w-full items-center justify-center rounded-md border border-[#DCDAD3] bg-white px-4 text-[13.5px] font-medium text-[#191919] hover:bg-[#FAF9F7] disabled:opacity-60"
@@ -362,7 +499,7 @@ export function AuthLanding({
                     onClick={() =>
                       void handleOAuth('google', '/api/auth/sign-in/social', {
                         provider: 'google',
-                        callbackURL: '/dashboard',
+                        callbackURL: postAuthRedirect,
                       })
                     }
                     className="flex h-9 w-full items-center justify-center rounded-md border border-[#DCDAD3] bg-white px-4 text-[13.5px] font-medium text-[#191919] hover:bg-[#FAF9F7] disabled:opacity-60"
@@ -380,7 +517,7 @@ export function AuthLanding({
                     onClick={() =>
                       void handleOAuth('github', '/api/auth/sign-in/social', {
                         provider: 'github',
-                        callbackURL: '/dashboard',
+                        callbackURL: postAuthRedirect,
                       })
                     }
                     className="flex h-9 w-full items-center justify-center rounded-md border border-[#DCDAD3] bg-white px-4 text-[13.5px] font-medium text-[#191919] hover:bg-[#FAF9F7] disabled:opacity-60"

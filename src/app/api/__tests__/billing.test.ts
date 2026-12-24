@@ -374,24 +374,86 @@ describe('SaaS Billing & Cloud-only Entitlements', () => {
       );
     };
 
-    // 1. checkout.session.completed -> pro / active
+    // 1. checkout.session.completed (unpaid SEPA) -> pro / incomplete
+    const evtUnpaid = await sendSignedEvent({
+      id: `evt_unpaid_${workspace.id}`,
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_test_unpaid',
+          customer: 'cus_live_1',
+          subscription: 'sub_live_1',
+          payment_status: 'unpaid',
+          metadata: { workspaceId: workspace.id, plan: 'pro' },
+        },
+      },
+    });
+    expect(evtUnpaid.status).toBe(200);
+    let updated = await getWorkspaceById(workspace.id);
+    expect(updated?.plan).toBe('pro');
+    expect(updated?.subscriptionStatus).toBe('incomplete');
+
+    // Duplicate event.id is ignored cleanly
+    const evtDup = await sendSignedEvent({
+      id: `evt_unpaid_${workspace.id}`,
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_test_unpaid',
+          customer: 'cus_live_1',
+          subscription: 'sub_live_1',
+          payment_status: 'paid',
+          metadata: { workspaceId: workspace.id, plan: 'team' },
+        },
+      },
+    });
+    expect(evtDup.status).toBe(200);
+    expect((await evtDup.json()).duplicate).toBe(true);
+    expect((await getWorkspaceById(workspace.id))?.plan).toBe('pro');
+
+    // 1b. checkout.session.completed (paid) -> pro / active
     const evt1 = await sendSignedEvent({
+      id: `evt_paid_${workspace.id}`,
       type: 'checkout.session.completed',
       data: {
         object: {
           id: 'cs_test_123',
           customer: 'cus_live_1',
           subscription: 'sub_live_1',
+          payment_status: 'paid',
           metadata: { workspaceId: workspace.id, plan: 'pro' },
         },
       },
     });
     expect(evt1.status).toBe(200);
-    let updated = await getWorkspaceById(workspace.id);
+    updated = await getWorkspaceById(workspace.id);
     expect(updated?.plan).toBe('pro');
     expect(updated?.subscriptionStatus).toBe('active');
     expect(updated?.stripeCustomerId).toBe('cus_live_1');
     expect(updated?.stripeSubscriptionId).toBe('sub_live_1');
+
+    // Active subscriber calling /billing/checkout is routed to Portal (no duplicate subscription)
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          url: 'https://billing.stripe.com/p/session/upgrade_portal',
+        }),
+        { status: 200 }
+      )
+    );
+    const activeUpgradeRes = await billingCheckoutRoute(
+      jsonReq(
+        `http://localhost/api/workspaces/${workspace.id}/billing/checkout`,
+        'POST',
+        { plan: 'team' }
+      ),
+      { params: Promise.resolve({ id: workspace.id }) }
+    );
+    expect(activeUpgradeRes.status).toBe(200);
+    expect(await activeUpgradeRes.json()).toEqual({
+      url: 'https://billing.stripe.com/p/session/upgrade_portal',
+      portal: true,
+    });
 
     // 2. customer.subscription.updated -> team via price ID
     const periodEnd = Math.floor(Date.now() / 1000) + 30 * 86400;

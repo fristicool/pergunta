@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  DeleteObjectsCommand,
   GetObjectCommand,
   PutObjectCommand,
   S3Client,
@@ -410,4 +411,100 @@ export async function createPresignedDownloadUrl(input: {
   return await getSignedUrl(client, command, {
     expiresIn: input.expiresIn ?? PRESIGN_GET_TTL_SECONDS,
   });
+}
+
+export function extractSubmissionR2Keys(
+  formId: string,
+  values: Record<string, unknown> | null | undefined
+): string[] {
+  if (!values || typeof values !== 'object') return [];
+  const safeFormId = formId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const prefix = `forms/${safeFormId}/submissions/`;
+  const found = new Set<string>();
+
+  const scan = (val: unknown) => {
+    if (!val || typeof val !== 'object') return;
+    if (Array.isArray(val)) {
+      for (const item of val) scan(item);
+      return;
+    }
+    const rec = val as Record<string, unknown>;
+    if (typeof rec.key === 'string' && rec.key.startsWith(prefix)) {
+      found.add(rec.key);
+    }
+    for (const child of Object.values(rec)) {
+      if (child && typeof child === 'object') scan(child);
+    }
+  };
+
+  scan(values);
+  return Array.from(found);
+}
+
+export function extractFormAssetR2Keys(
+  formId: string,
+  input: { cover?: string; blocks?: Block[] }
+): string[] {
+  const safeFormId = formId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const prefix = `forms/${safeFormId}/assets/`;
+  const found = new Set<string>();
+
+  const checkUrl = (raw?: string) => {
+    if (!raw) return;
+    try {
+      if (raw.startsWith('/api/uploads/asset?')) {
+        const parsed = new URL(raw, 'http://localhost');
+        const key = parsed.searchParams.get('key') ?? '';
+        if (key.startsWith(prefix)) found.add(key);
+        return;
+      }
+      const { publicBaseUrl } = getR2Env();
+      if (publicBaseUrl && raw.startsWith(`${publicBaseUrl}/`)) {
+        const key = raw.slice(publicBaseUrl.length + 1);
+        if (key.startsWith(prefix)) found.add(key);
+      }
+    } catch {
+      // ignore malformed URLs
+    }
+  };
+
+  checkUrl(input.cover);
+  const walkBlocks = (list?: Block[]) => {
+    if (!Array.isArray(list)) return;
+    for (const block of list) {
+      checkUrl(block.mediaUrl);
+      if (Array.isArray(block.children)) walkBlocks(block.children);
+    }
+  };
+  walkBlocks(input.blocks);
+
+  return Array.from(found);
+}
+
+export async function deleteObjectKeys(keys: string[]): Promise<void> {
+  if (!isR2Configured()) return;
+  const unique = Array.from(
+    new Set(keys.map((k) => k.trim()).filter((k) => k.length > 0 && !k.includes('..')))
+  );
+  if (unique.length === 0) return;
+
+  const client = getR2Client();
+  const { bucketName } = getR2Env();
+
+  try {
+    for (let i = 0; i < unique.length; i += 1000) {
+      const batch = unique.slice(i, i + 1000);
+      await client.send(
+        new DeleteObjectsCommand({
+          Bucket: bucketName,
+          Delete: {
+            Objects: batch.map((Key) => ({ Key })),
+            Quiet: true,
+          },
+        })
+      );
+    }
+  } catch (err) {
+    console.error('[pergunta/r2] Failed to delete R2 objects:', err);
+  }
 }

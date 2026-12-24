@@ -39,13 +39,12 @@ export function isUniqueConstraintError(err: unknown): boolean {
   return false;
 }
 
-export async function parseJsonBody(
+export async function readRawBodyCapped(
   request: Request,
-  options: { allowEmpty?: boolean; maxBytes?: number } = {}
+  maxBytes = 1024 * 1024
 ): Promise<
-  { ok: true; data: unknown } | { ok: false; error: string; status: number }
+  { ok: true; text: string } | { ok: false; error: string; status: number }
 > {
-  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BODY_BYTES;
   const contentLengthHeader = request.headers.get('content-length');
   if (contentLengthHeader) {
     const declared = Number(contentLengthHeader);
@@ -72,6 +71,22 @@ export async function parseJsonBody(
       status: 413,
     };
   }
+
+  return { ok: true, text: rawText };
+}
+
+export async function parseJsonBody(
+  request: Request,
+  options: { allowEmpty?: boolean; maxBytes?: number } = {}
+): Promise<
+  { ok: true; data: unknown } | { ok: false; error: string; status: number }
+> {
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const rawResult = await readRawBodyCapped(request, maxBytes);
+  if (!rawResult.ok) {
+    return rawResult;
+  }
+  const rawText = rawResult.text;
 
   if (rawText.trim().length === 0) {
     if (options.allowEmpty) {

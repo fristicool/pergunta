@@ -43,7 +43,7 @@ export function extractClientIp(request: Request): string {
     return 'unknown';
   }
 
-  const trustCf = process.env.TRUST_CLOUDFLARE_IP?.toLowerCase() !== 'false';
+  const trustCf = process.env.TRUST_CLOUDFLARE_IP?.toLowerCase() === 'true';
   if (trustCf) {
     const cfIp = request.headers.get('cf-connecting-ip')?.trim();
     if (cfIp) return cfIp;

@@ -13,8 +13,12 @@ import {
 } from '@/db/queries';
 import { user as authUsers } from '@/db/schema';
 import { requireApiUser } from '@/lib/auth';
-import { planFeatureBlockedResponse } from '@/lib/billing';
-import { detectConfiguredEmailProvider } from '@/lib/email';
+import { planFeatureBlockedResponse, resolveAppBaseUrl } from '@/lib/billing';
+import {
+  detectConfiguredEmailProvider,
+  sendTransactionalEmail,
+} from '@/lib/email';
+import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit';
 import { canRolePerform } from '@/lib/rbac';
 import { parseJsonBody, validationErrorResponse } from '../../../_lib';
 
@@ -47,7 +51,11 @@ export async function GET(_request: Request, context: RouteContext) {
     );
   }
 
-  const members = await listWorkspaceMembers(id);
+  const rawMembers = await listWorkspaceMembers(id);
+  const canSeeInviteTokens = canRolePerform(role, 'admin');
+  const members = canSeeInviteTokens
+    ? rawMembers
+    : rawMembers.map(({ inviteToken: _stripped, ...rest }) => rest);
   const { entitlements } = await getWorkspaceEntitlements(id);
   return NextResponse.json(
     {
@@ -64,6 +72,13 @@ export async function GET(_request: Request, context: RouteContext) {
 
 export async function POST(request: Request, context: RouteContext) {
   const { id } = await context.params;
+  const rate = checkRateLimit(request, `workspace-invite:${id}`, {
+    limit: 30,
+    windowMs: 60_000,
+  });
+  if (!rate.allowed) {
+    return rateLimitResponse(rate);
+  }
   const auth = await requireApiUser();
   if (!auth.ok) return auth.response;
 
@@ -130,7 +145,29 @@ export async function POST(request: Request, context: RouteContext) {
     userId: matchedUserId,
   });
 
-  return NextResponse.json({ member }, { status: 201 });
+  const inviteUrl = member.inviteToken
+    ? `${resolveAppBaseUrl(request)}/dashboard?invite=${encodeURIComponent(member.inviteToken)}`
+    : null;
+
+  if (
+    inviteUrl &&
+    detectConfiguredEmailProvider() !== 'none' &&
+    process.env.VITEST !== 'true'
+  ) {
+    const wsName = ws?.name ?? 'a Pergunta workspace';
+    await sendTransactionalEmail(
+      {
+        to: normalizedEmail,
+        subject: `You're invited to ${wsName} on Pergunta`,
+        text: `You have been invited to join "${wsName}" as a ${validated.data.role}.\n\nAccept your invitation by signing in or creating an account with ${normalizedEmail}:\n${inviteUrl}\n`,
+      },
+      { singleRecipient: true }
+    ).catch((err) => {
+      console.error('[pergunta/members] Failed to send invite email:', err);
+    });
+  }
+
+  return NextResponse.json({ member, inviteUrl }, { status: 201 });
 }
 
 export async function PATCH(request: Request, context: RouteContext) {

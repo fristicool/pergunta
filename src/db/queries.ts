@@ -50,6 +50,7 @@ import {
   formKv,
   forms,
   partialSubmissions,
+  processedStripeEvents,
   scriptRevisions,
   submissions,
   user as authUsers,
@@ -1249,6 +1250,7 @@ function toWorkspaceMemberRecord(
     userId: row.userId ?? null,
     email: row.email,
     role: normalizeWorkspaceRole(row.role),
+    inviteToken: row.inviteToken ?? null,
     createdAt: row.createdAt,
   };
 }
@@ -1488,12 +1490,13 @@ export async function listWorkspacesForUser(user: {
 }): Promise<WorkspaceRecord[]> {
   const db = await ensureSeeded();
   const normalizedEmail = user.email?.trim().toLowerCase() || null;
+  const isVerified = user.emailVerified === true;
 
-  // Backfill userId on pending email invitations by matching email directly
-  if (normalizedEmail) {
+  // ONLY auto-claim pending email invitations when email ownership is verified
+  if (normalizedEmail && isVerified) {
     await db
       .update(workspaceMembers)
-      .set({ userId: user.sub })
+      .set({ userId: user.sub, inviteToken: null })
       .where(
         and(
           eq(workspaceMembers.email, normalizedEmail),
@@ -1502,12 +1505,16 @@ export async function listWorkspacesForUser(user: {
       );
   }
 
-  const memberFilter = normalizedEmail
-    ? or(
-        eq(workspaceMembers.userId, user.sub),
-        and(eq(workspaceMembers.email, normalizedEmail), isNull(workspaceMembers.userId))
-      )
-    : eq(workspaceMembers.userId, user.sub);
+  const memberFilter =
+    normalizedEmail && isVerified
+      ? or(
+          eq(workspaceMembers.userId, user.sub),
+          and(
+            eq(workspaceMembers.email, normalizedEmail),
+            isNull(workspaceMembers.userId)
+          )
+        )
+      : eq(workspaceMembers.userId, user.sub);
 
   const memberRows = await db
     .select()
@@ -1595,7 +1602,8 @@ export async function getUserWorkspaceRole(
     return normalizeWorkspaceRole(byUserId[0].role);
   }
 
-  // Fall back to pending (unclaimed) email invite by direct email match
+  // Fall back to pending (unclaimed) email invite ONLY when email ownership is verified
+  if (user.emailVerified !== true) return null;
   const normalizedEmail = user.email?.trim().toLowerCase() || null;
   if (!normalizedEmail) return null;
 
@@ -1613,7 +1621,7 @@ export async function getUserWorkspaceRole(
   if (!byEmail[0]) return null;
   await db
     .update(workspaceMembers)
-    .set({ userId: user.sub })
+    .set({ userId: user.sub, inviteToken: null })
     .where(
       and(
         eq(workspaceMembers.id, byEmail[0].id),
@@ -1658,12 +1666,16 @@ export async function upsertWorkspaceMember(input: {
 }): Promise<WorkspaceMemberRecord> {
   const db = await ensureSeeded();
   const normalizedEmail = input.email.trim().toLowerCase();
+  const generatedToken = input.userId
+    ? null
+    : crypto.randomBytes(24).toString('hex');
   const row: WorkspaceMemberRow = {
     id: crypto.randomUUID(),
     workspaceId: input.workspaceId,
     userId: input.userId ?? null,
     email: normalizedEmail,
     role: input.role,
+    inviteToken: generatedToken,
     createdAt: new Date().toISOString(),
   };
 
@@ -1674,11 +1686,80 @@ export async function upsertWorkspaceMember(input: {
       target: [workspaceMembers.workspaceId, workspaceMembers.email],
       set: {
         role: input.role,
-        ...(input.userId ? { userId: input.userId } : {}),
+        ...(input.userId
+          ? { userId: input.userId, inviteToken: null }
+          : {
+              inviteToken: sql`CASE WHEN ${workspaceMembers.userId} IS NULL THEN COALESCE(${workspaceMembers.inviteToken}, ${generatedToken}) ELSE NULL END`,
+            }),
       },
     })
     .returning();
   return toWorkspaceMemberRecord(result[0] ?? row);
+}
+
+export async function acceptWorkspaceInviteByToken(
+  token: string,
+  user: { sub: string; email?: string | null }
+): Promise<
+  | { ok: true; workspaceId: string; role: WorkspaceRole }
+  | { ok: false; status: number; error: string }
+> {
+  const trimmedToken = token.trim();
+  if (!trimmedToken) {
+    return { ok: false, status: 400, error: 'Invite token is required' };
+  }
+  const db = await ensureSeeded();
+  const rows = await db
+    .select()
+    .from(workspaceMembers)
+    .where(
+      and(
+        eq(workspaceMembers.inviteToken, trimmedToken),
+        isNull(workspaceMembers.userId)
+      )
+    )
+    .limit(1);
+  const invite = rows[0];
+  if (!invite) {
+    return {
+      ok: false,
+      status: 404,
+      error: 'Invite not found or already accepted',
+    };
+  }
+
+  const userEmail = user.email?.trim().toLowerCase() ?? '';
+  if (!userEmail || userEmail !== invite.email.trim().toLowerCase()) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'This invite was issued for a different email address',
+    };
+  }
+
+  const updated = await db
+    .update(workspaceMembers)
+    .set({ userId: user.sub, inviteToken: null })
+    .where(
+      and(
+        eq(workspaceMembers.id, invite.id),
+        isNull(workspaceMembers.userId)
+      )
+    )
+    .returning();
+  if (!updated[0]) {
+    return {
+      ok: false,
+      status: 404,
+      error: 'Invite not found or already accepted',
+    };
+  }
+
+  return {
+    ok: true,
+    workspaceId: updated[0].workspaceId,
+    role: normalizeWorkspaceRole(updated[0].role),
+  };
 }
 
 export async function updateWorkspaceMemberRole(
@@ -1720,6 +1801,27 @@ export async function removeWorkspaceMember(
 // ---------------------------------------------------------------------------
 // Workspace SaaS Billing & Cloud Entitlements
 // ---------------------------------------------------------------------------
+
+/**
+ * Atomically marks a Stripe webhook event ID as processed for idempotency.
+ * Returns `true` if this caller claimed the event, or `false` if already seen.
+ */
+export async function claimStripeEventProcessed(
+  eventId: string
+): Promise<boolean> {
+  const trimmed = eventId.trim();
+  if (!trimmed) return true;
+  const db = await ensureSeeded();
+  const rows = await db
+    .insert(processedStripeEvents)
+    .values({
+      eventId: trimmed,
+      createdAt: new Date().toISOString(),
+    })
+    .onConflictDoNothing()
+    .returning({ eventId: processedStripeEvents.eventId });
+  return rows.length > 0;
+}
 
 export async function getWorkspaceByStripeCustomerId(
   stripeCustomerId: string

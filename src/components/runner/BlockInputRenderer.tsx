@@ -87,10 +87,16 @@ function isSafeEmbedUrl(raw?: string): string | null {
   if (!trimmed || /[\u0000-\u001F\u007F]/.test(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-      return parsed.toString();
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
     }
-    return null;
+    if (
+      typeof window !== 'undefined' &&
+      parsed.origin === window.location.origin
+    ) {
+      return null;
+    }
+    return parsed.toString();
   } catch {
     return null;
   }

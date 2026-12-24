@@ -130,6 +130,7 @@ export const stripeProvider: PaymentProvider = {
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: body.toString(),
+      signal: AbortSignal.timeout(15_000),
     });
 
     const data = (await res.json().catch(() => ({}))) as StripeSessionResponse;
