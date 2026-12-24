@@ -15,6 +15,7 @@ import {
   Menu,
   Plus,
   Search,
+  ShieldCheck,
   Sparkles,
   Users,
   X,
@@ -50,6 +51,7 @@ interface DashboardClientProps {
   initialWorkspaceId?: string;
   billingNotice?: 'success' | 'canceled' | null;
   highlightedPlan?: WorkspacePlan | null;
+  isPlatformAdmin?: boolean;
   user?: PublicAuthUser | null;
 }
 
@@ -60,6 +62,7 @@ export function DashboardClient({
   initialWorkspaceId,
   billingNotice = null,
   highlightedPlan = null,
+  isPlatformAdmin = false,
   user = null,
 }: DashboardClientProps) {
   const router = useRouter();
@@ -418,6 +421,19 @@ export function DashboardClient({
             <span>API Tokens</span>
           </span>
         </button>
+
+        {isPlatformAdmin && (
+          <Link
+            href="/admin"
+            onClick={() => setMobileMenuOpen(false)}
+            className="mt-2 flex h-8 w-full items-center justify-between rounded-md border border-[#F9CFC4] bg-[#FEF3F0] px-2 text-[13px] font-medium text-[#B83214] transition-colors hover:bg-[#FCE6DF]"
+          >
+            <span className="flex items-center gap-2">
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+              <span>Admin Portal</span>
+            </span>
+          </Link>
+        )}
       </nav>
 
       {workspaces.length > 1 && (

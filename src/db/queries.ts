@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { and, asc, desc, eq, gte, inArray, isNull, like, or, sql } from 'drizzle-orm';
+import { getAdminEmails, isPlatformAdminEmail } from '@/lib/admin';
 import {
   getWorkspaceEntitlementsFromRow,
   normalizeSubscriptionStatus,
@@ -37,8 +38,10 @@ import {
   type ScriptFixture,
   type ScriptRevision,
   type SubmissionRecord,
+  type SubscriptionStatus,
   type WebhookDeliveryRecord,
   type WorkspaceMemberRecord,
+  type WorkspacePlan,
   type WorkspaceRecord,
   type WorkspaceRole,
 } from '@/lib/types';
@@ -1390,7 +1393,7 @@ export async function createWorkspace(input: {
     slug,
     ownerId: input.ownerId,
     secretsJson: '{}',
-    plan: 'free',
+    plan: isPlatformAdminEmail(input.ownerEmail) ? 'team' : 'free',
     subscriptionStatus: null,
     stripeCustomerId: null,
     stripeSubscriptionId: null,
@@ -1420,7 +1423,7 @@ export async function createWorkspace(input: {
     ownerId: row.ownerId,
     role: 'admin',
     memberCount: 1,
-    plan: 'free',
+    plan: normalizeWorkspacePlan(row.plan),
     subscriptionStatus: null,
     stripeCustomerId: null,
     stripeSubscriptionId: null,
@@ -1939,6 +1942,29 @@ export async function getWorkspaceUsage(workspaceId: string): Promise<{
   };
 }
 
+export async function isUserIdPlatformAdmin(
+  userId: string
+): Promise<boolean> {
+  if (!userId || getAdminEmails().size === 0) return false;
+  const db = await ensureSeeded();
+
+  const userRows = await db
+    .select({ email: authUsers.email })
+    .from(authUsers)
+    .where(eq(authUsers.id, userId))
+    .limit(1);
+  if (userRows[0]) {
+    return isPlatformAdminEmail(userRows[0].email);
+  }
+
+  // Fallback for Auth0 / test sessions not present in Better Auth's user table
+  const memberRows = await db
+    .select({ email: workspaceMembers.email })
+    .from(workspaceMembers)
+    .where(eq(workspaceMembers.userId, userId));
+  return memberRows.some((m) => isPlatformAdminEmail(m.email));
+}
+
 export async function getWorkspaceEntitlements(
   workspaceId: string
 ): Promise<{
@@ -1946,12 +1972,17 @@ export async function getWorkspaceEntitlements(
   entitlements: WorkspaceEntitlements;
 }> {
   const ws = await getWorkspaceById(workspaceId);
+  const ownerIsAdmin = ws ? await isUserIdPlatformAdmin(ws.ownerId) : false;
   return {
     workspace: ws,
-    entitlements: getWorkspaceEntitlementsFromRow({
-      plan: ws?.plan ?? 'free',
-      subscriptionStatus: ws?.subscriptionStatus ?? null,
-    }),
+    entitlements: getWorkspaceEntitlementsFromRow(
+      ownerIsAdmin
+        ? { plan: 'team', subscriptionStatus: null }
+        : {
+            plan: ws?.plan ?? 'free',
+            subscriptionStatus: ws?.subscriptionStatus ?? null,
+          }
+    ),
   };
 }
 
@@ -2326,4 +2357,320 @@ export async function getFormAnalyticsSummary(
     steps,
     partialCount,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Platform Admin Overview & Workspace Management
+// ---------------------------------------------------------------------------
+
+export interface PlatformAdminOverview {
+  counts: {
+    users: number;
+    workspaces: number;
+    forms: number;
+    submissions: number;
+    submissionsThisMonth: number;
+    plans: {
+      free: number;
+      pro: number;
+      team: number;
+    };
+    webhookDeliveriesTotal: number;
+    webhookFailures24h: number;
+    emailDeliveriesTotal: number;
+    emailFailures24h: number;
+  };
+}
+
+export interface AdminWorkspaceSummary {
+  id: string;
+  name: string;
+  slug: string;
+  ownerId: string;
+  ownerEmail: string | null;
+  ownerIsAdmin: boolean;
+  plan: WorkspacePlan;
+  effectivePlan: WorkspacePlan;
+  subscriptionStatus: SubscriptionStatus | null;
+  hasCustomer: boolean;
+  hasSubscription: boolean;
+  billingCurrentPeriodEnd: string | null;
+  formsCount: number;
+  totalSubmissions: number;
+  submissionsThisMonth: number;
+  membersCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function getPlatformAdminOverview(): Promise<PlatformAdminOverview> {
+  const db = await ensureSeeded();
+  const now = new Date();
+  const monthStart = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0)
+  ).toISOString();
+  const last24h = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
+
+  const [
+    userCountRows,
+    wsRows,
+    formCountRows,
+    subTotalRows,
+    subMonthRows,
+    whTotalRows,
+    whFailRows,
+    emailTotalRows,
+    emailFailRows,
+    adminEmailsMap,
+  ] = await Promise.all([
+    db.select({ count: sql<number>`count(${authUsers.id})` }).from(authUsers),
+    db
+      .select({
+        ownerId: workspaces.ownerId,
+        plan: workspaces.plan,
+        subscriptionStatus: workspaces.subscriptionStatus,
+      })
+      .from(workspaces),
+    db.select({ count: sql<number>`count(${forms.id})` }).from(forms),
+    db
+      .select({ count: sql<number>`count(${submissions.id})` })
+      .from(submissions),
+    db
+      .select({ count: sql<number>`count(${submissions.id})` })
+      .from(submissions)
+      .where(gte(submissions.createdAt, monthStart)),
+    db
+      .select({ count: sql<number>`count(${webhookDeliveries.id})` })
+      .from(webhookDeliveries),
+    db
+      .select({ count: sql<number>`count(${webhookDeliveries.id})` })
+      .from(webhookDeliveries)
+      .where(
+        and(
+          eq(webhookDeliveries.ok, false),
+          gte(webhookDeliveries.createdAt, last24h)
+        )
+      ),
+    db
+      .select({ count: sql<number>`count(${emailDeliveries.id})` })
+      .from(emailDeliveries),
+    db
+      .select({ count: sql<number>`count(${emailDeliveries.id})` })
+      .from(emailDeliveries)
+      .where(
+        and(
+          eq(emailDeliveries.ok, false),
+          gte(emailDeliveries.createdAt, last24h)
+        )
+      ),
+    (async () => {
+      const map = new Map<string, string>();
+      if (getAdminEmails().size === 0) return map;
+      const [uRows, mRows] = await Promise.all([
+        db.select({ id: authUsers.id, email: authUsers.email }).from(authUsers),
+        db
+          .select({
+            userId: workspaceMembers.userId,
+            email: workspaceMembers.email,
+          })
+          .from(workspaceMembers),
+      ]);
+      for (const u of uRows) map.set(u.id, u.email);
+      for (const m of mRows) {
+        if (m.userId && !map.has(m.userId)) map.set(m.userId, m.email);
+      }
+      return map;
+    })(),
+  ]);
+
+  const plans = { free: 0, pro: 0, team: 0 };
+  for (const ws of wsRows) {
+    const ownerIsAdmin = isPlatformAdminEmail(adminEmailsMap.get(ws.ownerId));
+    const ent = getWorkspaceEntitlementsFromRow(
+      ownerIsAdmin
+        ? { plan: 'team', subscriptionStatus: null }
+        : { plan: ws.plan, subscriptionStatus: ws.subscriptionStatus },
+      { multiTenant: true }
+    );
+    plans[ent.effectivePlan] += 1;
+  }
+
+  return {
+    counts: {
+      users: Number(userCountRows[0]?.count ?? 0),
+      workspaces: wsRows.length,
+      forms: Number(formCountRows[0]?.count ?? 0),
+      submissions: Number(subTotalRows[0]?.count ?? 0),
+      submissionsThisMonth: Number(subMonthRows[0]?.count ?? 0),
+      plans,
+      webhookDeliveriesTotal: Number(whTotalRows[0]?.count ?? 0),
+      webhookFailures24h: Number(whFailRows[0]?.count ?? 0),
+      emailDeliveriesTotal: Number(emailTotalRows[0]?.count ?? 0),
+      emailFailures24h: Number(emailFailRows[0]?.count ?? 0),
+    },
+  };
+}
+
+export async function listAllWorkspacesForAdmin(options?: {
+  search?: string;
+  plan?: string;
+  limit?: number;
+}): Promise<AdminWorkspaceSummary[]> {
+  const db = await ensureSeeded();
+  const limit = Math.max(1, Math.min(options?.limit ?? 200, 500));
+  const now = new Date();
+  const monthStart = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0)
+  ).toISOString();
+
+  const [
+    wsRows,
+    authUserRows,
+    memberRows,
+    formCountRows,
+    subTotalRows,
+    subMonthRows,
+    memberCountRows,
+  ] = await Promise.all([
+    db.select().from(workspaces).orderBy(desc(workspaces.createdAt)),
+    db.select({ id: authUsers.id, email: authUsers.email }).from(authUsers),
+    db
+      .select({
+        workspaceId: workspaceMembers.workspaceId,
+        userId: workspaceMembers.userId,
+        email: workspaceMembers.email,
+      })
+      .from(workspaceMembers),
+    db
+      .select({
+        workspaceId: forms.workspaceId,
+        count: sql<number>`count(${forms.id})`,
+      })
+      .from(forms)
+      .groupBy(forms.workspaceId),
+    db
+      .select({
+        workspaceId: forms.workspaceId,
+        count: sql<number>`count(${submissions.id})`,
+      })
+      .from(submissions)
+      .innerJoin(forms, eq(submissions.formId, forms.id))
+      .groupBy(forms.workspaceId),
+    db
+      .select({
+        workspaceId: forms.workspaceId,
+        count: sql<number>`count(${submissions.id})`,
+      })
+      .from(submissions)
+      .innerJoin(forms, eq(submissions.formId, forms.id))
+      .where(gte(submissions.createdAt, monthStart))
+      .groupBy(forms.workspaceId),
+    db
+      .select({
+        workspaceId: workspaceMembers.workspaceId,
+        count: sql<number>`count(${workspaceMembers.id})`,
+      })
+      .from(workspaceMembers)
+      .groupBy(workspaceMembers.workspaceId),
+  ]);
+
+  const userEmailById = new Map<string, string>(
+    authUserRows.map((u) => [u.id, u.email])
+  );
+  const ownerEmailFallback = new Map<string, string>();
+  for (const m of memberRows) {
+    if (m.userId) {
+      ownerEmailFallback.set(`${m.workspaceId}:${m.userId}`, m.email);
+    }
+  }
+  const formsMap = new Map<string, number>();
+  for (const r of formCountRows) {
+    if (r.workspaceId) formsMap.set(r.workspaceId, Number(r.count ?? 0));
+  }
+  const subTotalMap = new Map<string, number>();
+  for (const r of subTotalRows) {
+    if (r.workspaceId) subTotalMap.set(r.workspaceId, Number(r.count ?? 0));
+  }
+  const subMonthMap = new Map<string, number>();
+  for (const r of subMonthRows) {
+    if (r.workspaceId) subMonthMap.set(r.workspaceId, Number(r.count ?? 0));
+  }
+  const memberCountMap = new Map<string, number>();
+  for (const r of memberCountRows) {
+    memberCountMap.set(r.workspaceId, Number(r.count ?? 0));
+  }
+
+  const searchLower = options?.search?.trim().toLowerCase() ?? '';
+  const planFilter =
+    options?.plan === 'free' ||
+    options?.plan === 'pro' ||
+    options?.plan === 'team'
+      ? options.plan
+      : null;
+
+  const summaries: AdminWorkspaceSummary[] = [];
+  for (const ws of wsRows) {
+    const ownerEmail =
+      userEmailById.get(ws.ownerId) ??
+      ownerEmailFallback.get(`${ws.id}:${ws.ownerId}`) ??
+      null;
+    const ownerIsAdmin = isPlatformAdminEmail(ownerEmail);
+    const plan = normalizeWorkspacePlan(ws.plan);
+    const subscriptionStatus = normalizeSubscriptionStatus(
+      ws.subscriptionStatus
+    );
+    const ent = getWorkspaceEntitlementsFromRow(
+      ownerIsAdmin
+        ? { plan: 'team', subscriptionStatus: null }
+        : { plan, subscriptionStatus },
+      { multiTenant: true }
+    );
+
+    if (planFilter && ent.effectivePlan !== planFilter) {
+      continue;
+    }
+    if (searchLower) {
+      const hay = `${ws.name} ${ws.slug} ${ownerEmail ?? ''}`.toLowerCase();
+      if (!hay.includes(searchLower)) continue;
+    }
+
+    summaries.push({
+      id: ws.id,
+      name: ws.name,
+      slug: ws.slug,
+      ownerId: ws.ownerId,
+      ownerEmail,
+      ownerIsAdmin,
+      plan,
+      effectivePlan: ent.effectivePlan,
+      subscriptionStatus,
+      hasCustomer: Boolean(ws.stripeCustomerId),
+      hasSubscription: Boolean(ws.stripeSubscriptionId),
+      billingCurrentPeriodEnd: ws.billingCurrentPeriodEnd ?? null,
+      formsCount: formsMap.get(ws.id) ?? 0,
+      totalSubmissions: subTotalMap.get(ws.id) ?? 0,
+      submissionsThisMonth: subMonthMap.get(ws.id) ?? 0,
+      membersCount: memberCountMap.get(ws.id) ?? 0,
+      createdAt: ws.createdAt,
+      updatedAt: ws.updatedAt,
+    });
+
+    if (summaries.length >= limit) break;
+  }
+
+  return summaries;
+}
+
+export async function adminUpdateWorkspacePlan(
+  workspaceId: string,
+  input: {
+    plan: WorkspacePlan;
+    subscriptionStatus?: SubscriptionStatus | null;
+  }
+): Promise<WorkspaceRow | null> {
+  return updateWorkspaceBilling(workspaceId, {
+    plan: input.plan,
+    subscriptionStatus:
+      input.subscriptionStatus !== undefined ? input.subscriptionStatus : null,
+  });
 }

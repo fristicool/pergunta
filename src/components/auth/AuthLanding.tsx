@@ -23,6 +23,10 @@ interface AuthLandingProps {
   auth0Configured?: boolean;
   providers?: AuthProvidersView;
   inviteToken?: string;
+  redirectTo?: string;
+  heading?: string;
+  subheading?: string;
+  hideSignUp?: boolean;
 }
 
 const DEFAULT_PROVIDERS: AuthProvidersView = {
@@ -39,6 +43,10 @@ export function AuthLanding({
   auth0Configured = false,
   providers,
   inviteToken,
+  redirectTo,
+  heading,
+  subheading,
+  hideSignUp = false,
 }: AuthLandingProps) {
   const activeProviders: AuthProvidersView = providers ?? {
     ...DEFAULT_PROVIDERS,
@@ -47,7 +55,7 @@ export function AuthLanding({
 
   const postAuthRedirect = inviteToken?.trim()
     ? `/dashboard?invite=${encodeURIComponent(inviteToken.trim())}`
-    : '/dashboard';
+    : redirectTo?.trim() || '/dashboard';
 
   const [mode, setMode] = useState<'signin' | 'signup' | 'forgot' | 'reset'>(
     'signin'
@@ -250,13 +258,16 @@ export function AuthLanding({
               <ShieldCheck className="h-5 w-5" />
             </div>
             <h1 className="text-[26px] font-bold tracking-[-0.03em] text-[#191919]">
-              {mode === 'signin'
-                ? 'Sign in to Pergunta'
-                : 'Create your workspace'}
+              {heading && mode === 'signin'
+                ? heading
+                : mode === 'signin'
+                  ? 'Sign in to Pergunta'
+                  : 'Create your workspace'}
             </h1>
             <p className="mt-2 text-[14px] leading-relaxed text-[#787774]">
-              Self-hosted accounts stored directly in your PostgreSQL database.
-              No third-party auth vendor required.
+              {subheading && mode === 'signin'
+                ? subheading
+                : 'Self-hosted accounts stored directly in your PostgreSQL database. No third-party auth vendor required.'}
             </p>
           </div>
 
@@ -278,6 +289,7 @@ export function AuthLanding({
             {activeProviders.emailPassword && (
               <>
                 {!activeProviders.signUpDisabled &&
+                  !hideSignUp &&
                   (mode === 'signin' || mode === 'signup') && (
                     <div className="mb-5 grid grid-cols-2 rounded-md border border-[#EBE9E4] bg-[#FAF9F7] p-0.5 text-[13px] font-medium">
                       <button

@@ -18,6 +18,7 @@ const PUBLIC_ALLOW_PATHS = [
 const PRIVATE_DISALLOW_PATHS = [
   '/dashboard',
   '/builder',
+  '/admin',
   '/api',
   '/auth',
 ];

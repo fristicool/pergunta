@@ -5,6 +5,7 @@ import {
   ensurePersonalWorkspace,
   listWorkspacesForUser,
 } from '@/db/queries';
+import { isPlatformAdminUser } from '@/lib/admin';
 import { requireApiUser } from '@/lib/auth';
 import {
   getWorkspaceEntitlementsFromRow,
@@ -32,7 +33,7 @@ export async function POST(request: Request) {
   const auth = await requireApiUser();
   if (!auth.ok) return auth.response;
 
-  if (isMultiTenantMode()) {
+  if (isMultiTenantMode() && !isPlatformAdminUser(auth.user)) {
     const existing = await listWorkspacesForUser(auth.user);
     const owned = existing.filter((w) => w.ownerId === auth.user.sub);
     if (owned.length > 0) {

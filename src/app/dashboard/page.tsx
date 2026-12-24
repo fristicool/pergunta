@@ -6,6 +6,7 @@ import {
   listFormsWithCounts,
   listWorkspacesForUser,
 } from '@/db/queries';
+import { isPlatformAdminUser } from '@/lib/admin';
 import { getCurrentUser } from '@/lib/auth';
 import { getAuthProvidersStatus } from '@/lib/better-auth';
 import { AuthLanding } from '@/components/auth/AuthLanding';
@@ -88,6 +89,7 @@ export default async function DashboardPage({
       initialWorkspaceId={workspace}
       billingNotice={billingNotice}
       highlightedPlan={highlightedPlan}
+      isPlatformAdmin={isPlatformAdminUser(user)}
       user={user}
     />
   );

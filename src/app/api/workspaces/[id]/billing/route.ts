@@ -3,7 +3,9 @@ import {
   getUserWorkspaceRole,
   getWorkspaceById,
   getWorkspaceUsage,
+  isUserIdPlatformAdmin,
 } from '@/db/queries';
+import { isPlatformAdminUser } from '@/lib/admin';
 import { requireApiUser } from '@/lib/auth';
 import {
   getMissingBillingEnvVars,
@@ -41,10 +43,17 @@ export async function GET(_request: Request, context: RouteContext) {
   }
 
   const usage = await getWorkspaceUsage(id);
-  const entitlements = getWorkspaceEntitlementsFromRow({
-    plan: workspace.plan,
-    subscriptionStatus: workspace.subscriptionStatus,
-  });
+  const ownerIsAdmin =
+    (isPlatformAdminUser(auth.user) && workspace.ownerId === auth.user.sub) ||
+    (await isUserIdPlatformAdmin(workspace.ownerId));
+  const entitlements = getWorkspaceEntitlementsFromRow(
+    ownerIsAdmin
+      ? { plan: 'team', subscriptionStatus: null }
+      : {
+          plan: workspace.plan,
+          subscriptionStatus: workspace.subscriptionStatus,
+        }
+  );
   const canManage = canRolePerform(role, 'admin');
 
   const snapshot: WorkspaceBillingSnapshot & { missingEnvVars?: string[] } = {
@@ -53,7 +62,7 @@ export async function GET(_request: Request, context: RouteContext) {
     canManage,
     multiTenant: entitlements.multiTenant,
     billingConfigured: isBillingConfigured(),
-    plan: normalizeWorkspacePlan(workspace.plan),
+    plan: ownerIsAdmin ? 'team' : normalizeWorkspacePlan(workspace.plan),
     effectivePlan: entitlements.effectivePlan,
     subscriptionStatus: normalizeSubscriptionStatus(
       workspace.subscriptionStatus
